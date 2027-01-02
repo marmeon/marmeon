@@ -849,9 +849,10 @@ const KEYS = [
  * through another one instead: a condition outside a query that it computes on its own, and `exists()` of a named query, with
  * an outer join and without. With `grouped` they are groups that are read for each row outside, with a query in each group.
  * With `alone` they are the one row of an aggregate for each row outside, over some rows or none, with queries beside it
- * and in its `having`, some of them in `sql` of the app.
+ * and in its `having`, some of them in `sql` of the app. With `paged` they are groups in the order of a page, which is by what
+ * is computed from grouped columns and from queries that read the group.
  */
-export function joinedStatement(seed: number, of: 'joined' | 'merged' | 'grouped' | 'alone' = 'joined'): Query {
+export function joinedStatement(seed: number, of: 'joined' | 'merged' | 'grouped' | 'alone' | 'paged' = 'joined'): Query {
   const below = numbersFrom(seed);
   const chance = (percent: number) => below(100) < percent;
   const pick = <T>(of: readonly T[]): T => of[below(of.length)]!;
@@ -1485,6 +1486,112 @@ export function joinedStatement(seed: number, of: 'joined' | 'merged' | 'grouped
     );
   }
 
+  /** Groups in the order of a page: by what is computed from grouped columns and from queries that read the group. */
+  function paged(form: string): Select {
+    const one = alias();
+    const { table, to, by } = pick(KEYS);
+    const grouped = ['id', ...['n', by].filter(() => chance(50))];
+    const key = (): Expr => columnOf(one, pick(grouped));
+    const asked = (): Expr => {
+      const from = alias();
+      const where = [compare(columnOf(from, number()), key(), some())];
+
+      return pick<() => Expr>([
+        () => ({
+          is: 'asValue',
+          query: select({ as: from, read: to }, { x: { is: 'max', of: columnOf(from, 'id') } }, { where }),
+        }),
+        () => ({
+          is: 'asValue',
+          query: select(
+            { as: from, read: to },
+            { x: columnOf(from, number()) },
+            { where, order: [{ by: columnOf(from, 'id'), direction: 'asc' }], limit: 1 },
+          ),
+        }),
+      ])();
+    };
+    const exists = (): Expr => {
+      const from = alias();
+
+      return {
+        is: 'exists',
+        query: select(
+          { as: from, read: to },
+          { x: columnOf(from, 'id') },
+          { where: [compare(columnOf(from, number()), key(), some())] },
+        ),
+      };
+    };
+    /** An aggregate of a query that reads the group inside it, where the column stands for this group. */
+    const summing = new Set<Expr>();
+    const summed = (): Expr => {
+      const from = alias();
+
+      const made: Expr = {
+        is: 'asValue',
+        query: select(
+          { as: from, read: to },
+          { x: { is: pick(['sum', 'max', 'min'] as const), of: { is: 'coalesce', of: columnOf(from, number()), or: key() } } },
+          { where: [compare(columnOf(from, number()), key(), some())] },
+        ),
+      };
+
+      summing.add(made);
+
+      return made;
+    };
+    /**
+     * A query that asks for a grouped column in another one. That one has no limit: a limited query in `in()` that selects
+     * something of the group two levels up ends MySQL with signal 11.
+     */
+    const listed = (): Expr => {
+      const [from, of] = [alias(), alias()];
+      const found: Expr = { is: 'inQuery', of: key(), query: select({ as: of, read: to }, { x: columnOf(of, number()) }) };
+      const made: Expr = {
+        is: 'exists',
+        query: select(
+          { as: from, read: to },
+          { x: columnOf(from, 'id') },
+          { where: [chance(40) ? { is: 'not', of: found } : found, compare(columnOf(from, 'id'), int(), some())] },
+        ),
+      };
+
+      listing.add(made);
+
+      return chance(40) ? { is: 'not', of: made } : made;
+    };
+    const listing = new Set<Expr>();
+    // Not a query beside an aggregate in one value: MySQL 9.7 sorts groups wrongly by that.
+    const value = pick<() => Expr>([
+      asked,
+      asked,
+      exists,
+      () => ({ is: 'coalesce', of: asked(), or: chance(50) ? key() : int() }),
+      () => ({ is: 'coalesce', of: key(), or: int() }),
+      () => ({ is: 'isNull', of: chance(50) ? key() : asked() }),
+      () => compare(chance(50) ? key() : asked(), int(), some()),
+      () => ({ is: 'and', parts: [compare(key(), int(), some()), exists()] }),
+      () => ({ is: 'sum', of: columnOf(one, 'm') }),
+      key,
+      summed,
+      listed,
+    ]);
+    const first = value();
+    const selects: Select['select'] = { id: columnOf(one, 'id'), v: first, w: value() };
+    const direction = pick(['asc', 'desc'] as const);
+
+    return select({ as: one, read: table }, selects, {
+      form: `${form} ${summing.has(first) ? 'aggregate in a query' : listing.has(first.is === 'not' ? first.of : first) ? 'in() in a query' : first.is}`,
+      group: grouped.map((name) => columnOf(one, name)),
+      ...(chance(30)
+        ? { having: chance(30) ? listed() : compare(pick<() => Expr>([() => ({ is: 'count' }), asked, summed])(), int(), some()) }
+        : {}),
+      order: [...pick([['v'], ['v', 'w']]), 'id'].map((name) => ({ by: selects[name]!, direction, nulls: 'last' as const })),
+    });
+  }
+
+  if (of === 'paged') return paged('pages of groups by');
   if (of === 'alone') return alone('one row of an aggregate with a query, read by');
   if (of === 'grouped') return grouped('groups with a query, read by');
   if (of === 'merged')

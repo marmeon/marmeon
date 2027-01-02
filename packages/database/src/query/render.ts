@@ -338,6 +338,11 @@ interface Scope {
   free: number;
   /** In an aggregate of this select: whose columns its argument read so far. */
   argument: { own: boolean; outer: boolean } | undefined;
+  /**
+   * How often one of its grouped columns was written as the smallest value of its group, also by a query inside it. Also how
+   * often one of a select inside it was, inside an aggregate.
+   */
+  leasts: number;
 }
 
 interface Selected {
@@ -577,6 +582,7 @@ class Rendering {
       having: false,
       free: 0,
       argument: undefined,
+      leasts: 0,
     };
     const rows = `(select * from ${this.#table(scope.sources[0]!)} limit ${EVERY_ROW} for update)`;
     let readsItself = false;
@@ -626,6 +632,7 @@ class Rendering {
       having: false,
       free: 0,
       argument: undefined,
+      leasts: 0,
     };
     const table = this.#table(scope.sources[0]!);
     let text: string;
@@ -1685,7 +1692,8 @@ class Rendering {
   /** The condition that a row comes after the ones of the pages before. */
   #after(node: SelectNode, { after, direction, found, bound }: Paging, sorting: Position): string {
     const { driver } = this.#metadata;
-    const { grouped } = this.#scopes.at(-1)!;
+    const scope = this.#scopes.at(-1)!;
+    const { grouped } = scope;
     const parts = found.map(({ type, nullable }, index) => {
       const value = after![index];
       const at = value === null || value === undefined ? null : placedAt(value, type, driver);
@@ -1697,9 +1705,12 @@ class Rendering {
       // A column does so itself where it is written.
       const least = grouped && driver === 'mysql' && by.kind !== 'column' && !holdsAggregate(by);
       const write = () => {
+        const { leasts } = scope;
         const { text } = this.#operand(by, sorting);
 
-        return least ? smallest(text) : text;
+        // An aggregate takes no other one inside it: where a grouped column in it is written as the smallest already, the
+        // value is the group's. A grouped column of a query inside it counts only inside an aggregate.
+        return least && scope.leasts === leasts ? smallest(text) : text;
       };
 
       return { write, nullable, placed: at };
@@ -2276,6 +2287,7 @@ class Rendering {
       having: false,
       free: 0,
       argument: undefined,
+      leasts: 0,
     };
   }
 
@@ -2842,12 +2854,22 @@ class Rendering {
       })`;
     }
 
-    const piece = this.#operand(part, position);
+    const { written: piece, outers } = this.#watched(() => this.#operand(part, position));
 
     // The form they travel in is ours, and may be another tomorrow.
     if (piece.type.class === 'rows') assertComparable(piece.type, piece.label);
 
-    return piece.text;
+    // SECURITY: the app's text may put it left of `in`, where MySQL finds nothing by the bare `min()`. Held by groups.test.ts.
+    return part.kind === 'column' && outers ? `if(true, ${piece.text}, null)` : piece.text;
+  }
+
+  /** What `write` gives, and whether it wrote a grouped column of a query around this one as the smallest of its group. */
+  #watched<Written>(write: () => Written): { written: Written; outers: boolean } {
+    const outside = this.#scopes.slice(0, -1);
+    const leasts = outside.map((scope) => scope.leasts);
+    const written = write();
+
+    return { written, outers: outside.some((scope, index) => scope.leasts !== leasts[index]) };
   }
 
   #aggregate({ name: given, of }: AggregateNode, position: Position): Piece {
@@ -2988,10 +3010,12 @@ class Rendering {
 
   #inQuery({ left: of, query }: InQueryNode, position: Position): Piece {
     const mark = this.#parameters.length;
-    // SECURITY: a query left of `in` stands in `if()` for the right rows, also where MySQL makes no join of the `in`.
-    const nulled = this.#metadata.driver === 'mysql' && holdsQuery(of);
+    const { written, outers } = this.#watched(() => this.#operand(of, position));
+    // SECURITY: a query left of `in` stands in `if()` for the right rows, also where MySQL makes no join of the `in`. So does a
+    // grouped column of a query around this one: MySQL finds nothing by its bare `min()`. Held by groups.test.ts.
+    const nulled = this.#metadata.driver === 'mysql' && (holdsQuery(of) || (of.kind === 'column' && outers));
     const kept = (piece: Piece): Piece => (nulled ? { ...piece, text: `if(true, ${piece.text}, null)` } : piece);
-    let left = kept(this.#operand(of, position));
+    let left = kept(written);
     let inner = this.#oneColumn(query, position);
     const { quote, instant, limitInList, uuidAsText } = this.#dialect;
     const [type, other] = alike(left.type, inner.piece.type);
@@ -3217,14 +3241,23 @@ class Rendering {
    * none of a row outside that is selected later.
    */
   #inHaving(text: string, level: number, source: Source, name: string): string {
-    const { having, groups } = this.#scopes[level]!;
-    const inner = this.#scopes.slice(level);
+    const scope = this.#scopes[level]!;
+    const { having, groups, argument } = scope;
     const grouped = groups.some((by) => by.kind === 'column' && by.source === source && by.name === name);
 
-    // An aggregate takes no other one inside it.
-    if (having && grouped && !inner.some(({ argument }) => argument)) return smallest(text);
+    // An aggregate takes no other one inside it: one of the column's own select. Inside one of a query in it, the column
+    // without `min()` would be that of another group.
+    if (having && grouped && !argument) {
+      // Inside an aggregate of a query in it, this `min()` stands inside that one: also for the selects around this one, which
+      // then take no aggregate around what holds it.
+      const within = this.#scopes.slice(level + 1).some((inner) => inner.argument);
 
-    return inner.slice(1).some((scope) => scope.having) ? `(select ${text})` : text;
+      for (const counted of within ? this.#scopes.slice(0, level + 1) : [scope]) counted.leasts++;
+
+      return smallest(text);
+    }
+
+    return this.#scopes.slice(level + 1).some((inner) => inner.having) ? `(select ${text})` : text;
   }
 
   /** Refuses a column that a group does not have one value of: SQLite would answer with that of any row. */

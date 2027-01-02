@@ -243,6 +243,47 @@ describe.each(drivers)('pages, on %s', (driver) => {
       }
     });
 
+    it('puts a smallest value around what a group is ordered by only where it holds none of its own', async () => {
+      const cells = () => db().from({ c: 'cells' });
+      const x = () => db().from({ x: 'cells' });
+      const groups = (v: (c: any) => unknown) =>
+        cells()
+          .groupBy(({ c }: any) => c.twice)
+          .select(({ c }: any) => ({ id: c.twice, v: v(c) }));
+      /** The statement of the second page, and how often `text` stands in it. */
+      const second = async (query: any, text: string): Promise<number> => {
+        const options = { column: 'v', key: 'id', perPage: 1, encrypter };
+        const { meta }: any = await cursorPaginate(query, options as any);
+
+        log = [];
+        await cursorPaginate(query, { ...options, cursor: meta.nextCursor } as any);
+
+        return log.at(-1)!.sql.split(text).length - 1;
+      };
+      const own = (c: any) =>
+        x()
+          .where(({ x }: any) => x.twice.eq(c.twice))
+          .select(({ x }: any, fn: any) => ({ m: fn.max(x.id) }))
+          .asValue();
+      // It reads nothing outside, and has a grouped column of its own in its `having`.
+      const foreign = () =>
+        x()
+          .groupBy(({ x }: any) => x.twice)
+          .having(({ x }: any) => x.twice.gt(1))
+          .orderBy(({ x }: any) => x.twice)
+          .select(({ x }: any) => ({ m: x.twice }))
+          .limit(1)
+          .asValue();
+      const computed = cells()
+        .groupBy(({ c }: any) => coalesce(c.at, c.at))
+        .select(({ c }: any, fn: any) => ({ v: coalesce(c.at, c.at), id: fn.min(c.id) }));
+      const mysql = driver === 'mysql';
+
+      expect(await second(groups(own), 'min((select')).toBe(0);
+      expect(await second(groups(foreign), 'min((select')).toBe(mysql ? 3 : 0);
+      expect(await second(computed, 'min(coalesce(')).toBe(mysql ? 3 : 0);
+    });
+
     it('takes several columns, in every pair of classes', async () => {
       for (const first of COLUMNS)
         for (const second of COLUMNS) {
@@ -334,6 +375,35 @@ describe.each(drivers)('pages, on %s', (driver) => {
           })),
           column: ['above', 'most', 'text'],
         },
+        'groups by what a query reads of them': {
+          query: cells()
+            .groupBy(({ c }: any) => c.twice)
+            .select(({ c }: any) => {
+              const own = () =>
+                db()
+                  .from({ x: 'cells' })
+                  .where(({ x }: any) => x.twice.eq(c.twice));
+
+              return {
+                id: c.twice,
+                most: own()
+                  .select(({ x }: any, fn: any) => ({ v: fn.max(x.at) }))
+                  .asValue(),
+                some: exists(
+                  own()
+                    .where(({ x }: any) => x.big.gt(0))
+                    .select(({ x }: any) => ({ id: x.id })),
+                ),
+              };
+            }),
+          column: ['some', 'most'],
+        },
+        'groups by what is computed from their column': {
+          query: cells()
+            .groupBy(({ c }: any) => c.twice)
+            .select(({ c }: any) => ({ id: c.twice, above: c.twice.gt(4), text: coalesce(c.twice, 0) })),
+          column: ['above', 'text'],
+        },
         'another query': {
           query: db()
             .from({
@@ -397,6 +467,127 @@ describe.each(drivers)('pages, on %s', (driver) => {
     const { data } = await cursorPaginate(grouped, { column: 'most', cursor, encrypter } as any);
 
     expect(data.map(({ id }: any) => id)).toEqual([1, 2]);
+  });
+
+  it('compares a grouped column inside an aggregate of a query with its own group', async () => {
+    for (const text of [
+      'create table sums (id integer primary key, g integer not null, h integer not null, n integer)',
+      'insert into sums values (1, 1, 1, null), (2, 1, 5, null), (3, 2, 2, null), (4, 2, 9, 3), (5, 3, 3, 1)',
+    ])
+      await kyselySql.raw(text).execute(kysely());
+    const query = db()
+      .from({ c: 'sums' })
+      .groupBy(({ c }: any) => [c.g, c.h])
+      .select(({ c }: any, fn: any) => ({
+        id: fn.min(c.id),
+        v: db()
+          .from({ x: 'sums' })
+          .where(({ x }: any) => x.g.eq(c.g))
+          .select(({ x }: any, inner: any) => ({ s: inner.sum(coalesce(x.n, c.h)) }))
+          .asValue(),
+      }));
+    const ascending = [
+      [5, 1],
+      [1, 2],
+      [3, 5],
+      [2, 10],
+      [4, 12],
+    ];
+
+    for (const [direction, expected] of [
+      ['asc', ascending],
+      ['desc', ascending.toReversed()],
+    ] as const) {
+      const read = await pages(query, { column: 'v', key: 'id', direction, perPage: 1 });
+
+      expect(
+        read.map(({ id, v }) => [id, Number(v)]),
+        direction,
+      ).toEqual(expected);
+    }
+  });
+
+  it('orders groups by whether a query finds what they are grouped by in another one', async () => {
+    for (const text of [
+      'create table listed_o (id integer primary key, n integer)',
+      'create table listed_t (id integer primary key, n integer)',
+      'create table listed_x (id integer primary key)',
+      'insert into listed_o values (1, 0), (2, 1), (3, 2), (4, 3), (5, null), (6, 1), (7, 5)',
+      'insert into listed_t values (1, 1), (2, 2), (3, 7), (4, null)',
+      'insert into listed_x values (1), (2), (3)',
+    ])
+      await kyselySql.raw(text).execute(kysely());
+    const query = db()
+      .from({ o: 'listed_o' })
+      .groupBy(({ o }: any) => o.n)
+      .select(({ o }: any, fn: any) => ({
+        id: fn.min(o.id),
+        v: exists(
+          db()
+            .from({ x: 'listed_x' })
+            .where(({ x }: any) =>
+              and(
+                x.id.gt(1),
+                o.n.in(
+                  db()
+                    .from({ t: 'listed_t' })
+                    .where(({ t }: any) => t.n.isNotNull())
+                    .select(({ t }: any) => ({ n: t.n })),
+                ),
+              ),
+            )
+            .select(({ x }: any) => ({ id: x.id })),
+        ),
+      }));
+    const ascending = [1, 4, 5, 7, 2, 3];
+
+    for (const [direction, expected] of [
+      ['asc', ascending],
+      ['desc', ascending.toReversed()],
+    ] as const) {
+      const read = await pages(query, { column: 'v', key: 'id', direction, perPage: 1 });
+
+      expect(
+        read.map(({ id }) => id),
+        direction,
+      ).toEqual(expected);
+    }
+  });
+
+  // The `min()` in the sum stands for the group of the query it is in, and MySQL takes none around that.
+  it('puts no smallest value around a query whose aggregate holds one', async () => {
+    for (const text of [
+      'create table keyed_sums (id integer primary key, g integer not null, h integer not null, n integer)',
+      'insert into keyed_sums values (1, 1, 1, null), (2, 1, 5, null), (3, 2, 2, null), (4, 2, 9, 3), (5, 3, 3, 1)',
+    ])
+      await kyselySql.raw(text).execute(kysely());
+    const value = () =>
+      db()
+        .from({ x: 'keyed_sums' })
+        .groupBy(({ x }: any) => x.h)
+        .having(({ x }: any) =>
+          db()
+            .from({ y: 'keyed_sums' })
+            .select(({ y }: any, fn: any) => ({ s: fn.sum(coalesce(y.n, x.h)) }))
+            .asValue()
+            .gt(10),
+        )
+        .orderBy(({ x }: any) => x.h)
+        .select(({ x }: any) => ({ m: x.h }))
+        .limit(1)
+        .asValue();
+    const query = db()
+      .from({ c: 'keyed_sums' })
+      .groupBy(({ c }: any) => c.g)
+      .select(({ c }: any, fn: any) => ({ id: fn.min(c.id), v: value() }));
+    const read = await pages(query, { column: 'v', key: 'id', perPage: 1 });
+
+    expect(read.map(({ id, v }) => [id, v])).toEqual([
+      [1, 3],
+      [3, 3],
+      [5, 3],
+    ]);
+    expect(log.at(-1)!.sql.split('min((select')).toHaveLength(1);
   });
 
   describe('by number', () => {
@@ -604,6 +795,33 @@ describe.each(drivers)('what a page takes and refuses, on %s', (driver) => {
         )
       ).meta.total,
     ).toBe(whole.length);
+  });
+
+  it('orders groups by a relation', async () => {
+    const groups = () =>
+      untyped()
+        .from({ u: 'twin_users' })
+        .groupBy(({ u }: any) => u.id);
+    const selected = ({ u }: any) => ({ id: u.id, total: countOf(u, 'notes' as never) });
+    const query = groups().select(selected);
+    const whole = await groups()
+      .orderBy(({ u }: any) => countOf(u, 'notes' as never))
+      .orderBy(({ u }: any) => u.id)
+      .select(selected)
+      .rows();
+    const got: unknown[] = [];
+    let cursor: string | null = null;
+
+    for (let turn = 0; turn <= whole.length; turn++) {
+      const page: any = await read(query, { column: 'total', perPage: 1, cursor });
+
+      got.push(...page.data);
+      cursor = page.meta.nextCursor;
+      if (!cursor) break;
+    }
+
+    expect(whole.length).toBeGreaterThan(1);
+    expect(got).toEqual(whole);
   });
 
   it('refuses a cursor column of a side that a secret leaves empty', async () => {
