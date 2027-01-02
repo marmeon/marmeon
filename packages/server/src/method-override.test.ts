@@ -63,3 +63,26 @@ describe('overrideMethod() on a urlencoded body', () => {
     expect(handed).not.toEqual([]);
   });
 });
+
+describe('overrideMethod() on a multipart body', () => {
+  const multipart = (boundary: string) => {
+    const body = `--${boundary}\r\nContent-Disposition: form-data; name="_method"\r\n\r\nPUT\r\n--${boundary}--\r\n`;
+    const headers = { 'content-type': `multipart/form-data; boundary=${boundary}` };
+
+    return { body, request: new Request('http://app.test/', { method: 'POST', body, headers }) };
+  };
+
+  it('reads `_method` behind a boundary of 70 characters', async () => {
+    const { request } = multipart('x'.repeat(70));
+
+    expect((await overrideMethod(request)).method).toBe('PUT');
+  });
+
+  it('leaves a request with a longer boundary a POST and passes its body on as it came', async () => {
+    const { body, request } = multipart('x'.repeat(71));
+    const result = await overrideMethod(request);
+
+    expect(result.method).toBe('POST');
+    expect(await result.text()).toBe(body);
+  });
+});
