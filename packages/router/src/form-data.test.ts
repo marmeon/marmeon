@@ -1,17 +1,6 @@
-import { getHeapStatistics, setFlagsFromString } from 'node:v8';
-import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { buildFields } from './form-data.ts';
-
-setFlagsFromString('--expose-gc');
-const gc = runInNewContext('gc') as () => void;
-
-/** The heap in use once the garbage is gone. */
-const usedHeap = () => {
-  gc();
-
-  return getHeapStatistics().used_heap_size;
-};
+import { usedHeap } from './test-helpers/used-heap.ts';
 
 describe('buildFields: objects with numeric keys', () => {
   it('sets a field named like a member of every object as its own key', () => {

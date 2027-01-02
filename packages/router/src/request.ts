@@ -1,7 +1,7 @@
 import { MIMEType } from 'node:util';
 import { CookieJar, type CookieDefaults } from './cookies.ts';
 import { HttpError } from './errors.ts';
-import { formBodyFields } from './form-body.ts';
+import { formBodyFields, formBodyText } from './form-body.ts';
 import { buildFields, fieldSegments } from './form-data.ts';
 import { RequestNonce } from './nonce.ts';
 
@@ -247,7 +247,7 @@ async function parseInput(request: Request, maxFormFields: number): Promise<Inpu
   }
 
   if (type === 'application/x-www-form-urlencoded') {
-    const form = formBodyFields(new TextDecoder().decode(await requestBytes(request)));
+    const form = formBodyFields(formBodyText(await requestBytes(request)));
 
     return build(form, maxFormFields);
   }
@@ -266,6 +266,10 @@ async function parseInput(request: Request, maxFormFields: number): Promise<Inpu
     } catch {
       throw malformedMultipart();
     }
+
+    // The parser leaves a file name with many `%22` as a chain of small string pieces, up to 16 times the size of the body. A
+    // search joins them, and `fieldSegments()` does the same for the field names.
+    for (const value of form.values()) if (typeof value !== 'string') value.name.search(/"/);
 
     return build(form, maxFormFields);
   }

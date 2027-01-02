@@ -662,10 +662,10 @@ describe('createHttpKernel — the limit on fields and groups of a form body', a
     ['-1', -1],
     ['1.5', 1.5],
     ['Infinity', Infinity],
-    ['a string', '5'],
-  ])('refuses createHttpKernel({ maxFormFields }) with %s', (_name, value) => {
+    ['"5"', '5'],
+  ])('refuses createHttpKernel({ maxFormFields }) with %s', (shown, value) => {
     expect(() => createHttpKernel(application, { maxFormFields: value as number })).toThrow(
-      new TypeError(`createHttpKernel(): maxFormFields takes a positive whole number of fields — got ${String(value)}.`),
+      new TypeError(`createHttpKernel(): maxFormFields takes a positive whole number of fields — got ${shown}.`),
     );
   });
 

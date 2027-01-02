@@ -2,6 +2,7 @@ import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { HttpError } from './errors.ts';
 import { RequestNonce } from './nonce.ts';
 import { addVary, clientIp, createRequestState, EXPECTS_JSON_VARY, expectsJson, requestBytes, type Input } from './request.ts';
+import { usedHeap } from './test-helpers/used-heap.ts';
 
 const URL_BASE = 'http://app.test';
 
@@ -546,6 +547,43 @@ describe('requestBytes()', () => {
 
     await state.input();
     expect(new TextDecoder().decode(await requestBytes(first))).toBe('{"a":1}');
+  });
+
+  it('keeps the `+` of a form body as it came, whether the bytes were read before input() or after it', async () => {
+    const request = form('a=1+2');
+    const state = createRequestState(request);
+    const before = await requestBytes(request);
+
+    expect(await state.input()).toEqual({ a: '1 2' });
+    expect(new TextDecoder().decode(before)).toBe('a=1+2');
+    expect(new TextDecoder().decode(await requestBytes(request))).toBe('a=1+2');
+  });
+
+  it('a form value of many `+` takes input() about the room of its text', async () => {
+    const request = form(`a=${'+'.repeat(1024 ** 2)}`);
+    const state = createRequestState(request);
+
+    await requestBytes(request);
+    const before = usedHeap();
+    const input = await state.input();
+    const kept = usedHeap() - before;
+
+    expect(input.a).toHaveLength(1024 ** 2);
+    expect(kept).toBeLessThan(8 * 1024 * 1024);
+  });
+
+  it('a file name of many `%22` takes input() about the room of its text', async () => {
+    const part = `Content-Disposition: form-data; name="f"; filename="${'%22a'.repeat(2 ** 18)}"\r\n\r\n1`;
+    const request = post('/', `--x\r\n${part}\r\n--x--\r\n`, { 'content-type': 'multipart/form-data; boundary=x' });
+    const state = createRequestState(request);
+
+    await requestBytes(request);
+    const before = usedHeap();
+    const input = await state.input();
+    const kept = usedHeap() - before;
+
+    expect((input.f as File).name).toBe('"a'.repeat(2 ** 18));
+    expect(kept).toBeLessThan(4 * 1024 * 1024);
   });
 
   it("is held to the state's maxBodyBytes: a body over it is a 413, however it is read", async () => {

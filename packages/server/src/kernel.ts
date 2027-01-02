@@ -370,9 +370,9 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
 
   // Before anything else is set up, so a refused start leaves nothing behind.
   if (maxFormFields !== undefined && (!Number.isSafeInteger(maxFormFields) || maxFormFields <= 0)) {
-    throw new TypeError(
-      `createHttpKernel(): maxFormFields takes a positive whole number of fields — got ${String(maxFormFields)}.`,
-    );
+    const got = typeof maxFormFields === 'string' ? JSON.stringify(maxFormFields) : String(maxFormFields);
+
+    throw new TypeError(`createHttpKernel(): maxFormFields takes a positive whole number of fields — got ${got}.`);
   }
 
   refuseUndecidedRoutes(application);
