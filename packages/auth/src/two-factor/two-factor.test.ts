@@ -36,6 +36,7 @@ import { SessionFingerprints } from '../fingerprint.ts';
 import { twoFactor } from './middleware.ts';
 import { TwoFactor, type ConfirmError } from './two-factor.ts';
 import { collectUnhandledRejections, failingLogger, SINK_FAILURES, settle } from '../test-helpers/failing-logger.ts';
+import { failingCount } from '../test-helpers/failing-count.ts';
 import { openRoutes } from '../test-helpers/open-routes.ts';
 import { twoFactorState } from '../test-helpers/stores.ts';
 import { workspaceTempDir } from '../../../../scripts/test/temp-dir.js';
@@ -1132,6 +1133,37 @@ describe('TwoFactor: signing in', () => {
 
     expect(await second.tf('challenge', { recoveryCode: recoveryCodes[3] })).toMatchObject({ ok: false, kind: 'invalid-code' });
     expect(await second.tf('challenge', { recoveryCode: recoveryCodes[4] })).toEqual({ ok: true, id: 1 });
+  });
+
+  it('a recovery code whose count fails is not used up: the sign-in keeps waiting and the same code completes it', async () => {
+    const booted = await boot();
+    const { recoveryCodes } = await enable(booted);
+    const b = await waiting(booted);
+    const failure = new Error('The connection was lost.');
+    const { proxied, state } = failingCount(booted.connections, RECOVERY_CODES_TABLE, failure);
+    const failing = new TwoFactorStore(proxied, booted.application.container.make(Clock));
+    const consume = TwoFactorStore.prototype.consumeRecoveryCode;
+    const challenge = TwoFactor.prototype.challenge;
+    const rejected: unknown[] = [];
+
+    vi.spyOn(TwoFactorStore.prototype, 'consumeRecoveryCode').mockImplementationOnce((...args) => consume.apply(failing, args));
+    vi.spyOn(TwoFactor.prototype, 'challenge').mockImplementationOnce(async function (this: TwoFactor, ...args) {
+      return challenge.apply(this, args).catch((error: unknown) => {
+        rejected.push(error);
+        throw error;
+      });
+    });
+    events.length = 0;
+
+    expect(await b.tf('challenge', { recoveryCode: recoveryCodes[0] })).toEqual({ thrown: failure.message });
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0]).toBe(failure);
+    expect(state.thrown).toBe(1);
+    expect(events.filter((event) => event instanceof RecoveryCodeUsed || event instanceof SignedIn)).toEqual([]);
+    expect(await b.tf('who')).toEqual({ id: null });
+
+    expect(await b.tf('challenge', { recoveryCode: recoveryCodes[0] })).toEqual({ ok: true, id: 1 });
+    expect(events.find((event) => event instanceof RecoveryCodeUsed)).toMatchObject({ remaining: 9 });
   });
 
   it('a password changed between password and factor ends the waiting sign-in — whatever is sent, nothing is used up', async () => {

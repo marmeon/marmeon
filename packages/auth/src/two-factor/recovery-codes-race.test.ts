@@ -299,6 +299,46 @@ for (const [driver, url] of [
       }
     }, 30_000);
 
+    it('refuses an old code that is spent while new codes are being stored, and leaves all the new ones unspent', async () => {
+      await store.replaceRecoveryCodes(9, OLD);
+      const held = gate();
+      const release = gate();
+      const running: Promise<unknown>[] = [];
+      let holding = false;
+      const hold = async () => {
+        holding = true;
+        held.open();
+        await within(release.opened, 'The release of the replacement');
+      };
+
+      try {
+        const replacement = new TwoFactorStore(holdingBeforeCommit(connections, hold), clock).replaceRecoveryCodes(9, SECOND);
+
+        running.push(replacement);
+        await within(Promise.race([held.opened, replacement]), 'The replacement storing its codes');
+        expect(holding, 'the replacement is held before its commit').toBe(true);
+        let ended = false;
+        const spend = new TwoFactorStore(other, clock).consumeRecoveryCode(9, OLD[0]!);
+
+        running.push(spend);
+        void spend.then(
+          () => (ended = true),
+          () => (ended = true),
+        );
+        await untilLockWaitOr(() => ended);
+        expect(ended, 'the spend waits for the replacement').toBe(false);
+        release.open();
+        await within(replacement, 'The end of the replacement');
+
+        expect(await within(spend, 'The end of the spend')).toBeUndefined();
+        expect(await stored(9)).toEqual(SECOND);
+        expect(await store.remainingRecoveryCodes(9)).toBe(3);
+      } finally {
+        release.open();
+        await Promise.allSettled(running);
+      }
+    }, 30_000);
+
     it.runIf(driver === 'pgsql')(
       'refuses a code that another transaction spent meanwhile, also when the database defaults to repeatable read',
       async () => {
