@@ -448,6 +448,21 @@ function onRejected(promise: Promise<unknown>, rejected: (error: unknown) => voi
   }
 }
 
+/**
+ * Calls an observer with `message`; what it throws, or the promise it returns rejects with, goes to `failed`. Nothing is awaited.
+ * Only a real promise counts: `then` would run a lazy thenable. @internal
+ */
+export function observe<M>(observer: (message: M) => void, message: M, failed: (error: unknown) => void): void {
+  try {
+    // Typed `void`, but an `async` observer returns a promise.
+    const returned: unknown = observer(message);
+
+    if (types.isPromise(returned)) onRejected(returned, failed);
+  } catch (error) {
+    failed(error);
+  }
+}
+
 /** A subscriber's error never reaches the operation it watches (Node would rethrow it as an uncaught exception). */
 function guarded<M>(
   name: string,
@@ -460,14 +475,7 @@ function guarded<M>(
 
   return (message) => {
     if ((message as { app?: unknown }).app !== app) return;
-    try {
-      // Typed `void`, but an `async` handler returns a promise. Only a real one: `then` would run a lazy thenable.
-      const returned: unknown = handler(message);
-
-      if (types.isPromise(returned)) onRejected(returned, failed);
-    } catch (error) {
-      failed(error);
-    }
+    observe(handler, message, failed);
   };
 }
 

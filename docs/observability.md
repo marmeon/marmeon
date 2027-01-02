@@ -120,7 +120,11 @@ migration added is marked as not secret until the process restarts.
 `connections.onQuery(listener)` hears every statement of every connection with its `connection`, `sql`, `parameters`,
 `durationMs` and `error`, and returns the function that stops it. It knows no `secret` flag and passes the raw parameters, password hashes and tokens included: what a listener does with them is
 your app's responsibility, so keep it out of anything that records or ships them. The catalog queries a connection runs to learn its schema, its
-relations and secret columns, are not statements of the app: no listener, log or devtools panel sees them.
+relations and secret columns, are not statements of the app: no listener, log or devtools panel sees them. A listener that
+throws, or an `async` listener that rejects, is reported as a process warning. The query keeps its result or its own error,
+and the other listeners still hear it. A failed `expect()` in a listener therefore fails no test: collect what the listener
+hears, and assert after the query. The warning shows the listener's error with its stack. The app's `Redactor` masks
+credentials in it, but not a parameter or a row's value that the error's message quotes.
 
 ### The log channel
 

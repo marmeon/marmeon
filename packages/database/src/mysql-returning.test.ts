@@ -1,5 +1,5 @@
 import { TransactionError, type Application, type ModuleDefinition } from '@marmeon/core';
-import { Kysely, sql, type Generated } from 'kysely';
+import { Kysely, SelectQueryNode, sql, type Generated, type KyselyPlugin, type QueryId } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { freshConnections, MYSQL_URL } from './__fixtures__/databases.ts';
 import { ArticleFactory, define, UserFactory } from './__fixtures__/factories.ts';
@@ -851,21 +851,30 @@ describe.runIf(MYSQL_URL !== undefined)('writing on MySQL without RETURNING', ()
 
     it('insertMissing() lets the error of its own read through, with the duplicate as its cause', async () => {
       await coupons.insert(row('readfail-old@example.com', 'READFAIL-OLD') as never);
-      const stop = connections.onQuery((query) => {
-        if (/for share/i.test(query.sql))
-          throw Object.assign(new Error('Deadlock found when trying to get lock'), { errno: 1213 });
-      });
+      const locking = new Set<QueryId>();
+      const failing: KyselyPlugin = {
+        transformQuery: ({ node, queryId }) => {
+          if (SelectQueryNode.is(node) && node.endModifiers?.some(({ modifier }) => modifier === 'ForShare'))
+            locking.add(queryId);
 
-      try {
-        const error = await failure(() =>
-          coupons.insertMissing([row('readfail-old@example.com', 'READFAIL-NEW')], { on: ['code'] }),
-        );
+          return node;
+        },
+        // Without the SQLSTATE of a deadlock, so the write is not run again.
+        transformResult: async ({ queryId, result }) => {
+          if (locking.has(queryId)) throw Object.assign(new Error('Deadlock found when trying to get lock'), { errno: 1213 });
 
-        expect(error).toMatchObject({ errno: 1213 });
-        expect((error as Error).cause).toMatchObject({ errno: 1062 });
-      } finally {
-        stop();
-      }
+          return result;
+        },
+      };
+      const error = await failure(() =>
+        coupons
+          .using(db().withPlugin(failing))
+          .insertMissing([row('readfail-old@example.com', 'READFAIL-NEW')], { on: ['code'] }),
+      );
+
+      expect(locking.size).toBe(1);
+      expect(error).toMatchObject({ errno: 1213 });
+      expect((error as Error).cause).toMatchObject({ errno: 1062 });
     });
 
     it('insertMissing() does not skip a duplicate that a trigger raised in another table, for a row that is here', async () => {
