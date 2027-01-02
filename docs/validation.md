@@ -126,6 +126,18 @@ Each type then has its checks, which run **in the order you write them**: `trim(
 A field reports its **first problem only**. The checks after the first one that fails do not run, so a form shows one message per
 field: `r.string().trim().required().email()` says "required" for `' '`, never also "must be a valid email address".
 
+Lists are checked until the input has 1,000 problems. The problems in all lists count together, and so do those a `custom()`
+answers as a list, also outside a list. After that no list takes another entry, and the input is refused with the problems
+found so far. The answer does not say that there were more. Correct the reported entries and send again, or check row by row
+with [`validate()`](#outside-a-request).
+
+A union is an exception. Problems of an option that does not fit are no problems of the input. So an option that may still fit
+is read to its end, and its entries may start database queries, unless the input already has 1,000 problems outside the union.
+Give a list inside a union a `max()`.
+
+Fields outside lists are still checked, with one exception. A `.when()` whose condition reads a list that was not read to its
+end does not hold, so its rules do not run.
+
 A rule is **immutable**. Every method returns a new rule, so a shared `const email = r.email().max(255)` can be extended anywhere
 without changing it for the others.
 
@@ -345,6 +357,9 @@ filled in yet, and so are errors of the body as a whole.
 - Live validations have a rate limit of their own, from the cache package that every new app has: 30 a minute per route and
   address. A `throttle()` on the route holds them to its limit without counting them. The
   [rate limiting](rate-limiting.md#live-validations) page shows how to change it.
+- An entry of a list behind the first 1,000 problems is not checked, not by the submit either. Its field gets a message only
+  once fewer than 1,000 problems stand before it. A value that a live validation leaves out, such as an `async` `transform()`,
+  counts towards the limit too. So behind about 1,000 such rows nothing is told until the submit.
 - Files are never sent, and neither is any field that looks like a secret: a password or passphrase, a card number or security code, a one-time code, a token, a secret or a key (the [forms](forms.md#remembering-input) page lists the names). A strength rule or a confirmation of such a field is checked when the form is sent.
 
 ## Database rules, and why they never run live
@@ -396,7 +411,9 @@ folder_id: r.integer().exists(FolderRepository, 'id', {
   the first item is looked at, so a list that is too long is refused without one query. The items of a list whose rules are
   asynchronous, database rules, `async` `custom()` rules and `async` `transform()`s, are checked eight at a time per list, not all at once. Without a `max()`, a list
   is as long as the request body allows: give such a list one. A form body also has the
-  [limit on fields and groups](requests.md#the-body).
+  [limit on fields and groups](requests.md#the-body). After [1,000 problems](#available-rules) no further list entry starts a
+  query. A union's option that may still fit is the exception described there: give a list inside a union a `max()`. A database
+  rule outside a list still runs.
 - **The repository comes from the request.** The router hands every schema the request's scope, so the rule needs no factory.
   Outside a request, in a configuration or a job's payload, a database rule says so instead of guessing.
 
@@ -505,8 +522,9 @@ taken for a valid answer would let everything through. A `transform()` that is n
 refuses any object with a `then` method. A rule without an async part stays synchronous. An object with a `validate` method
 works as the check too.
 
-A check can also report an error inside its value. It answers `{ path, message }`, or a list of them, and the form shows each
-message at the full path below the field. Take a field `body` that holds a tree, where one mark is unknown:
+A check can also report an error inside its value. It answers `{ path, message }`, or a list of them, and the form shows
+each message at the full path below the field. A list of answers counts towards the [1,000 problems](#available-rules).
+Its messages are reported until that limit. Take a field `body` that holds a tree, where one mark is unknown:
 
 ```ts
 body: r.value<Doc>(isDoc).custom((doc) =>
@@ -776,6 +794,9 @@ What you give up, and what to watch:
 
 - **Messages** are the library's own. `messages`, `attributes` and `{attribute}` are for `rules`. For your language, pass the
   library a message function, such as `trans()` of the localization package, where it takes one.
+- **The limit of 1,000 problems** is for `rules`. Another library collects every problem itself. Give the route a
+  [`maxBodyBytes()`](requests.md#a-smaller-limit-on-one-route). A maximum length on a list helps only where the library checks
+  it before the entries.
 - **Live validation** leaves such a schema out. Another library knows nothing of "live": an async check that asks the database
   would answer while the field is typed. So the router answers 204 without running the schema. `defineRequest({ schema, live:
   true })` runs it live, all of it, on every check of a field: only for a schema none of whose checks tells more than a submit

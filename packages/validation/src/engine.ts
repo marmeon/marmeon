@@ -131,8 +131,8 @@ export function notLive(message: Message): Message {
   };
 }
 
-// The issues that stand for a transform that did not run. SECURITY: not told by NOT_LIVE, which a failed `unique()` carries on a
-// submit too — a union must take that one for a refusal.
+// The issues that stand for a value that was not computed: a transform that did not run, a list that was not read to its
+// end. SECURITY: not told by NOT_LIVE, which a failed `unique()` carries on a submit too — a union must take that one for a refusal.
 const NOT_RUN = new WeakSet<object>();
 
 /** In the place of an async `transform()` a live validation leaves out, and of what follows it: an issue the router drops. */
@@ -193,8 +193,11 @@ function hideNotRun(output: object, issue: any): void {
   }
 }
 
-/** How the rules validate: the first problem of a field only — what a form shows next to the field. */
-const CONFIG = { abortPipeEarly: true } as const;
+/**
+ * How the rules validate: the first problem of a field only — what a form shows next to the field. `abortEarly` is said, because an
+ * app's `setGlobalConfig()` on the same copy of Valibot would count here otherwise: one wrong field would leave the others unread.
+ */
+const CONFIG = { abortEarly: false, abortPipeEarly: true } as const;
 
 /**
  * One validation of a rule (its `~standard.validate`): builds the engine's schema for this call — with the request the router
@@ -212,9 +215,9 @@ export function validate(
   // Only the router's query says live without a request.
   const schema: Schema = build({ request, live, liveOptIn: false, marksLeftOut: live && request === undefined });
 
-  if (async) return v.safeParseAsync(schema, value, CONFIG).then(standardResult);
+  if (async) return v.safeParseAsync(schema, value, CONFIG).then((result) => standardResult(result, live));
 
-  return standardResult(v.safeParse(schema, value, CONFIG));
+  return standardResult(v.safeParse(schema, value, CONFIG), live);
 }
 
 function requestOf(options: StandardOptions | undefined): ValidationContext | undefined {
@@ -225,10 +228,17 @@ function requestOf(options: StandardOptions | undefined): ValidationContext | un
     : undefined;
 }
 
-function standardResult(result: { success: boolean; output: unknown; issues?: readonly any[] }): StandardResult<unknown> {
+function standardResult(
+  result: { success: boolean; output: unknown; issues?: readonly any[] },
+  live: boolean,
+): StandardResult<unknown> {
   if (result.success) return { value: result.output };
+  const issues = result.issues ?? [];
+  // On a submit, what stands for an unread list is not told (a live validation drops it by NOT_LIVE). The fallback is defensive,
+  // no input reaches it: a refusal must never become an empty list.
+  const told = live ? issues : issues.filter((issue) => !NOT_RUN.has(issue));
 
-  return { issues: (result.issues ?? []).map(standardIssue) };
+  return { issues: (told.length > 0 ? told : issues).map(standardIssue) };
 }
 
 /** A plain issue: `path` as keys (`['links', 0, 'url']`), what the rule left on it (its key, "not live"), the field named. */
@@ -325,77 +335,191 @@ export interface SizeGate {
   readonly message: Message;
 }
 
-// The validations whose item check rejected: no list of them takes another item (each would be one more query nobody awaits). Keyed by
-// the config object, which Valibot creates anew for every parse and hands unchanged to every schema of it — one validation, one key.
+/**
+ * A list takes no further entry once this many problems are found: those in the entries of all lists of the input together, and
+ * those a `custom()` answers as a list, also outside a list. A running asynchronous list still finishes at most
+ * {@link ITEM_CONCURRENCY} entries. A union's option counts its own, and stops at its first problem once the options that lost
+ * have used up the count too.
+ */
+export const MAX_LIST_ISSUES = 1000;
+
+// Valibot creates the config anew for every parse and hands it unchanged to every schema of it (a union's options get a copy, see
+// `unionEngine`), so what is kept on it, or keyed by it, belongs to one validation.
+interface Config {
+  /** The config of the whole validation, on the copy a union's options run with. */
+  whole?: Config;
+  /** The config around a union, on that copy. */
+  outer?: Config;
+  /** The problems found so far. A set: an outer list sees those of an inner one again, and asynchronous entries interleave. */
+  found?: Set<object> | undefined;
+  /** On the whole validation's config: the problems found anywhere, in options that lost too, up to the limit. */
+  spent?: Set<object>;
+  /** On a union's copy: the option running has a problem of its own, so it does not fit whatever else it holds. */
+  lost?: boolean;
+}
+
+// The validations whose item check rejected: no list of them takes another item (each would be one more query nobody awaits).
 const rejected = new WeakSet<object>();
 
-/** The items of a list, checked at most {@link ITEM_CONCURRENCY} at a time — issues and paths as Valibot's own `arrayAsync` gives them. */
-function boundedArray(item: Schema): Schema {
-  const base = v.arrayAsync(item, typeMessage('array'));
+const wholeOf = (config: Config): Config => config.whole ?? config;
+
+const isSpent = (config: Config): boolean => (wholeOf(config).spent?.size ?? 0) >= MAX_LIST_ISSUES;
+
+/**
+ * Whether the count is full here or around a union this is in — or it is spent and this is in an option that is lost already,
+ * where reading on cannot change what is valid. Without the second, every option of every union collects up to the limit again,
+ * and unions in unions multiply it.
+ */
+function isFull(config: Config): boolean {
+  const spent = isSpent(config);
+
+  for (let at: Config | undefined = config; at; at = at.outer) {
+    if (at.found && at.found.size >= MAX_LIST_ISSUES) return true;
+    if (spent && at.outer && at.lost) return true;
+  }
+
+  return false;
+}
+
+function count(config: Config, issues: readonly object[] | undefined): void {
+  if (!issues) return;
+  const found = (config.found ??= new Set());
+  const spent = (wholeOf(config).spent ??= new Set());
+
+  for (const issue of issues) {
+    found.add(issue);
+    if (NOT_RUN.has(issue)) continue;
+    config.lost = true;
+    if (spent.size < MAX_LIST_ISSUES) spent.add(issue);
+  }
+}
+
+/**
+ * `entry`, a field of an object: inside a union, its problem marks the option lost, so the lists after it (and in a condition's
+ * block) need not be read once the count is spent. Seen there: the fields of an object and what lists and `custom()` lists find;
+ * not a check on an object or list as a whole, nor a single value's `custom()` outside an object.
+ */
+function markingField(entry: Schema): Schema {
+  return {
+    ...entry,
+    '~run'(dataset: Dataset, config: Config) {
+      const result = entry['~run'](dataset, config);
+
+      if (config.outer === undefined) return result;
+
+      return result instanceof Promise ? result.then((settled) => mark(settled, config)) : mark(result, config);
+    },
+  };
+}
+
+function mark(result: Dataset, config: Config): Dataset {
+  if (result.issues?.some((issue) => !NOT_RUN.has(issue))) config.lost = true;
+
+  return result;
+}
+
+const describeUnread = notLive(message('custom'));
+
+/**
+ * SECURITY: a list that was not read to its end carries a problem of its own. Without it, a list that starts when the count is
+ * full would come back short and without a problem, and its `custom()`, `transform()` or `.default()` would take it for complete.
+ * The problem is in `NOT_RUN`, so a condition that reads the list does not hold.
+ */
+function leaveUnread(dataset: Dataset): void {
+  const issue = { kind: 'validation', type: 'unread', input: undefined, expected: null, received: 'unknown', message: '' };
+
+  issue.message = describeUnread(issue);
+  NOT_RUN.add(issue);
+  (dataset.issues ??= []).push(issue);
+}
+
+/**
+ * The items of a list, until the input is full of problems; asynchronous ones at most {@link ITEM_CONCURRENCY} at a time — issues
+ * and paths as Valibot's own `array` and `arrayAsync` give them.
+ */
+function itemsEngine(item: Schema, async: boolean): Schema {
+  const base = v.array(item, typeMessage('array'));
+  const take = (dataset: Dataset, input: unknown[], key: number, result: Dataset): void => {
+    if (result.issues) {
+      const pathItem = { type: 'array', origin: 'value', input, key, value: input[key] };
+
+      for (const issue of result.issues) {
+        if (issue.path) issue.path.unshift(pathItem);
+        else issue.path = [pathItem];
+        dataset.issues?.push(issue);
+      }
+
+      if (!dataset.issues) dataset.issues = result.issues;
+    }
+
+    if (!result.typed) dataset.typed = false;
+    (dataset.value as unknown[]).push(result.value);
+  };
 
   return {
     ...base,
-    async '~run'(dataset: Dataset, config: { abortEarly?: boolean }) {
+    async,
+    '~run'(dataset: Dataset, config: Config) {
       const input = dataset.value;
 
-      if (!Array.isArray(input)) return base['~run'](dataset as never, config);
+      if (!Array.isArray(input)) return base['~run'](dataset as never, config as never);
       dataset.typed = true;
-      const values: unknown[] = [];
-
-      dataset.value = values;
-      const results = Array.from<Dataset>({ length: input.length });
+      dataset.value = [];
       let next = 0;
-      let stopped = false;
-      const worker = async () => {
-        while (!stopped && !rejected.has(config) && next < input.length) {
+
+      if (!async) {
+        while (next < input.length && !isFull(config)) {
           const key = next++;
+          const result: Dataset = item['~run']({ value: input[key] }, config);
 
-          try {
-            results[key] = await item['~run']({ value: input[key] }, config);
-          } catch (error) {
-            rejected.add(config);
-            throw error;
-          }
-
-          if (config.abortEarly && results[key]!.issues) stopped = true;
-        }
-      };
-
-      await Promise.all(Array.from({ length: Math.min(ITEM_CONCURRENCY, input.length) }, worker));
-      for (let key = 0; key < results.length; key++) {
-        const itemDataset = results[key]!;
-
-        if (itemDataset.issues) {
-          const pathItem = { type: 'array', origin: 'value', input, key, value: input[key] };
-
-          for (const issue of itemDataset.issues) {
-            if (issue.path) issue.path.unshift(pathItem);
-            else issue.path = [pathItem];
-            dataset.issues?.push(issue);
-          }
-
-          if (!dataset.issues) dataset.issues = itemDataset.issues;
-          if (config.abortEarly) {
-            dataset.typed = false;
-            break;
-          }
+          count(config, result.issues);
+          take(dataset, input, key, result);
         }
 
-        if (!itemDataset.typed) dataset.typed = false;
-        values.push(itemDataset.value);
+        if (next < input.length) leaveUnread(dataset);
+
+        return dataset;
       }
 
-      return dataset;
+      // One slot per started item, so a long list that is not read costs nothing.
+      const results: Dataset[] = [];
+      const more = () => next < input.length && !isFull(config) && !rejected.has(wholeOf(config));
+      const step = async () => {
+        const key = next++;
+
+        try {
+          results[key] = await item['~run']({ value: input[key] }, config);
+        } catch (error) {
+          rejected.add(wholeOf(config));
+          throw error;
+        }
+
+        count(config, results[key]!.issues);
+      };
+      const worker = async () => {
+        while (more()) await step();
+      };
+
+      return (async () => {
+        // In a union with the count spent, one entry first: if it is wrong, the option is lost and seven more are not started.
+        if (config.outer !== undefined && isSpent(config) && more()) await step();
+        await Promise.all(Array.from({ length: Math.min(ITEM_CONCURRENCY, input.length - next) }, worker));
+        for (const [key, result] of results.entries()) take(dataset, input, key, result);
+        if (next < input.length) leaveUnread(dataset);
+
+        return dataset;
+      })();
     },
   };
 }
 
 /**
  * A list of `item`s. `sizes` run on the list before its first item does — a rule that asks the database per item must not run
- * for a list that is too long anyway. Asynchronous items are checked {@link ITEM_CONCURRENCY} at a time.
+ * for a list that is too long anyway. Asynchronous items are checked {@link ITEM_CONCURRENCY} at a time, and no item starts once
+ * the count of {@link MAX_LIST_ISSUES} is full.
  */
 export function arrayEngine(item: Engine, async: boolean, sizes: readonly SizeGate[] = []): Engine {
-  const items = async ? boundedArray(item) : v.array(item as Schema, typeMessage('array'));
+  const items = itemsEngine(item, async);
 
   if (sizes.length === 0) return items as unknown as Engine;
   const gates = sizes.map(({ test, message }) => v.check((value: unknown[]) => test(value.length), message));
@@ -405,29 +529,39 @@ export function arrayEngine(item: Engine, async: boolean, sizes: readonly SizeGa
 }
 
 export function unionEngine(options: readonly Engine[], async: boolean): Engine {
-  if (!async) return v.union(options as Schema[], typeMessage('union')) as unknown as Engine;
-  // An option whose only problems are values that were not computed decides the union, as a valid one would: no later option is
-  // asked. It passes for typed there, and gets its issues back afterwards.
-  const union: Schema = v.unionAsync(
-    (options as readonly Schema[]).map((option) => ({
-      ...option,
-      async '~run'(dataset: Dataset, config: unknown) {
-        const result: Dataset = await option['~run'](dataset, config);
+  // Each option counts from zero on a config of the union's own: the problems of an option that did not fit are no problems of
+  // the input.
+  // An option whose only problems are values that were not computed decides the union, as a valid one would: no later option
+  // is asked. It passes for typed there, and gets its issues back afterwards.
+  const undecided = (result: Dataset) =>
+    result.issues?.every((issue) => NOT_RUN.has(issue)) ? { value: result.value, typed: true, notRun: result.issues } : result;
+  const counted = (options as readonly Schema[]).map((option) => ({
+    ...option,
+    '~run'(dataset: Dataset, config: Config) {
+      config.found = undefined;
+      config.lost = false;
+      const result = option['~run'](dataset, config);
 
-        return result.issues?.every((issue) => NOT_RUN.has(issue))
-          ? { value: result.value, typed: true, notRun: result.issues }
-          : result;
-      },
-    })),
-    typeMessage('union'),
-  );
+      return async ? (async () => undecided(await result))() : undecided(result);
+    },
+  }));
+  const union: Schema = async ? v.unionAsync(counted, typeMessage('union')) : v.union(counted, typeMessage('union'));
+  const decide = ({ notRun: left, ...result }: any, config: Config) => {
+    const decided = left ? { ...result, issues: left } : result;
+
+    // A union's issue holds every issue of every option, which nobody reads: too much to keep for a long list.
+    for (const issue of decided.issues ?? []) issue.issues = undefined;
+    count(config, decided.issues);
+
+    return decided;
+  };
 
   return {
     ...union,
-    async '~run'(dataset: Dataset, config: unknown) {
-      const { notRun: left, ...decided } = await union['~run'](dataset, config);
+    '~run'(dataset: Dataset, config: Config) {
+      const result = union['~run'](dataset, { ...config, whole: wholeOf(config), outer: config, found: undefined });
 
-      return left ? { ...decided, issues: left } : decided;
+      return async ? (async () => decide(await result, config))() : decide(result, config);
     },
   } as unknown as Engine;
 }
@@ -487,10 +621,9 @@ export function objectEngine(
   zoned: readonly ZonedField[],
   mode: ConditionMode,
 ): Engine {
+  const fields = Object.fromEntries(Object.entries(entries).map(([key, entry]) => [key, markingField(entry as Schema)]));
   // Valibot's object lets an array through (an array is an object in JavaScript); a JSON array is not the object a form or body means.
-  const shape: Schema = async
-    ? v.objectAsync(entries as Record<string, Schema>, typeMessage('object'))
-    : v.object(entries as Record<string, Schema>, typeMessage('object'));
+  const shape: Schema = async ? v.objectAsync(fields, typeMessage('object')) : v.object(fields, typeMessage('object'));
   const notArray = v.custom((value) => !Array.isArray(value), typeMessage('object'));
   const base: Schema = async ? v.pipeAsync(notArray, shape) : v.pipe(notArray, shape);
 
@@ -569,6 +702,7 @@ function afterObject(
           if (issue.path) issue.path.unshift(item);
           else issue.path = [item];
           (dataset.issues ??= []).push(issue);
+          if (!NOT_RUN.has(issue)) (config as Config).lost = true;
           // SECURITY: never below the block's own key. What is there is the object's own rule's, which an app may hold.
           if (NOT_RUN.has(issue)) hide(output, key);
         }
@@ -895,7 +1029,13 @@ export function customCheck(
   field?: string,
 ): Engine {
   type Info = { message: Message; path?: unknown[] };
-  const report = (answer: CheckAnswer<readonly PathSegment[]>, value: unknown, addIssue: (info: Info) => void) => {
+  const report = (
+    answer: CheckAnswer<readonly PathSegment[]>,
+    dataset: Dataset,
+    config: Config,
+    addIssue: (info: Info) => void,
+  ) => {
+    const { value } = dataset;
     const own = (text: Message) => (offline ? notLive(text) : text);
     // `field`: an object's check reports at one of its fields, as the engine's own issues for a field do — whether or not it is there.
     const fieldPath =
@@ -935,16 +1075,18 @@ export function customCheck(
         const items = usable ? pathItems(value, path) : [];
 
         addIssue({ message: own(usable ? ownMessage(message) : describe), ...(items.length > 0 ? { path: items } : {}) });
+        count(config, dataset.issues!.slice(-1));
+        if (isFull(config)) break;
       }
     }
   };
 
   if (async)
-    return v.rawCheckAsync(async ({ dataset, addIssue }) =>
-      report(await test(dataset.value), dataset.value, addIssue as never),
+    return v.rawCheckAsync(async ({ dataset, config, addIssue }) =>
+      report(await test(dataset.value), dataset as never, config as never, addIssue as never),
     ) as unknown as Engine;
 
-  return v.rawCheck(({ dataset, addIssue }) => {
+  return v.rawCheck(({ dataset, config, addIssue }) => {
     const answer = test(dataset.value);
 
     if (isAwaitable(answer)) {
@@ -954,7 +1096,7 @@ export function customCheck(
       );
     }
 
-    report(answer as CheckAnswer<readonly PathSegment[]>, dataset.value, addIssue as never);
+    report(answer as CheckAnswer<readonly PathSegment[]>, dataset as never, config as never, addIssue as never);
   }) as unknown as Engine;
 }
 
