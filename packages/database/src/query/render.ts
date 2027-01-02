@@ -108,7 +108,9 @@ import {
   losesRows,
   isBareWhole,
   holdsQuery,
+  asksOutside,
   asksRow,
+  mayAggregate,
   mayHoldWindow,
   joinedTexts,
   eachQuery,
@@ -496,6 +498,8 @@ class Rendering {
   #choice: boolean | undefined;
   /** Whether this select runs once for the statement: the statement itself, and what it reads like a table. */
   #once = false;
+  /** What is written belongs to a value of a select that gives a row where it finds none. */
+  #rowless = false;
   /** How many selects were written: one inside a part shows by it. */
   #selects = 0;
   #appText = false;
@@ -1035,8 +1039,9 @@ class Rendering {
     const [kept, judging, inSql, rejoins] = [this.#kept, this.#judging, this.#inSql, this.#rejoins];
     const { distinct, group, joins, order } = given;
 
-    const runsOnce = this.#once;
+    const [runsOnce, rowless] = [this.#once, this.#rowless];
 
+    this.#rowless = false;
     this.#once = use?.top === true || (use?.read === true && runsOnce);
     this.#outerOn = false;
     // Every select but the statement, and that one where MySQL sorts or groups it in a table of its own.
@@ -1053,6 +1058,7 @@ class Rendering {
       this.#kept = kept;
       this.#rejoins = rejoins;
       this.#once = runsOnce;
+      this.#rowless = rowless;
       this.#judging = judging;
       this.#inSql = inSql;
       this.#outerOn = outerOn;
@@ -2321,14 +2327,26 @@ class Rendering {
   }
 
   #outputs(node: SelectNode, position: Position): readonly (Selected & { readonly at: number })[] {
-    if (node.columns !== 'all')
+    if (node.columns !== 'all') {
+      const rowless =
+        this.#metadata.driver === 'mysql' &&
+        this.#scopes.length > 1 &&
+        !node.group.length &&
+        (this.#scopes.at(-1)!.grouped || node.columns.some(({ of }) => mayAggregate(of)));
+
       return node.columns.map((out) => {
         const at = this.#parameters.length;
 
         this.#checkKept(out.name);
-
-        return { name: out.name, piece: this.#expression(out.of, position), at };
+        this.#rowless = rowless && (mayAggregate(out.of) || asksOutside(out.of));
+        try {
+          return { name: out.name, piece: this.#expression(out.of, position), at };
+        } finally {
+          this.#rowless = false;
+        }
       });
+    }
+
     const { source, alias, reads } = this.#scopes.at(-1)!.sources[0]!;
 
     if (reads.kind === 'derived') {
@@ -2369,6 +2387,17 @@ class Rendering {
   }
 
   #part(node: ExpressionNode, position: Position): Piece {
+    const piece = this.#judged(node, position);
+
+    if (!this.#rowless || this.#inSql || !asksOutside(node)) return piece;
+
+    // SECURITY: MySQL gives NULL for a query beside an aggregate that finds no row, and an update would write it. An expression
+    // around the query keeps its value. In `sql` of the app `in` may stand before it, which takes no expression. Held by
+    // optimizer.test.ts, "keeps a query beside an aggregate …", and random-queries.test.ts.
+    return { ...piece, text: `coalesce(${piece.text})` };
+  }
+
+  #judged(node: ExpressionNode, position: Position): Piece {
     if (HANDS_ON.has(node.kind) || node.kind === 'sql') return this.#kind(node, position);
     this.#judging++;
     try {

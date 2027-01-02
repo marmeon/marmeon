@@ -1574,6 +1574,9 @@ The databases do not compare everything alike:
   inside another one, the queries of `union()` and its siblings, and one with `distinct()`, `groupBy()`, or a join and an order. A
   longer one is refused. `constant()` and `coalesce()` take any length, and so does ``cast(${text} as char(100000))``, where you say
   the length.
+- On MySQL 8.4, a query inside one [`sql`](#your-own-sql) with an aggregate, as in ``sql`coalesce(sum(${c.n}), ${query})` ``,
+  can give `NULL` in a query without `groupBy()` whose conditions no row can meet. Write it with `coalesce()` and `fn`, or
+  select the two apart.
 - In a [tree](#trees), text is compared letter for letter on every database, whatever the collation of its column, except where `start` gives `sql` and
   `next` gives `sql` or `constant(null)`: that compares by its own collation. On MySQL, a text there takes at
   most 1048576 characters. A longer one is an error of the database and is never cut. A value in `sql` has the limit of a query

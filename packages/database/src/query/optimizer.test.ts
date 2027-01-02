@@ -331,6 +331,207 @@ describe.each(drivers)('queries inside queries, on %s', (driver) => {
     expect(left).toEqual([{ id: 1 }, { id: 2 }, { id: 5 }, { id: 6 }]);
   });
 
+  // SECURITY: MySQL gives NULL for a query beside an aggregate that finds no row, and a write would put it into a row.
+  describe('a query beside an aggregate without groups', () => {
+    let root: any;
+    const write = async (): Promise<void> => {
+      await root.deleteFrom('jw').all().run();
+      await root
+        .insertInto('jw')
+        .values([1, 2, 3].map((id) => ({ id, n: 0 })))
+        .run();
+    };
+    const written = () =>
+      root
+        .from({ w: 'jw' })
+        .orderBy(({ w }: any) => w.id)
+        .select(({ w }: any) => ({ id: w.id, n: w.n }))
+        .rows();
+    /** What each row of `ju` gets. */
+    const users = async (value: (u: any) => unknown): Promise<unknown[]> => {
+      const rows = await root
+        .from({ u: 'ju' })
+        .orderBy(({ u }: any) => u.id)
+        .select(({ u }: any) => ({ r: value(u) }))
+        .rows();
+
+      return rows.map((row: any) => row.r);
+    };
+    const postsOf = (u: any) => root.from({ p: 'jp' }).where(({ p }: any) => p.owner.eq(u.id));
+    const post = (u: any) =>
+      postsOf(u)
+        .select(({ p }: any, f: any) => ({ x: f.max(p.id) }))
+        .asValue();
+    const posts = (u: any) =>
+      postsOf(u)
+        .orderBy(({ p }: any) => p.id)
+        .select(({ p }: any) => ({ id: p.id }));
+    const none = () => root.from({ c: 'jc' }).where(({ c }: any) => c.id.lt(0));
+    const counted = (u: any) => (_: unknown, f: any) => ({ k: f.count(), post: post(u) });
+    const most = (u: any) =>
+      root
+        .from({ q: none().select(counted(u)) })
+        .select(({ q }: any, f: any) => ({ x: f.max(q.post) }))
+        .asValue();
+    const posted = async (value: (u: any) => unknown) => (await users(value)).map((r: any) => r.post);
+
+    beforeAll(async () => {
+      root = databaseOf(connections.get<any>()) as any;
+      for (const text of [
+        'create table ju (id integer primary key)',
+        'create table jp (id integer primary key, owner integer not null)',
+        'create table jc (id integer primary key, post integer not null)',
+        'create table jw (id integer primary key, n integer)',
+        'insert into ju values (1), (2), (3)',
+        'insert into jp values (1, 1), (2, 1), (3, 2), (4, 3)',
+        'insert into jc values (1, 1), (2, 1), (3, 2), (4, 3), (5, 4)',
+      ])
+        await kyselySql.raw(text).execute(connections.get() as any);
+    });
+
+    it.each<[string, () => Promise<unknown>, unknown]>([
+      ['one()', () => posted((u) => first(none().select(counted(u)))), [2, 3, 4]],
+      ['many()', async () => (await users((u) => many(none().select(counted(u))))).map((r: any) => r[0].post), [2, 3, 4]],
+      [
+        'rows for some only',
+        () =>
+          posted((u) =>
+            first(
+              root
+                .from({ c: 'jc' })
+                .where(({ c }: any) => c.post.eq(u.id))
+                .where(({ c }: any) => c.id.gt(3))
+                .select(counted(u)),
+            ),
+          ),
+        [2, 3, 4],
+      ],
+      ['a derived query', () => users(most), [2, 3, 4]],
+      [
+        'a query of a row',
+        () => posted((u) => first(none().select((_: unknown, f: any) => ({ k: f.count(), post: posts(u).limit(1).asValue() })))),
+        [1, 3, 4],
+      ],
+      [
+        'a list beside',
+        async () =>
+          (await users((u) => first(none().select((_: unknown, f: any) => ({ k: f.count(), posts: many(posts(u)) }))))).map(
+            (r: any) => r.posts.map((p: any) => p.id),
+          ),
+        [[1, 2], [3], [4]],
+      ],
+      ['an aggregate of sql', () => posted((u) => first(none().select(() => ({ k: sql`count(*)`, post: post(u) })))), [2, 3, 4]],
+      [
+        'one value with an aggregate',
+        async () =>
+          (
+            await users((u) =>
+              first(
+                root
+                  .from({ c: 'jc' })
+                  .where(({ c }: any) => c.id.eq(1))
+                  .where(({ c }: any) => c.id.eq(2))
+                  .select(({ c }: any, f: any) => ({ x: coalesce(f.max(c.id), post(u)) })),
+              ),
+            )
+          ).map((r: any) => r.x),
+        [2, 3, 4],
+      ],
+      [
+        'update()',
+        async () => {
+          await write();
+          await root
+            .update('jw')
+            .set((w: any) => ({ n: most(w) }))
+            .where((w: any) => w.id.gt(0))
+            .run();
+
+          return written();
+        },
+        [
+          { id: 1, n: 2 },
+          { id: 2, n: 3 },
+          { id: 3, n: 4 },
+        ],
+      ],
+      [
+        'deleteFrom()',
+        async () => {
+          await write();
+          await root
+            .deleteFrom('jw')
+            .where((w: any) => most(w).gte(3))
+            .run();
+
+          return written();
+        },
+        [{ id: 1, n: 0 }],
+      ],
+    ])('keeps a query beside an aggregate that finds no row: %s', async (_, got, expected) => {
+      expect(await got()).toEqual(expected);
+    });
+
+    const inside = (select: (u: any) => unknown) => () => users((u) => first(select(u) as any));
+
+    it.each<[string, () => Promise<unknown>, boolean]>([
+      ['one()', inside((u) => none().select(counted(u))), true],
+      ['an aggregate of sql', inside((u) => none().select(() => ({ k: sql`count(*)`, post: post(u) }))), true],
+      [
+        'a query that names nothing outside',
+        inside(() =>
+          none().select((_: unknown, f: any) => ({
+            k: f.count(),
+            post: root
+              .from({ p: 'jp' })
+              .select(({ p }: any, g: any) => ({ x: g.max(p.id) }))
+              .asValue(),
+          })),
+        ),
+        false,
+      ],
+      [
+        'exists() beside the count',
+        inside((u) => none().select((_: unknown, f: any) => ({ k: f.count(), post: exists(posts(u)) }))),
+        false,
+      ],
+      ['no query', inside((u) => none().select((_: unknown, f: any) => ({ k: f.count(), n: u.id }))), false],
+      ['no aggregate', inside((u) => none().select(() => ({ post: post(u) }))), false],
+      [
+        'groupBy()',
+        inside((u) =>
+          none()
+            .groupBy(({ c }: any) => c.post)
+            .select(counted(u)),
+        ),
+        false,
+      ],
+      [
+        'the statement itself',
+        () =>
+          none()
+            .select((_: unknown, f: any) => ({
+              k: f.count(),
+              post: root
+                .from({ p: 'jp' })
+                .where(() => sql`owner > 0`)
+                .select(({ p }: any, g: any) => ({ x: g.max(p.id) }))
+                .asValue(),
+            }))
+            .rows(),
+        false,
+      ],
+    ])('puts an expression around a query only where one reads a row outside: %s', async (_, query, around) => {
+      let sent = '';
+      const stop = connections.onQuery((event) => void (sent = event.sql));
+
+      await query();
+      stop();
+
+      expect(sent.includes('coalesce((select')).toBe(around && driver === 'mysql');
+    });
+  });
+
   // SECURITY: every reader of a `with` gets the right rows.
   describe.each<[string, (d: any) => any]>([
     [
