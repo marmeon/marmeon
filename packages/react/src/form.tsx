@@ -466,10 +466,22 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
 
     if (!form || !remember || !store?.has(rememberKey)) return;
     const kept = store.get(rememberKey) as KeptEntries;
+    // Rows may have moved while another page was shown: one that has another id by now keeps what the page shows. A row
+    // without an id field counts as one with an empty id.
+    const ids = rowIds(form);
+    const keptIds = new Map(kept.ids);
+    const otherRows = [...new Set([...keptIds.keys(), ...ids.keys()])].filter(
+      (row) => (keptIds.get(row) ?? '') !== (ids.get(row) ?? ''),
+    );
+    const names = kept.names.filter((name) => !otherRows.some((row) => name.startsWith(row)));
+    const otherPaths = otherRows.map(fieldPath);
+    const keptErrors = Object.entries(kept.errors).filter(
+      ([path]) => !otherPaths.some((row) => path === row || path.startsWith(`${row}.`)),
+    );
 
     // Restored input is an edit: a `<select>` keeps the start it had before.
     const restored = Array.from(form.elements)
-      .filter((control) => control.matches('select') && kept.names.includes((control as HTMLSelectElement).name))
+      .filter((control) => control.matches('select') && names.includes((control as HTMLSelectElement).name))
       .map((select) => {
         // Edited before this effect ran again (StrictMode, `<Activity>`): it stays edited.
         const edited = touched.current.has(select);
@@ -479,53 +491,108 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
         return [select, JSON.stringify(shownOf(select)), edited] as const;
       });
 
-    restoreFormEntries(form, kept.entries, kept.names);
+    restoreFormEntries(form, kept.entries, names);
     for (const [select, shown, edited] of restored)
       if (!edited && JSON.stringify(shownOf(select)) === shown) touched.current.delete(select);
-    setErrors(errorRecord(Object.entries(kept.errors)));
+    setErrors(errorRecord(keptErrors));
     measure();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once, when the form mounts in its entry: `remember` and `measure` are read then, not followed
   }, [store, rememberKey]);
   const neverNames = useRef(new Set<string>());
+  // The name each password or one-time code control was noted under, numbers left out.
+  const neverControls = useRef(new WeakMap<Element, string>());
+  // A control that says what it holds (a password, a one-time code, a card detail) counts, whatever its name; only a card
+  // detail can be let in, by name, with `include`. A name stays one it has been: a show-password toggle that turns the field
+  // into plain text does not let it in, nor does a page that moves its row to another name. The element stops counting once
+  // its name has another shape: React may have put another field into it.
+  const noteSensitive = useCallback((form: HTMLFormElement) => {
+    const card = new Set<string>();
+    const controls = Array.from(form.elements as unknown as ArrayLike<HTMLInputElement>);
+
+    for (const control of controls) {
+      const kind = sensitiveControl(control);
+      const name = nameOf(control) ?? '';
+      const shape = name.replace(/\d+/g, '');
+
+      if (kind === 'never') neverControls.current.set(control, shape);
+      else if (kind) card.add(name);
+      if (neverControls.current.get(control) === shape) neverNames.current.add(name);
+    }
+
+    return { controls, card };
+  }, []);
+  // The unsaved fields the last write found enabled: the elements, as a page can move a row to another name.
+  const written = useRef<readonly Element[]>([]);
   const keep = useCallback(
     (nextErrors: Partial<Record<string, string>>) => {
       const form = element.current;
 
       if (!form || !remember || !store) return;
-      // A control that says what it holds (a password, a one-time code, a card detail) counts, whatever its name; only a card
-      // detail can be let in, by name, with `include`. A name stays one it has been: a show-password toggle that turns the field
-      // into plain text does not let it in.
-      const never = neverNames.current;
-      const card = new Set<string>();
-      const controls = Array.from(form.elements as unknown as ArrayLike<HTMLInputElement>);
-
-      for (const control of controls) {
-        const kind = sensitiveControl(control);
-
-        if (kind) (kind === 'never' ? never : card).add(control.name);
-      }
-
       // What the controls say about themselves is noted now, before a toggle can change it; the rest is read when the rules that
       // tell sensitive names are there (the first write waits for their chunk).
+      const noted = noteSensitive(form);
+
       store.set(rememberKey, () => {
+        // Looked at again: a field may have come or taken another name while the write waited.
+        const { controls, card } = noteSensitive(form);
+        const never = neverNames.current;
         const allowed = (name: string) =>
           !never.has(name) &&
-          !(card.has(name) && !remember.include.includes(fieldPath(name))) &&
+          !((noted.card.has(name) || card.has(name)) && !remember.include.includes(fieldPath(name))) &&
           !isSensitiveRememberField(fieldPath(name), remember.include);
         const entries = formEntries(form).filter(([name]) => allowed(name));
-        const names = [...new Set(controls.map((control) => control.name).filter((name) => name && allowed(name)))];
-        const unchanged = !unsavedNames(form).some(allowed);
+        // A disabled field is not in the form's data: its name is left out with its value, or it would be restored empty.
+        const enabled = controls.filter((control) => !control.matches(':disabled'));
+        const names = [...new Set(enabled.map((control) => control.name).filter((name) => name && allowed(name)))];
+
+        const unsaved = unsavedNames(form).filter(allowed);
+
+        written.current = enabled.filter((control) => unsaved.includes(control.name));
 
         // Nothing typed and nothing to show: nothing to keep.
-        return unchanged && Object.keys(nextErrors).length === 0
+        return unsaved.length === 0 && Object.keys(nextErrors).length === 0
           ? undefined
-          : ({ entries, names, errors: nextErrors } satisfies KeptEntries);
+          : ({
+              entries,
+              names,
+              // An id can be as telling as the name it stands under: a row with nothing kept leaves its id out too.
+              ids: [...rowIds(form)].filter(([row]) => names.some((name) => name.startsWith(row))),
+              errors: nextErrors,
+            } satisfies KeptEntries);
       });
     },
-    [remember?.key, remember?.include.join(','), store, rememberKey, unsavedNames],
+    [remember?.key, remember?.include.join(','), store, rememberKey, unsavedNames, noteSensitive],
   );
 
-  useEffect(() => keep(errors), [keep, errors]);
+  // The `keep` that had an entry (another one once the store or the key changes). An input event while an edited field is
+  // disabled writes without it, and may drop the entry: it comes back when the field does.
+  const hadEntry = useRef<typeof keep | undefined>(undefined);
+
+  // A field that a render of the form brings is noted before a toggle can show it as text, with or without an entry.
+  useLayoutEffect(() => {
+    if (element.current && remember) noteSensitive(element.current);
+    // Before this commit's writes, which may delete the entry.
+    if (store?.has(rememberKey)) hadEntry.current = keep;
+  });
+  // A write on a commit would lose what the entry holds of a field the app has disabled since, for the form's request or for
+  // anything else.
+  const disablesKept = () =>
+    store?.has(rememberKey) === true && written.current.some((control) => control.isConnected && control.matches(':disabled'));
+  // Errors that changed are written anyway: the entry would show the old ones. `processing` is a dependency for the end of a
+  // request: a first write still waiting when the request disabled the fields kept nothing.
+  const writtenErrors = useRef(JSON.stringify(errors));
+
+  useEffect(() => {
+    const next = JSON.stringify(errors);
+
+    if (next !== writtenErrors.current || !disablesKept()) keep(errors);
+    writtenErrors.current = next;
+  }, [keep, errors, processing]);
+  // A page can move a list's rows without any input, so an entry follows every commit. None is made where none was: a page
+  // that only changes values left nothing to keep.
+  useEffect(() => {
+    if ((store?.has(rememberKey) || hadEntry.current === keep) && !disablesKept()) keep(errors);
+  });
 
   // Saved: the form starts over at what it shows once the request is over (fields disabled meanwhile are back), values the answer's
   // page, `onSuccess` or `onFinish` set included. A field edited while the request was under way was not sent: it starts at what
@@ -581,6 +648,7 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
     retakeSelects();
 
     saved.current = undefined;
+    hadEntry.current = undefined;
     baseline.current = sent && [
       ...now.filter(([name]) => !late.has(name)),
       ...[...late].flatMap(([as, from]) => entriesOf(sent, from, as)),
@@ -867,6 +935,11 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
         recordSelects();
         attributes.onFocusCapture?.(event);
       }}
+      // A click comes before the toggle it triggers: a field a component added by its own state is still a password here.
+      onClickCapture={(event) => {
+        if (element.current && remember) noteSensitive(element.current);
+        attributes.onClickCapture?.(event);
+      }}
       // Before the app's handlers, which may render at once and move the field's default.
       onInputCapture={(event) => {
         touch(event.target as Element);
@@ -982,10 +1055,20 @@ function differs(a: [string, string][], b: [string, string][], turn: number): bo
   return turn > 0 ? a.length !== b.length || a.some(([, value], index) => value !== b[index]![1]) : !sameEntries(a, b);
 }
 
-/** What a remembered `<Form>` keeps: its entries, which names it kept (the others were left out), its errors. */
+/** The id each list row sends in a hidden `id` field, by the row's name (`rows[1]`). */
+function rowIds(form: HTMLFormElement): Map<string, string> {
+  return new Map(
+    Array.from(form.elements as unknown as ArrayLike<HTMLInputElement>)
+      .filter(({ type, name }) => type === 'hidden' && /\[\d+\]\[id\]$/.test(name))
+      .map(({ name, value }) => [name.slice(0, -'[id]'.length), value]),
+  );
+}
+
+/** What a remembered `<Form>` keeps: its entries, which names it kept (the others were left out), its row ids, its errors. */
 interface KeptEntries {
   readonly entries: [string, string][];
   readonly names: string[];
+  readonly ids: [string, string][];
   readonly errors: Partial<Record<string, string>>;
 }
 
