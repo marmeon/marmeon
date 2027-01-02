@@ -83,7 +83,7 @@ type Entries = SitemapEntries<Record<string, string | number>>;
  * (`locales`, each in its URL spelling), every `<url>` naming all of its language versions and the address without a locale as
  * `x-default`; an entry that names its `locale` is that language's `<url>` alone, with the `alternates` it gives. With an `unprefixed`
  * locale its page has no prefix (`/about`), and `x-default` is that same address; a page of it whose address without a prefix
- * would start with a locale keeps its prefix (`/de/en/x`). `claimed` says whether another route, a package or the framework answers a decoded path in the route's place
+ * would start with a locale keeps its prefix (`/de/en/x`). `claimed` says whether another route, a package or the framework answers the path of a URL as written in the route's place
  * (a fallback's entry on such a path is left out, with one warning per route). `claimedAddress` says the same of the address without a prefix of
  * any localized route, a page that is not a fallback's included: that version, and `x-default`, are left out then.
  */
@@ -166,7 +166,7 @@ export function createSitemapEndpoints(
 
         path ??= fillPath(name, pattern, filled).path;
         if (!matchesPath(pattern, decodeURIComponent(path))) throw new Error('the path does not match the route');
-        if (claimed?.(route, decodeURIComponent(path))) throw new Error('another route answers the path');
+        if (claimed?.(route, path)) throw new Error('another route answers the path');
 
         return `<xhtml:link rel="alternate" hreflang="${escapeXml(language)}" href="${escapeXml(new URL(path, appUrl).href)}"/>`;
       });
@@ -311,9 +311,7 @@ export function createSitemapEndpoints(
         // and the `x-default` that names it are left out — the other versions stand.
         const addressClaimed = claimedAddress ?? claimed;
         const lost = addressClaimed
-          ? bare.flatMap((isBare, index) =>
-              isBare && addressClaimed(route, decodeURIComponent(paths[index]!)) ? [versions[index]] : [],
-            )
+          ? bare.flatMap((isBare, index) => (isBare && addressClaimed(route, paths[index]!) ? [versions[index]] : []))
           : [];
 
         if (lost.length > 0 && !warnedDefault.has(route)) {
@@ -330,7 +328,7 @@ export function createSitemapEndpoints(
 
         if (listed.length === 0) continue;
         // A fallback's entry on a path another route answers is no page of the fallback: the server never gives it that request.
-        if (claimed && paths.some((path, index) => !lost.includes(versions[index]) && claimed(route, decodeURIComponent(path)))) {
+        if (claimed && paths.some((path, index) => !lost.includes(versions[index]) && claimed(route, path))) {
           if (!warnedClaimed.has(route)) {
             warnedClaimed.add(route);
             if (
@@ -362,8 +360,7 @@ export function createSitemapEndpoints(
 
         if (automatic) {
           // The address without a locale is `x-default` only where the route itself answers it: a path another route takes would send the visitor elsewhere.
-          const defaultTaken =
-            lost.length > 0 || (defaultPath !== undefined && claimed?.(route, decodeURIComponent(defaultPath)) === true);
+          const defaultTaken = lost.length > 0 || (defaultPath !== undefined && claimed?.(route, defaultPath) === true);
 
           if (defaultTaken && lost.length === 0 && !warnedDefault.has(route)) {
             warnedDefault.add(route);

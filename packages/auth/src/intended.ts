@@ -29,14 +29,18 @@ export function dropIntendedForJson(request: Request, session: Session, key: str
 
 /** Whether the router answers `page` with the route `name`, however its path is spelled (`/%63onfirm`, an optional parameter). */
 function isPageOf(router: Router, page: string, name: string): boolean {
-  try {
-    const claim = router.claimedBy(decodeURI(page.split('?', 1)[0]!));
+  const path = page.split('?', 1)[0]!;
 
-    return claim?.by === 'route' && claim.route.routeName === name;
+  try {
+    decodeURI(path);
   } catch {
     // A path that cannot be decoded cannot be judged: it is not kept as the way back.
     return true;
   }
+
+  const claim = router.claimedByUrl(path);
+
+  return claim?.by === 'route' && claim.route.routeName === name;
 }
 
 /**

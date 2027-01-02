@@ -16,7 +16,7 @@ import { addsConflicts, addsOf, claimedAnswer, runPipeline, type AddsConflict } 
 import { GLOBAL, MiddlewareGroups } from './middleware-groups.ts';
 import { createRequestState, lowerBodyLimit, type RequestState } from './request.ts';
 import { isLiveValidation, liveValidationFields, VALIDATED_HEADER } from './live-validation.ts';
-import { answeredMethods, shownMethods } from './route-table.ts';
+import { answeredMethods, localizedPath, shownMethods } from './route-table.ts';
 import {
   authorizeRequest,
   nothingToValidate,
@@ -144,36 +144,72 @@ export const FRAMEWORK_ROUTES: unique symbol = Symbol('marmeon.router.framework'
 /** The path prefix only routes loaded with {@link FRAMEWORK_ROUTES} may use. */
 const RESERVED_PREFIX = '/_marmeon';
 
-/**
- * A decoded path as the server's matching sees it, or `undefined` when no fallback would be given it: the one rule the rest
- * parameter reads a request with (no empty or dot segment, no `\` or control character, no trailing `/`), each segment encoded,
- * then read as the server reads a request path (`requestPath`: `%25` kept, so a literal `%` stays one) and `%2F`, `%3F` and the
- * other reserved characters left as they are.
- */
-function seenByServer(path: string): string | undefined {
-  if (!path.startsWith('/')) return undefined;
-  const segments = path === '/' ? [] : path.slice(1).split('/');
+/** A path to match, and how a route's fixed text is spelled in it where that differs from the pattern. */
+type Reading = readonly [path: string, text?: (text: string) => string];
 
-  if (segments.some((segment) => restSegmentProblem(segment) !== undefined)) return undefined;
+/** Whether a decoded path is one a fallback may be given: the rule the rest parameter reads a request with, segment by segment. */
+function isCanonical(path: string): boolean {
+  // A lone surrogate is not a path any request could carry.
+  if (!path.startsWith('/') || !path.isWellFormed()) return false;
+
+  return (
+    path === '/' ||
+    path
+      .slice(1)
+      .split('/')
+      .every((segment) => restSegmentProblem(segment) === undefined)
+  );
+}
+
+/** Fixed text of a pattern as a fully encoded path holds it. */
+const encodedText = (text: string): string =>
+  text
+    .replace(/%[0-9a-f]{2}/gi, (escape) => escape.toUpperCase())
+    .replace(/[@+,:;=&$]/g, encodeURIComponent)
+    .replace(/%(?![0-9A-Fa-f]{2})/g, '%25');
+
+/**
+ * The ways the server's matching may see a decoded path. There are several because `@`, `+` and the like stand in a URL as
+ * they are or percent-encoded, and `requestPath` keeps each as written: first the path as a browser sends it (a bare `%` as
+ * typed, then as `%25`), last as `url()` writes it, with encoded parameter values and the fixed text of the route as it stands.
+ * Not among them: a URL typed by hand that mixes the spellings in its parameter values, between two or inside one, or that
+ * writes an escape in lower case (`%3a`).
+ */
+function readingsOf(path: string): readonly Reading[] {
+  const segments = path.slice(1).split('/');
+  const read = (write: (segment: string) => string) => requestPath(`/${segments.map(write).join('/')}`);
+  const sent = (segment: string) => encodeURI(segment).replaceAll('?', '%3F').replaceAll('#', '%23');
+  const typed = read((segment) => sent(segment).replace(/%25(?![0-9A-Fa-f]{2})/g, '%'));
+
+  // A map: an ordinary path is the same string three times, and is asked once.
+  return [
+    ...new Map<string, Reading[1]>([
+      [typed, undefined],
+      [read(sent), undefined],
+      [read(encodeURIComponent), encodedText],
+    ]),
+  ];
+}
+
+/**
+ * The one reading of the path of a URL as written (no query), beside it decoded, or `undefined` for one that does not decode or
+ * is not canonical. `%2F` stays as written in the decoded path, as the server matches it: it splits no segment.
+ */
+function readUrlPath(path: string): { readonly decoded: string; readonly reading: Reading } | undefined {
   try {
-    return requestPath(`/${segments.map(encodeURIComponent).join('/')}`);
+    const decoded = path
+      .split('/')
+      .map((segment) => decodeURIComponent(segment.replace(/%2f/gi, '%252F')))
+      .join('/');
+
+    return isCanonical(decoded) ? { decoded, reading: [requestPath(path)] } : undefined;
   } catch {
-    // `encodeURIComponent` throws on a lone surrogate: not a path any request could carry.
     return undefined;
   }
 }
 
 /** The health check's paths with no configuration: what an app without `@marmeon/server` assumes. */
 const DEFAULT_HEALTH_PATHS: readonly string[] = ['/up', '/up/ready'];
-
-/**
- * Whether a localized route's match names a locale the app does not have. A match with no `locale` (a pattern that does not name
- * it) names none, and locales not bound (an app without `@marmeon/i18n`) leave every value possible: both claim the path.
- *
- * @internal
- */
-export const namesOtherLocale = (params: Readonly<Record<string, string>>, supported: readonly string[] | undefined): boolean =>
-  supported !== undefined && params.locale !== undefined && !supported.includes(params.locale);
 
 /**
  * The locale without a prefix that `urlLocales` holds, if any. One that is none of its `supported` ones (a wrong spelling, another
@@ -541,57 +577,55 @@ export class Router {
   /**
    * Whether a route, a package or the framework already answers `path` — the decoded path with its leading `/`, as a
    * fallback's `'/' + ctx.params.path` — so a slug can be refused before it is saved. A path no fallback would get (empty,
-   * dot or `\` segments, a trailing `/`) is `{ by: 'invalid' }`, never free. See docs/routing.md#asking-whether-a-path-is-taken.
+   * dot or `\` segments, a trailing `/`) is `{ by: 'invalid' }`, never free. A route that answers the path typed as it is or as
+   * `url()` writes it takes it. See docs/routing.md#asking-whether-a-path-is-taken.
    */
   claimedBy(path: string): PathClaim | undefined {
     // A value that is no string (a JavaScript caller's `undefined`) is no path anyone could take: refused, not free.
-    if (typeof path !== 'string' || !path.startsWith('/')) return { by: 'invalid' };
-    const seen = seenByServer(path);
+    if (typeof path !== 'string' || !isCanonical(path)) return { by: 'invalid' };
 
-    if (seen === undefined) return { by: 'invalid' };
-    if (isReserved(path)) return { by: 'framework', reason: 'reserved' };
-    if (path === '/assets' || path.startsWith('/assets/')) return { by: 'framework', reason: 'assets' };
-    if ((path === '/sitemap.xml' || path === '/robots.txt') && this.#routes.some((route) => route.inSitemap))
-      return { by: 'framework', reason: 'sitemap' };
-    // The server answers these before any route; a path of its own (a moved health check) counts like the default.
-    if (this.#healthPaths.includes(path)) return { by: 'framework', reason: 'health' };
-    for (const route of this.registrationOrder) {
-      if (!route.methods.includes('GET')) continue;
-      const params = matchParams(route.path, seen);
-
-      if (!params) continue;
-      // Not bound (an app without `@marmeon/i18n`): any first segment may be a locale, so the route claims it.
-      if (route.localized && namesOtherLocale(params, this.#urlLocales?.supported)) continue;
-      // A path that starts with a locale is that locale's, never the address of the unprefixed one.
-      if (this.#isDefaultAddress(route) && this.#namesLocale(seen)) continue;
-
-      return { by: 'route', route: route.generatedFrom ?? route };
-    }
-
-    return undefined;
+    return this.#claim(path, readingsOf(path));
   }
 
   /**
-   * The fallback that answers `path` — a decoded path as {@link Router.claimedBy} takes it — in the order the server tries them:
-   * the one under the longest prefix. `undefined` for a path no fallback is given (not canonical, or none under its prefix).
+   * {@link Router.claimedBy} for the path of a URL as written (still percent-encoded, no query): the caller knows the address, so
+   * no other spelling is asked. One that does not decode is `invalid`.
+   *
+   * @internal
+   */
+  claimedByUrl(path: string): PathClaim | undefined {
+    const url = readUrlPath(path);
+
+    return url ? this.#claim(url.decoded, [url.reading]) : { by: 'invalid' };
+  }
+
+  /** Who takes a canonical path: the framework by `decoded`, else the first route that answers one of its `readings`. */
+  #claim(decoded: string, readings: readonly Reading[]): PathClaim | undefined {
+    if (isReserved(decoded)) return { by: 'framework', reason: 'reserved' };
+    if (decoded === '/assets' || decoded.startsWith('/assets/')) return { by: 'framework', reason: 'assets' };
+    if ((decoded === '/sitemap.xml' || decoded === '/robots.txt') && this.#routes.some((route) => route.inSitemap))
+      return { by: 'framework', reason: 'sitemap' };
+    // The server answers these before any route; a path of its own (a moved health check) counts like the default.
+    if (this.#healthPaths.includes(decoded)) return { by: 'framework', reason: 'health' };
+    const route = this.#answering(
+      this.registrationOrder.filter((candidate) => candidate.methods.includes('GET')),
+      readings,
+    );
+
+    return route && { by: 'route', route: route.generatedFrom ?? route };
+  }
+
+  /**
+   * The fallback that answers the path of a URL as written, as {@link Router.claimedByUrl} takes it, in the order the server
+   * tries them: the one under the longest prefix. `undefined` for a path no fallback is given (not canonical, or none under its prefix).
    *
    * @internal
    */
   fallbackFor(path: string): RouteDefinition | undefined {
-    const seen = typeof path === 'string' ? seenByServer(path) : undefined;
+    const url = readUrlPath(path);
 
-    if (seen === undefined) return undefined;
-
-    // The server limits a localized fallback to the app's locales: `/fr/x` is for the address without a locale (or a fallback of the root), not for it.
-    return this.fallbacks.find((route) => {
-      const params = matchParams(route.path, seen);
-
-      return (
-        params !== undefined &&
-        !(route.localized && namesOtherLocale(params, this.#urlLocales?.supported)) &&
-        !(this.#isDefaultAddress(route) && this.#namesLocale(seen))
-      );
-    });
+    // The rest parameter refuses a segment that holds a slash.
+    return url && !/%2f/i.test(path) ? this.#answering(this.fallbacks, [url.reading]) : undefined;
   }
 
   /**
@@ -626,20 +660,28 @@ export class Router {
     return this.#urlLocales?.supported;
   }
 
-  /** Whether `route` is the address a localized route has for the unprefixed locale (not the redirecting one of the other mode). */
-  #isDefaultAddress(route: RouteDefinition): boolean {
-    return (
-      this.#unprefixedLocale !== undefined &&
-      route.generatedFrom !== undefined &&
-      this.#defaultAddresses.get(route.generatedFrom) === route
-    );
-  }
-
-  /** Whether the path's first segment is a locale of the app; unbound (no locales known) it is not asked, the router stays conservative. */
-  #namesLocale(path: string): boolean {
+  /**
+   * The first of `routes` that answers a GET of the path, as the server would match it: a localized route by the pattern the
+   * server registers ({@link localizedPath}). `readings` are tried in order, each against every route.
+   */
+  #answering(routes: readonly RouteDefinition[], readings: readonly Reading[]): RouteDefinition | undefined {
+    // Not bound (an app without `@marmeon/i18n`): any first segment may be a locale, so a localized route claims every one.
     const supported = this.#urlLocales?.supported;
+    const unprefixed = this.#unprefixedLocale !== undefined;
 
-    return supported !== undefined && namesLocaleSegment(path, supported);
+    for (const [reading, text] of readings) {
+      // A path that starts with a locale is that locale's, never the address of the unprefixed one.
+      const ofLocale = unprefixed && supported !== undefined && namesLocaleSegment(reading, supported);
+
+      for (const route of routes) {
+        if (ofLocale && route.generatedFrom !== undefined) continue;
+        const pattern = route.localized && supported !== undefined ? localizedPath(route.path, supported) : route.path;
+
+        if (matchParams(pattern, reading, text) !== undefined) return route;
+      }
+    }
+
+    return undefined;
   }
 
   /**

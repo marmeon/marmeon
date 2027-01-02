@@ -143,6 +143,11 @@ function compilePattern(pattern: string): { prefix: string; regexp: RegExp; name
   return { prefix, regexp: new RegExp(`^${source || '/'}$`), names };
 }
 
+/** The route pattern of a localized route: its `/:locale` limited to the locales of the app, in their spelling (`/:locale{en|de|de-AT}`). */
+export function localizedPath(path: string, supported: readonly string[]): string {
+  return path.replace(/^\/:locale/, `/:locale{${supported.map(escapeRegExp).join('|')}}`);
+}
+
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }

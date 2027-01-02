@@ -25,7 +25,7 @@ async function post(
   const instance = new (middleware as Middleware)(
     { names: APP_GUARD_NAMES, ...guard },
     { ...session, get: () => undefined, put, forget },
-    { findByName: () => ({ path: '/confirm' }), claimedBy: () => undefined, unprefixedLocale: undefined, locales: undefined },
+    { findByName: () => ({ path: '/confirm' }), claimedByUrl: () => undefined, unprefixedLocale: undefined, locales: undefined },
     { requireApp() {}, requireGuard() {}, claim() {} },
   );
   const request = new Request('http://localhost/r/form', { method: 'POST', headers });
