@@ -1168,6 +1168,66 @@ describe.each(setCases)('password reset on %s, on the %s tables', (driver, setNa
     expect(await rows()).toEqual([]);
     await tokens.forget('ada@example.com');
   });
+
+  const noNumbers: [string, unknown][] = [
+    ['NaN', Number.NaN],
+    ['undefined', undefined],
+    ['a string that is no number', '1h'],
+    ['an object', {}],
+  ];
+  const refusal = (call: string, name: string) =>
+    new TypeError(`DatabasePasswordResetTokens.${call}() needs ${name} to be a number of seconds.`);
+  const timedTokens = () => {
+    const clock = new TestClock();
+
+    clock.freeze(Date.now());
+
+    return { clock, timed: new DatabasePasswordResetTokens(connections, clock, optionsFor(own).passwordResets) };
+  };
+
+  it.each(noNumbers)('consume() rejects %s and keeps the token', async (_name, age) => {
+    const { clock, timed } = timedTokens();
+    const token = must(await timed.create('ada@example.com', 0));
+
+    clock.travel({ days: 400 });
+    await expect(timed.consume('ada@example.com', token, age as number)).rejects.toThrow(refusal('consume', 'maxAgeSeconds'));
+    expect(await rows()).toHaveLength(1);
+    expect(await timed.consume('ada@example.com', token, 3600)).toStrictEqual(err({ kind: 'invalid-token' }));
+    expect(await rows()).toEqual([]);
+  });
+
+  it.each(noNumbers)('consume() rejects %s for a malformed token and an unknown address alike', async (_name, age) => {
+    const expected = refusal('consume', 'maxAgeSeconds');
+
+    await expect(tokens.consume('ada@example.com', 'malformed', age as number)).rejects.toThrow(expected);
+    await expect(tokens.consume('nobody@example.com', 'a'.repeat(43), age as number)).rejects.toThrow(expected);
+  });
+
+  it.each(noNumbers)('create() rejects %s and sends no second token', async (_name, pause) => {
+    const first = must(await tokens.create('ada@example.com', 0));
+
+    await expect(tokens.create('ada@example.com', pause as number)).rejects.toThrow(refusal('create', 'throttleSeconds'));
+    expect((await tokens.consume('ada@example.com', first, 3600)).ok).toBe(true);
+  });
+
+  it.each(noNumbers)('prune() rejects %s', async (_name, age) => {
+    must(await tokens.create('ada@example.com', 0));
+    await expect(tokens.prune(age as number)).rejects.toThrow(refusal('prune', 'maxAgeSeconds'));
+    expect(await rows()).toHaveLength(1);
+  });
+
+  it.each([
+    ['3600', true],
+    [0.5, true],
+    [Number.POSITIVE_INFINITY, true],
+    [0, false],
+    [-1, false],
+  ])('consume() still takes %s as the age of a fresh token', async (age, accepted) => {
+    const { timed } = timedTokens();
+    const token = must(await timed.create('ada@example.com', 0));
+
+    expect((await timed.consume('ada@example.com', token, age as number)).ok).toBe(accepted);
+  });
 });
 
 describe.each(drivers)('DatabasePasswordResetTokens on a table of its own on %s', (driver) => {

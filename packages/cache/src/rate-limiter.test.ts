@@ -492,6 +492,43 @@ describe('RateLimiter.attempts()', () => {
   });
 });
 
+describe('RateLimiter.tooManyAttempts() checks its limit', () => {
+  const counted = async () => {
+    const store = new MemoryStore();
+    const limiter = new RateLimiter(new StoreCache({ store, locks: store }));
+
+    for (let i = 0; i < 3; i++) await limiter.hit('k', 60);
+
+    return limiter;
+  };
+
+  it.each([
+    ['NaN', Number.NaN],
+    ['undefined', undefined],
+    ['a string that is no number', '1h'],
+    ['an object', {}],
+  ])('tooManyAttempts() rejects %s', async (_name, max) => {
+    const limiter = await counted();
+
+    await expect(limiter.tooManyAttempts('k', max as number)).rejects.toThrow(
+      new TypeError('RateLimiter.tooManyAttempts() needs maxAttempts to be a number: `tooManyAttempts(key, 5)`.'),
+    );
+  });
+
+  it.each([
+    [0, true],
+    [-1, true],
+    [null, true],
+    [2.5, true],
+    ['3', true],
+    [Number.POSITIVE_INFINITY, false],
+  ])('tooManyAttempts() still takes %s', async (max, expected) => {
+    const limiter = await counted();
+
+    expect(await limiter.tooManyAttempts('k', max as number)).toBe(expected);
+  });
+});
+
 describe('RateLimiter.hit() and attempt() check their numbers', () => {
   const open = () => {
     const store = new MemoryStore();

@@ -11,7 +11,7 @@ import type { DeviceCookie } from './sign-in-throttle.ts';
 import { assertTableName } from './table-names.ts';
 import { rotateSessionKey } from './account-sessions.ts';
 import { assertSignInFinder, idOf, type AuthUser, type Credentials, type UserProvider } from './user.ts';
-import { withCode } from '@marmeon/core/internal';
+import { isNoNumber, withCode } from '@marmeon/core/internal';
 
 /** The table the app's migration creates (`make:auth` writes it) — see {@link PasswordResetTokenTable}. */
 export const PASSWORD_RESET_TABLE = 'password_reset_tokens';
@@ -94,7 +94,12 @@ const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 /** The seal of a link: 43 base64url characters. */
 const SEAL = /^[A-Za-z0-9_-]{43}$/;
 
-/** The default {@link PasswordResetTokenStore}, on the app's `password_reset_tokens` table (or the one named by `table`). On MySQL an address that is not a string throws a `TypeError`: see `docs/authentication.md#mysql`. */
+/** No age is ever younger or older than `NaN`: such seconds would never throttle and never expire a token. */
+function assertSeconds(value: unknown, call: 'create' | 'consume' | 'prune', name: 'throttleSeconds' | 'maxAgeSeconds'): void {
+  if (isNoNumber(value)) throw new TypeError(`DatabasePasswordResetTokens.${call}() needs ${name} to be a number of seconds.`);
+}
+
+/** The default {@link PasswordResetTokenStore}, on the app's `password_reset_tokens` table (or the one named by `table`). `create()`, `consume()` and `prune()` reject with a `TypeError` for seconds that are no number, such as `NaN`. On MySQL an address that is not a string throws a `TypeError`: see `docs/authentication.md#mysql`. */
 export class DatabasePasswordResetTokens extends PasswordResetTokenStore {
   readonly #connections: Connections;
   readonly #clock: Clock;
@@ -126,6 +131,7 @@ export class DatabasePasswordResetTokens extends PasswordResetTokenStore {
   }
 
   async create(email: string, throttleSeconds: number): Promise<Result<string, { readonly kind: 'throttled' }>> {
+    assertSeconds(throttleSeconds, 'create', 'throttleSeconds');
     const db = await this.#db();
 
     textKey(this.#connections, email, 'The e-mail address of a reset link');
@@ -150,6 +156,7 @@ export class DatabasePasswordResetTokens extends PasswordResetTokenStore {
   }
 
   async consume(email: string, value: string, maxAgeSeconds: number): Promise<Result<void, { readonly kind: 'invalid-token' }>> {
+    assertSeconds(maxAgeSeconds, 'consume', 'maxAgeSeconds');
     if (!TOKEN.test(value)) return err({ kind: 'invalid-token' }); // malformed: no query
     const db = await this.#db();
 
@@ -196,6 +203,7 @@ export class DatabasePasswordResetTokens extends PasswordResetTokenStore {
   }
 
   async prune(maxAgeSeconds: number): Promise<number> {
+    assertSeconds(maxAgeSeconds, 'prune', 'maxAgeSeconds');
     const result = await this.#withoutCheck()
       .deleteFrom(this.#table)
       .where('created_at', '<=', new Date(this.#clock.now() - maxAgeSeconds * 1000))
