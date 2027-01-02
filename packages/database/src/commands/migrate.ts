@@ -41,9 +41,7 @@ async function underLock(migrator: Migrator, { options, output }: CommandInput, 
     if (!(error instanceof MigrationLockTimeoutError || error instanceof MigrationLockLostError)) throw error;
     // A lost lock quotes the driver, which may quote the connection URL. A held one names its holder, whom the operator has to find.
     output.error(
-      error instanceof MigrationLockLostError
-        ? maskedLockMessage(error.message, (text) => migrator.masked(text))
-        : error.message,
+      error instanceof MigrationLockLostError ? maskedLockMessage(error.message, (text) => migrator.masked(text)) : error.message,
     );
 
     return 1;
