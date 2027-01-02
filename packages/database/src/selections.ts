@@ -150,6 +150,17 @@ export function selectedReads(query: SelectQuery<any, any, any>, name: string): 
   };
 }
 
+/** Whether a query asks for a column with `secret()` anywhere, subqueries and `with()` included. */
+export function holdsSecret(node: unknown): boolean {
+  if (Array.isArray(node)) return node.some(holdsSecret);
+  const kind = (node as { kind?: unknown } | null | undefined)?.kind;
+
+  // A value node holds the app's own data.
+  if (typeof kind !== 'string' || kind === 'ValueNode' || kind === 'PrimitiveValueListNode') return false;
+
+  return isSecretSelection(node as OperationNode) || Object.values(node as object).some(holdsSecret);
+}
+
 /** What a node reads. */
 interface Reads {
   /** The columns it refers to, `table.column` or `column`. */

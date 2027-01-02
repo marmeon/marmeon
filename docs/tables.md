@@ -343,7 +343,9 @@ the column behind it instead. These do not work:
 - a [secret column](migrations.md#secret-columns),
 - a JSON or binary column, and on MySQL a `float`, `bit`, `enum` or `set` column, also under an alias or through a derived table,
 - on MySQL, a column read through `with()`,
-- any order of a query with `distinct()` or a set operation.
+- any order of a query with `distinct()` or a set operation,
+- in a query with a join, the name of an `exportOnly()` column without its table: write `users.age`, not `age`. This one gives
+  the default sort on the page too.
 
 The table does not see a type through `with()` or of a computed value, so do not order by a computed `float` on MySQL, such as
 `max()` of a `float` column. A cursor table with an order from the list sorts by the default sort on every path. An offset table

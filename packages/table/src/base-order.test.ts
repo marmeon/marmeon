@@ -348,6 +348,24 @@ describe.each(drivers)("a base query's orderBy() is the table's order while ?sor
               .as('rows'),
           )
           .orderBy('rows.password' as never),
+      // Renamed by a second with(), and a with() whose name differs from the table's only by case.
+      (db: Connection<any>) =>
+        db
+          .with('held', (inner) =>
+            inner
+              .selectFrom('members')
+              .select((eb) => ['members.id', 'members.name', secret(eb as never, 'members.password' as never)] as never),
+          )
+          .with('renamed', (inner) =>
+            inner.selectFrom('held' as never).select(['held.id', 'held.name', 'held.password as pw'] as never),
+          )
+          .selectFrom('renamed' as never)
+          .orderBy('renamed.pw' as never),
+      (db: Connection<any>) =>
+        db
+          .with('MEMBERS', (inner) => inner.selectFrom('teams').select('teams.id'))
+          .selectFrom('members')
+          .orderBy('members.password' as never),
     ])
       expect(await (await matching(secretive(query))).ownOrder()).toBe(false);
     const matched = await matching(Secretive);
@@ -623,6 +641,11 @@ describe.each(drivers)("a base query's orderBy() is the table's order while ?sor
   it('takes the default sort on the page and the file where a column only a file has goes by the ordered name', async () => {
     await app(driver);
     expect(await paths(ORDERED.exportName)).toEqual(everywhere([1, 2, 4, 3]));
+  });
+
+  it('pages by a column that the query selects itself', async () => {
+    await app(driver);
+    expect(await paths(ORDERED.selectsColumn)).toEqual(everywhere([4, 3, 2, 1]));
   });
 
   it('keeps the order by a column only a file has under its own name', async () => {

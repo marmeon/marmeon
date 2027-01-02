@@ -10,6 +10,7 @@ import {
 import {
   driverOf,
   groupWhere,
+  holdsSecret,
   keysetPage,
   leaveOutSelections,
   orderOf,
@@ -689,7 +690,11 @@ function project(definition: TableDefinition, query: SelectQuery<any, any, any>,
     ([alias, col]) => alias === keyName && (col.ref === definition.key || col.ref.endsWith(`.${keyName}`) || col.ref === keyName),
   );
   const selected = selectedBy(query);
-  const columns = used.filter(([, col]) => !selected.has(col.ref));
+  const node = query.toOperationNode();
+  // A column the query selects itself under this name is there once: twice, Postgres calls the name ambiguous.
+  const columns = used.filter(
+    ([alias, col]) => !selected.has(col.ref) && !(col.ref.includes('.') && selectionNamed(node, alias) === col.ref),
+  );
 
   const projected = query.select((eb) => [
     ...columns.map(([alias, col]) => eb.ref(col.ref).as(alias)),
@@ -925,15 +930,14 @@ function columnIn(
   node: any,
   ref: string,
   schema: RelationMetadata | undefined,
-  withs: readonly any[] = node.with?.expressions ?? [],
+  whole: any = node,
 ): { readonly type: string | undefined; readonly unread?: boolean } | undefined {
   const { table, column } = columnOf(ref);
-  const ctes = cteNames(node);
+  // As written: a `with()` in another case is another table on Postgres, and a secret column of the real one must not pass for unread.
+  const ctes = new Set((node.with?.expressions ?? []).map((cte: any) => cte.name.table.table.identifier.name));
   // A table of another schema is looked up by its bare name too: what it does not list is not selected.
   const known = tablesOf(node)
-    .filter(
-      (item) => (table === undefined || item.as === table) && (item.schema !== undefined || !ctes.has(item.table.toLowerCase())),
-    )
+    .filter((item) => (table === undefined || item.as === table) && (item.schema !== undefined || !ctes.has(item.table)))
     .flatMap((item) => {
       const columns = schema?.columns.get(item.table);
 
@@ -947,14 +951,13 @@ function columnIn(
     if (selectionsOf({ toOperationNode: () => source.node } as never).secret.has(column)) return undefined;
     const inner = selectionNamed(source.node, column);
 
-    if (inner !== undefined) return inner === null ? { type: undefined } : columnIn(source.node, inner, schema, withs);
+    if (inner !== undefined) return inner === null ? { type: undefined } : columnIn(source.node, inner, schema, whole);
   }
 
   if (known.length > 0) return undefined;
-  // A `with()` is not followed: a column one of them asks for with secret() is not selected, whichever of them is read.
-  const held = withs.some((cte) => selectionsOf({ toOperationNode: () => cte.expression } as never).secret.has(column));
 
-  return held ? undefined : { type: undefined, unread: true };
+  // A `with()` is not followed: where the query asks for any column with secret(), this may be that one.
+  return holdsSecret(whole) ? undefined : { type: undefined, unread: true };
 }
 
 /**

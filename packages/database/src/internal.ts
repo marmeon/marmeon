@@ -13,6 +13,7 @@ export {
   partNamesOf,
   rowBoundsOf,
   selectedExpression,
+  holdsSecret,
   selectedReads,
   selectionsOf,
   type QueryOrder,

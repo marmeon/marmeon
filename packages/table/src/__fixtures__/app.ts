@@ -1556,6 +1556,12 @@ export const ORDERED = {
         .orderBy('members.created_at', 'desc'),
     contactShape,
   ),
+  /** The query selects a column of the table itself. */
+  selectsColumn: bothPages(
+    'ordered-selects-column',
+    (db, ctx) => teamMembers(db, ctx).select('members.created_at').orderBy('created_at', 'desc'),
+    { columns: { ...emailColumns, created_at: column('members.created_at') } },
+  ),
   /** The same column under its own name. */
   exportSame: bothPages('ordered-export-same', (db, ctx) => teamMembers(db, ctx).orderBy('created_at', 'desc'), {
     columns: { ...emailColumns, created_at: column('members.created_at').exportOnly() },
