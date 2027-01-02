@@ -1,11 +1,9 @@
 import {
-  conflictOf,
   dirtyPaths,
   errorRecord,
-  firstErrors,
   isDirtyPath,
   liveValidationOnFirstUse,
-  submitHeaders,
+  submitForm,
   type FormLiveValidation,
 } from '@marmeon/http/client/adapter';
 import {
@@ -591,36 +589,28 @@ export function useForm(...args: unknown[]): unknown {
       let atSuccess: Record<string, unknown> | undefined;
 
       try {
-        const page = await visit(url, {
+        const visitOptions: VisitOptions = {
           preserveScroll: true,
           ...options,
-          // Its own guard does not stop it — the others (another form's unsaved changes) still ask.
-          ignoreGuards: options.ignoreGuards === true ? true : [...(options.ignoreGuards ?? []), guard],
           method,
-          headers: submitHeaders(options.headers),
           data: sentData,
           onProgress: (next, current) => {
             setProgress(next);
             onProgress?.(next, current);
           },
-        });
+        };
+        const answer = await submitForm(visit, url, visitOptions, guard);
 
-        if (!page) return;
-        const failed = firstErrors(page);
-
-        setErrors(failed);
-        const conflicted = conflictOf(page);
-
-        if (Object.keys(failed).length > 0) {
-          onError?.(failed);
-        } else if (conflicted) {
+        if (!answer) return;
+        setErrors(answer.errors);
+        if (answer.kind === 'invalid') {
+          onError?.(answer.errors);
+        } else if (answer.kind === 'conflict') {
           // Not saved: no new baseline (the edits stay dirty, the guard holds), no success state.
-          const seen = { message: conflicted.message, current: conflicted.current };
-
           setRecentlySuccessful(false);
           clearTimeout(timer.current);
-          setConflict(seen);
-          onConflict?.(seen);
+          setConflict(answer.conflict);
+          onConflict?.(answer.conflict);
         } else {
           atSuccess = dataRef.current;
           live?.reset();

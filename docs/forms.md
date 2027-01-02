@@ -245,8 +245,24 @@ any input, a component library's included. `form.error(name)` is the field's fir
 
 The state has `errors`, `hasErrors`, `processing`, `progress`, `wasSuccessful`, `recentlySuccessful`, `isDirty(name)`,
 `validating(name)`, `old(name)`, `submit()`, `reset()` and `clearErrors()`. The form carries `data-pending` while it is sent and `data-dirty`
-while a field differs. `resetOnSuccess` empties the fields again after a success, as a create form wants. A form with an upload
-field needs `useForm()` instead, as [uploads](#uploads) explains.
+while a field differs. A form with an upload field needs `useForm()` instead, as [uploads](#uploads) explains.
+
+After a successful submit, the form starts over at what it shows when the request is over, so it is no longer dirty. A value that
+the answer's page, `onSuccess` or `onFinish` sets is not an edit. A field the user edits while the request is under way was not
+sent. It stays dirty, and the guard still asks. It counts as saved if `onSuccess` or `onFinish` then changes it.
+
+An edit counts when the field itself fires `input` or `change` inside the form while the request runs. These changes count as
+saved:
+
+- a value your code sets, such as a picker that fills a hidden field
+- a row a button adds or removes
+- a control outside the `<form>` (`form="…"`)
+- a field that is gone when the request is over, with no other field of its name, such as one the answer's page removes or a chip that
+  disappears when unchecked. Give each row of a list a `key` from its own id: with the position as the `key`, the form does not
+  find an edit in a row that moves up
+
+`resetOnSuccess` empties the fields again after a success, as a create form wants. It also clears what the user typed while the
+request ran. Disable the fields while `form.processing` to prevent that.
 
 The button that sends the form adds its own `name` and `value`, so a row of buttons can be one field:
 

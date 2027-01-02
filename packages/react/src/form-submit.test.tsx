@@ -1,0 +1,1298 @@
+// @vitest-environment happy-dom
+// @vitest-environment-options { "url": "https://app.test/users/1/edit" }
+import { loadHistoryFallback } from '@marmeon/http/client/adapter';
+import type { RouteManifest } from '@marmeon/http/page';
+import { PAGE_HEADER, type PageObject, PROTOCOL_VERSION, VALIDATE_HEADER } from '@marmeon/http/protocol';
+import { act, createElement, useRef, useState } from 'react';
+import { createPortal, flushSync } from 'react-dom';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MarmeonApp } from './app.tsx';
+import { ConfirmDialog } from './confirm.tsx';
+import { Form } from './form.tsx';
+import { Link } from './link.tsx';
+import { resolveModulePages, type PageComponent } from './pages.ts';
+import { useBlocker, useGuard } from './state.ts';
+import { until } from './test-helpers/settle.ts';
+import { usePendingSubmissions } from './use-action.ts';
+import { useForm } from './use-form.ts';
+
+const HISTORY = [await loadHistoryFallback()];
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+/** What a submit does the same way for `useForm` and `<Form>`: callbacks, guards, failures, what counts as saved. */
+
+const log: string[] = [];
+/** What `onError` was given. */
+const rejected: unknown[] = [];
+
+const callbacks = {
+  onSuccess: () => log.push('success'),
+  onConflict: () => log.push('conflict'),
+  // `unknown`: on `<Form>` the prop also has to take what the DOM's `onError` of a form gets.
+  onError: (errors: unknown) => {
+    log.push('error');
+    rejected.push(errors);
+  },
+  onFinish: () => log.push('finish'),
+};
+
+/** Beside the form: another component's guard, what is under way, and a way to leave. */
+function Aside() {
+  const [blocking, setBlocking] = useState(false);
+  const pending = usePendingSubmissions('profile.update');
+
+  useBlocker({ when: blocking, message: 'Other unsaved changes.' });
+
+  return (
+    <>
+      <button type="button" data-testid="block" onClick={() => setBlocking(true)} />
+      <p data-testid="pending">{pending.map((call) => JSON.stringify(call.input)).join(',') || 'none'}</p>
+      <Link href="/people" data-testid="leave">
+        People
+      </Link>
+    </>
+  );
+}
+
+function Hook({ name }: { name: string }) {
+  const form = useForm('profile.update', { name }, { guard: 'Own unsaved changes.' });
+
+  return (
+    <>
+      <form
+        data-testid="form"
+        data-dirty={form.isDirty() || undefined}
+        onSubmit={(event) => {
+          event.preventDefault();
+          void form.submit(callbacks);
+        }}
+      >
+        <input data-testid="name" value={String(form.data.name)} onChange={(event) => form.set('name', event.target.value)} />
+        <p data-testid="errors">{form.errors.name ?? 'none'}</p>
+        <p data-testid="processing">{String(form.processing)}</p>
+        <button type="submit" data-testid="save" />
+      </form>
+      <Aside />
+    </>
+  );
+}
+
+/** Its submit passes another guard of the page too. */
+function Ignores({ name }: { name: string }) {
+  const [blocking, setBlocking] = useState(false);
+  const other = useGuard(blocking, 'Other unsaved changes.');
+  const form = useForm('profile.update', { name });
+
+  return (
+    <>
+      <button type="button" data-testid="block" onClick={() => setBlocking(true)} />
+      <button type="button" data-testid="save" onClick={() => void form.submit({ ...callbacks, ignoreGuards: [other] })} />
+    </>
+  );
+}
+
+function Tags({ name }: { name: string }) {
+  return (
+    <>
+      <Form route="profile.update" guard="Own unsaved changes." data-testid="form" {...callbacks}>
+        {(form) => (
+          <>
+            <input name="name" defaultValue={name} data-testid="name" />
+            <p data-testid="errors">{form.errors.name ?? 'none'}</p>
+            <p data-testid="processing">{String(form.processing)}</p>
+            <button type="submit" data-testid="save" />
+          </>
+        )}
+      </Form>
+      <Aside />
+    </>
+  );
+}
+
+/** Hidden and conditional fields the page's props decide. */
+function Versioned({ name, version, note, nickname }: { name: string; version: string; note?: string; nickname?: string }) {
+  return (
+    <Form route="profile.update" guard data-testid="form" {...callbacks}>
+      {(form) => (
+        <>
+          <input type="hidden" name="version" value={version} data-testid="version" />
+          <input name="name" defaultValue={name} data-testid="name" />
+          {note !== undefined && <input name="note" defaultValue={note} data-testid="note" />}
+          {nickname !== undefined && <input name="nickname" defaultValue={nickname} data-testid="nickname" />}
+          <p data-testid="successful">{String(form.wasSuccessful)}</p>
+          {/* No routes are generated here, so the type knows no field name. */}
+          <p data-testid="dirty-fields">{['version', 'name'].filter((field) => form.isDirty(field as never)).join(',')}</p>
+          <button type="submit" data-testid="save" />
+        </>
+      )}
+    </Form>
+  );
+}
+
+function Controlled({ name }: { name: string }) {
+  const [text, setText] = useState(name);
+
+  return (
+    <>
+      <Form route="profile.update" guard="Own unsaved changes." data-testid="form" {...callbacks}>
+        <input name="name" value={text} onChange={(event) => setText(event.target.value)} data-testid="name" />
+        <button type="submit" data-testid="save" />
+      </Form>
+      <Aside />
+    </>
+  );
+}
+
+function Disabled({ name }: { name: string }) {
+  return (
+    <Form route="profile.update" guard data-testid="form" {...callbacks}>
+      {(form) => (
+        <>
+          <input name="name" defaultValue={name} disabled={form.processing} data-testid="name" />
+          <button type="submit" data-testid="save" />
+        </>
+      )}
+    </Form>
+  );
+}
+
+function Emptied({ name }: { name: string }) {
+  const secret = useRef<HTMLInputElement>(null);
+
+  return (
+    <Form
+      route="profile.update"
+      guard
+      data-testid="form"
+      {...callbacks}
+      onSuccess={() => {
+        log.push('success');
+        secret.current!.value = '';
+      }}
+    >
+      <input name="name" defaultValue={name} data-testid="name" />
+      <input name="secret" ref={secret} data-testid="secret" />
+      <button type="submit" data-testid="save" />
+    </Form>
+  );
+}
+
+function Remembered({ name }: { name: string }) {
+  return (
+    <>
+      <Form route="profile.update" remember data-testid="form" {...callbacks}>
+        <input name="name" defaultValue={name} data-testid="name" />
+        <button type="submit" data-testid="save" />
+      </Form>
+      <Aside />
+    </>
+  );
+}
+
+/** Sends again from `onSuccess`, with the `submit` of the render the button was pressed in. */
+function Resubmits({ name, lock, live }: { name: string; lock?: boolean; live?: boolean }) {
+  const again = useRef<(() => void) | undefined>(undefined);
+
+  return (
+    <Form
+      route="profile.update"
+      guard
+      data-testid="form"
+      {...callbacks}
+      {...(live ? { validate: { on: 'change' as const, debounceMs: 0 } } : {})}
+      onSuccess={() => {
+        const run = again.current;
+
+        again.current = undefined;
+        run?.();
+      }}
+    >
+      {(form) => (
+        <>
+          <input name="name" defaultValue={name} disabled={lock === true && form.processing} data-testid="name" />
+          <button
+            type="button"
+            data-testid="save"
+            onClick={() => {
+              again.current = form.submit;
+              form.submit();
+            }}
+          />
+        </>
+      )}
+    </Form>
+  );
+}
+
+function Validated({ name }: { name: string }) {
+  return (
+    <Form route="profile.update" validate data-testid="form" {...callbacks}>
+      <input name="name" defaultValue={name} data-testid="name" />
+      <button type="submit" data-testid="save" />
+    </Form>
+  );
+}
+
+/** `onSuccess` renders at once, before the request is over. */
+function Flushes({ name }: { name: string }) {
+  const [saves, setSaves] = useState(0);
+
+  return (
+    <>
+      <Form route="profile.update" guard data-testid="form" {...callbacks} onSuccess={() => flushSync(() => setSaves(saves + 1))}>
+        {(form) => (
+          <>
+            <input name="name" defaultValue={name} disabled={form.processing} data-testid="name" />
+            <p data-testid="saves">{saves}</p>
+            <button type="submit" data-testid="save" />
+          </>
+        )}
+      </Form>
+    </>
+  );
+}
+
+function RemembersAndFlushes({ name }: { name: string }) {
+  const [saves, setSaves] = useState(0);
+
+  return (
+    <>
+      <Form
+        route="profile.update"
+        remember
+        data-testid="form"
+        {...callbacks}
+        onSuccess={() => flushSync(() => setSaves(saves + 1))}
+      >
+        <input name="name" defaultValue={name} data-testid="name" />
+        <button type="submit" data-testid="save" />
+      </Form>
+      <Aside />
+    </>
+  );
+}
+
+function Picks() {
+  return (
+    <Form route="profile.update" guard data-testid="form" {...callbacks}>
+      <select name="name" defaultValue="a" data-testid="name">
+        <option value="a">A</option>
+        <option value="b">B</option>
+        <option value="c">C</option>
+      </select>
+      <button type="submit" data-testid="save" />
+    </Form>
+  );
+}
+
+/** A key pressed after `onFinish`, before React has committed the end of the request. */
+function TypedAfterFinish({ name }: { name: string }) {
+  return (
+    <Form
+      route="profile.update"
+      guard
+      data-testid="form"
+      {...callbacks}
+      onFinish={() => {
+        log.push('finish');
+        queueMicrotask(() => {
+          log.push($('form').hasAttribute('data-pending') ? 'typed before the commit' : 'typed after the commit');
+          input('name', 'Latest');
+        });
+      }}
+    >
+      <input name="name" defaultValue={name} data-testid="name" />
+      <button type="submit" data-testid="save" />
+    </Form>
+  );
+}
+
+/** A field whose element carries its `name` as an attribute only, as a form-associated custom element may. */
+function Picker({ name }: { name: string }) {
+  return (
+    <Form route="profile.update" guard data-testid="form" {...callbacks}>
+      <input name="name" hidden defaultValue={name} data-testid="name" />
+      {createElement('x-picker', { name: 'name', 'data-testid': 'picker' })}
+      <button type="submit" data-testid="save" />
+    </Form>
+  );
+}
+
+function FinishSets({ name }: { name: string }) {
+  const secret = useRef<HTMLInputElement>(null);
+
+  return (
+    <Form
+      route="profile.update"
+      guard
+      data-testid="form"
+      {...callbacks}
+      onFinish={() => {
+        log.push('finish');
+        secret.current!.value = '';
+      }}
+    >
+      <input name="name" defaultValue={name} data-testid="name" />
+      <input name="secret" ref={secret} data-testid="secret" />
+      <button type="submit" data-testid="save" />
+    </Form>
+  );
+}
+
+function ValidatedEmptied({ name }: { name: string }) {
+  const field = useRef<HTMLInputElement>(null);
+
+  return (
+    <Form
+      route="profile.update"
+      validate
+      data-testid="form"
+      {...callbacks}
+      onSuccess={() => {
+        log.push('success');
+        field.current!.value = '';
+      }}
+    >
+      <input name="name" ref={field} defaultValue={name} data-testid="name" />
+      <button type="submit" data-testid="save" />
+    </Form>
+  );
+}
+
+function ValidatedCreate({ name }: { name: string }) {
+  return (
+    <Form route="profile.update" validate resetOnSuccess data-testid="form" {...callbacks}>
+      <input name="name" defaultValue={name} data-testid="name" />
+      <button type="submit" data-testid="save" />
+    </Form>
+  );
+}
+
+const ResubmitsLocked = ({ name }: { name: string }) => <Resubmits name={name} lock />;
+const ResubmitsLive = ({ name }: { name: string }) => <Resubmits name={name} live />;
+
+function Boxes() {
+  return (
+    <Form route="profile.update" guard data-testid="form" {...callbacks}>
+      <input type="checkbox" name="news" defaultChecked data-testid="news" />
+      <button type="submit" data-testid="save" />
+    </Form>
+  );
+}
+
+/** Rows keyed by id and named by position: a row keeps its element and gets a new name when one before it goes. */
+function Rows({ links }: { links: { id: string; url: string }[] }) {
+  return (
+    <Form route="profile.update" guard data-testid="form" {...callbacks}>
+      {links.map((link, index) => (
+        <input key={link.id} name={`links[${index}][url]`} defaultValue={link.url} data-testid={`link-${link.id}`} />
+      ))}
+      <button type="submit" data-testid="save" />
+    </Form>
+  );
+}
+
+/** A controlled input the answer's page mounts anew. */
+function Remounts({ revision }: { revision: number }) {
+  const [text, setText] = useState('Ada');
+
+  return (
+    <Form route="profile.update" guard data-testid="form" {...callbacks}>
+      <input key={revision} name="name" value={text} onChange={(event) => setText(event.target.value)} data-testid="name" />
+      <button type="submit" data-testid="save" />
+    </Form>
+  );
+}
+
+function Freezes({ frozen }: { frozen: boolean }) {
+  return (
+    <Form route="profile.update" guard data-testid="form" {...callbacks}>
+      <input name="note" defaultValue="Ada" disabled={frozen} data-testid="note" />
+      <button type="submit" data-testid="save" />
+    </Form>
+  );
+}
+
+/** A radio group with an option nobody may pick; `onSuccess` sends again. */
+function Plans({ plan }: { plan: string }) {
+  const again = useRef<(() => void) | undefined>(undefined);
+
+  return (
+    <Form
+      route="profile.update"
+      guard
+      data-testid="form"
+      {...callbacks}
+      onSuccess={() => {
+        const run = again.current;
+
+        again.current = undefined;
+        run?.();
+      }}
+    >
+      {(form) => (
+        <>
+          {['free', 'team', 'closed'].map((option) => (
+            <input
+              key={option}
+              type="radio"
+              name="plan"
+              value={option}
+              checked={option === plan}
+              onChange={() => {}}
+              disabled={option === 'closed'}
+              data-testid={`plan-${option}`}
+            />
+          ))}
+          <button
+            type="button"
+            data-testid="save"
+            onClick={() => {
+              again.current = form.submit;
+              form.submit();
+            }}
+          />
+        </>
+      )}
+    </Form>
+  );
+}
+
+/** The same rows, outside the `<form>` element but of it (`form="…"`): React still hands their events to the form. */
+function PortalRows({ links }: { links: { id: string; url: string }[] }) {
+  const [outside, setOutside] = useState<HTMLElement | null>(null);
+
+  return (
+    <>
+      <div ref={setOutside} />
+      <Form route="profile.update" id="rows" guard data-testid="form" {...callbacks}>
+        {outside &&
+          createPortal(
+            links.map((link, index) => (
+              <input
+                key={link.id}
+                form="rows"
+                name={`links[${index}][url]`}
+                defaultValue={link.url}
+                data-testid={`link-${link.id}`}
+              />
+            )),
+            outside,
+          )}
+        <button type="submit" data-testid="save" />
+      </Form>
+    </>
+  );
+}
+
+function Create({ name }: { name: string }) {
+  return (
+    <Form route="profile.update" guard resetOnSuccess data-testid="form" {...callbacks}>
+      {(form) => (
+        <>
+          <input name="name" defaultValue={name} data-testid="name" />
+          <p data-testid="successful">{String(form.wasSuccessful)}</p>
+          <button type="submit" data-testid="save" />
+        </>
+      )}
+    </Form>
+  );
+}
+
+function Resettable({ name }: { name: string }) {
+  return (
+    <Form route="profile.update" guard data-testid="form" {...callbacks}>
+      {(form) => (
+        <>
+          <input name="name" defaultValue={name} data-testid="name" />
+          <p data-testid="successful">{String(form.wasSuccessful)}</p>
+          <button type="button" data-testid="reset" onClick={() => form.reset()} />
+          <button type="submit" data-testid="save" />
+        </>
+      )}
+    </Form>
+  );
+}
+
+const People = () => <h1 data-testid="people">People</h1>;
+
+const pages: Record<string, PageComponent> = {
+  Hook,
+  Ignores,
+  Tags,
+  Versioned,
+  Create,
+  Resettable,
+  Controlled,
+  Disabled,
+  Emptied,
+  Remembered,
+  Resubmits,
+  ResubmitsLocked,
+  ResubmitsLive,
+  Boxes,
+  Rows,
+  PortalRows,
+  Remounts,
+  Freezes,
+  Plans,
+  Flushes,
+  RemembersAndFlushes,
+  Picks,
+  TypedAfterFinish,
+  Picker,
+  FinishSets,
+  ValidatedEmptied,
+  ValidatedCreate,
+  Validated,
+  People,
+};
+const resolve = resolveModulePages(
+  Object.fromEntries(
+    Object.entries(pages).map(([name, view]) => [`/modules/app/views/${name}.tsx`, async () => ({ default: view })]),
+  ),
+);
+const routes: RouteManifest = { 'profile.update': { method: 'put', path: '/users/1' } };
+const page = (name: string, props: Record<string, unknown> = {}): PageObject => ({
+  component: `app/${name}`,
+  props,
+  url: '/users/1/edit',
+  version: null,
+});
+const json = (body: object) =>
+  new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json', [PAGE_HEADER]: PROTOCOL_VERSION } });
+
+/** The requests under way — the test answers each one by hand. */
+const server: { body: unknown; answer: (response: Response) => void; fail: () => void }[] = [];
+let root: Root;
+let container: HTMLElement;
+
+beforeEach(() => {
+  history.replaceState(null, '', '/users/1/edit');
+  container = document.createElement('div');
+  document.body.replaceChildren(container);
+  log.length = 0;
+  rejected.length = 0;
+  server.length = 0;
+  vi.spyOn(window, 'fetch').mockImplementation(
+    (_input, init) =>
+      new Promise<Response>((answer, reject) => {
+        server.push({
+          body: init?.body === undefined ? undefined : JSON.parse(String(init.body)),
+          answer,
+          fail: () => reject(new TypeError('Failed to fetch')),
+        });
+      }),
+  );
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  vi.restoreAllMocks();
+});
+
+async function mount(initial: PageObject) {
+  const Component = await resolve(initial.component);
+
+  root = createRoot(container);
+  await act(async () =>
+    root.render(
+      <MarmeonApp
+        features={HISTORY}
+        initialPage={initial}
+        initialComponent={Component}
+        resolve={resolve}
+        routes={routes}
+        confirm={ConfirmDialog}
+      />,
+    ),
+  );
+}
+
+const $ = (id: string) => container.querySelector(`[data-testid="${id}"]`)! as HTMLElement;
+const value = (id: string) => ($(id) as HTMLInputElement).value;
+const click = (id: string) => act(async () => $(id).click());
+/** What a keystroke does: the value, then the `input` event. */
+const input = (id: string, text: string) => {
+  const element = $(id) as HTMLInputElement;
+
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(element, text);
+  element.dispatchEvent(new Event('input', { bubbles: true }));
+};
+const type = (id: string, text: string) => act(async () => input(id, text));
+const dirty = () => $('form').hasAttribute('data-dirty');
+
+/** Whether closing the tab would get the browser's question. */
+const unloadAsks = () => {
+  const unload = new Event('beforeunload', { cancelable: true });
+
+  window.dispatchEvent(unload);
+
+  return unload.defaultPrevented;
+};
+
+const dialog = () => document.querySelector('[data-marmeon-confirm]');
+const stay = () => act(async () => (dialog()!.querySelector('button[type="button"]') as HTMLElement).click());
+
+/** Submits and waits for the request to be on its way. */
+const submit = async () => {
+  const before = server.length;
+
+  await click('save');
+  await until(() => expect(server).toHaveLength(before + 1));
+};
+const answer = async (response: Response) => {
+  await act(async () => server.at(-1)!.answer(response));
+  await until(() => expect(log).toContain('finish'));
+};
+
+describe.each([
+  ['useForm', 'Hook'],
+  ['<Form>', 'Tags'],
+])('a submit of %s', (_style, view) => {
+  const saved = (name: string, props: Record<string, unknown> = {}) => json(page(view, { name, ...props }));
+  const open = () => mount(page(view, { name: 'Ada' }));
+
+  it('calls onError, then onFinish, for rejected input', async () => {
+    await open();
+    await type('name', 'Mine');
+    await submit();
+    await answer(saved('Ada', { errors: { name: ['Taken.'] } }));
+    expect(log).toEqual(['error', 'finish']);
+    expect(rejected).toEqual([{ name: 'Taken.' }]);
+    expect($('errors').textContent).toBe('Taken.');
+    expect(value('name')).toBe('Mine');
+  });
+
+  it('calls onConflict, then onFinish, for a conflict; the form stays dirty and closing the tab asks', async () => {
+    await open();
+    await type('name', 'Mine');
+    await submit();
+    await answer(saved('Ada', { _conflict: { message: 'Edited by Ada.' } }));
+    expect(log).toEqual(['conflict', 'finish']);
+    expect(value('name')).toBe('Mine');
+    expect(dirty()).toBe(true);
+    expect(unloadAsks()).toBe(true);
+    await click('leave');
+    expect(dialog()?.textContent).toContain('Own unsaved changes.');
+    await stay();
+  });
+
+  it('calls onSuccess, then onFinish, and is clean after a success', async () => {
+    await open();
+    await type('name', 'Mine');
+    expect(dirty()).toBe(true);
+    await submit();
+    await answer(saved('Mine'));
+    expect(log).toEqual(['success', 'finish']);
+    expect(value('name')).toBe('Mine');
+    expect(dirty()).toBe(false);
+    expect(unloadAsks()).toBe(false);
+  });
+
+  it('is not stopped by its own guard while dirty', async () => {
+    await open();
+    await type('name', 'Mine');
+    expect(unloadAsks()).toBe(true);
+    await submit();
+    expect(dialog()).toBeNull();
+    expect(server[0]!.body).toEqual({ name: 'Mine' });
+    await answer(saved('Mine'));
+    expect(log).toEqual(['success', 'finish']);
+  });
+
+  it("asks for another component's guard; Stay sends nothing, calls only onFinish and keeps errors and input", async () => {
+    await open();
+    await type('name', 'Mine');
+    await submit();
+    await answer(saved('Ada', { errors: { name: ['Taken.'] } }));
+    log.length = 0;
+    await click('block');
+    await click('save');
+    await until(() => expect(dialog()?.textContent).toContain('Other unsaved changes.'));
+    await stay();
+    await until(() => expect(log).toEqual(['finish']));
+    expect(server).toHaveLength(1);
+    expect($('errors').textContent).toBe('Taken.');
+    expect(value('name')).toBe('Mine');
+    expect($('processing').textContent).toBe('false');
+  });
+
+  it('calls only onFinish for a request that fails; the form stays dirty and the guard still asks', async () => {
+    await open();
+    await type('name', 'Mine');
+    await submit();
+    expect($('processing').textContent).toBe('true');
+    await act(async () => server[0]!.fail());
+    await until(() => expect($('processing').textContent).toBe('false'));
+    expect(log).toEqual(['finish']);
+    expect(value('name')).toBe('Mine');
+    expect(dirty()).toBe(true);
+    expect(unloadAsks()).toBe(true);
+    await click('leave');
+    expect(dialog()?.textContent).toContain('Own unsaved changes.');
+    await stay();
+  });
+
+  it('is listed by usePendingSubmissions under its route name while under way', async () => {
+    await open();
+    expect($('pending').textContent).toBe('none');
+    await type('name', 'Mine');
+    await submit();
+    expect($('pending').textContent).toBe('{"name":"Mine"}');
+    await answer(saved('Mine'));
+    await until(() => expect($('pending').textContent).toBe('none'));
+  });
+});
+
+describe('a submit of useForm with ignoreGuards', () => {
+  it('asks none of the guards it names', async () => {
+    await mount(page('Ignores', { name: 'Ada' }));
+    await click('block');
+    expect(unloadAsks()).toBe(true);
+    await submit();
+    expect(dialog()).toBeNull();
+    await answer(json(page('Ignores', { name: 'Ada' })));
+    expect(log).toEqual(['success', 'finish']);
+    expect(server).toHaveLength(1);
+  });
+});
+
+describe('<Form> while a submit is under way and after it', () => {
+  it('sends nothing for a second submit while one runs', async () => {
+    await mount(page('Tags', { name: 'Ada' }));
+    await type('name', 'Mine');
+    await submit();
+    await type('name', 'Again');
+    await click('save');
+    expect(server).toHaveLength(1);
+    expect(server[0]!.body).toEqual({ name: 'Mine' });
+    await answer(json(page('Tags', { name: 'Mine' })));
+    expect(log).toEqual(['success', 'finish']);
+    expect(server).toHaveLength(1);
+  });
+
+  it('is clean when the page raises a hidden version, adds a field and removes one', async () => {
+    await mount(page('Versioned', { name: 'Ada', version: '1', nickname: 'A' }));
+    await type('name', 'Mine');
+    await submit();
+    expect(server[0]!.body).toEqual({ version: '1', name: 'Mine', nickname: 'A' });
+    await answer(json(page('Versioned', { name: 'Mine', version: '2', note: 'New' })));
+    await until(() => expect(value('version')).toBe('2'));
+    expect(value('note')).toBe('New');
+    expect($('nickname')).toBeNull();
+    expect($('successful').textContent).toBe('true');
+    expect(dirty()).toBe(false);
+    expect(unloadAsks()).toBe(false);
+    await act(async () => $('name').dispatchEvent(new Event('input', { bubbles: true })));
+    expect(value('name')).toBe('Mine');
+    expect(dirty()).toBe(false);
+    expect(unloadAsks()).toBe(false);
+  });
+
+  it('with resetOnSuccess empties what was typed during the request, and is clean', async () => {
+    await mount(page('Create', { name: '' }));
+    await type('name', 'Sent');
+    await submit();
+    await type('name', 'Typed later');
+    expect(server[0]!.body).toEqual({ name: 'Sent' });
+    await answer(json(page('Create', { name: '' })));
+    expect($('successful').textContent).toBe('true');
+    expect(value('name')).toBe('');
+    expect(dirty()).toBe(false);
+    expect(unloadAsks()).toBe(false);
+  });
+
+  it('ends clean after reset() during the request', async () => {
+    await mount(page('Resettable', { name: 'Ada' }));
+    await type('name', 'Mine');
+    await submit();
+    await click('reset');
+    expect(value('name')).toBe('Ada');
+    await answer(json(page('Resettable', { name: 'Ada' })));
+    expect(server[0]!.body).toEqual({ name: 'Mine' });
+    expect($('successful').textContent).toBe('true');
+    expect(value('name')).toBe('Ada');
+    expect(dirty()).toBe(false);
+    expect(unloadAsks()).toBe(false);
+  });
+});
+
+/** Sends `Sent`, types `later` while the request is under way, then answers with the saved record. */
+const saveWhileTyping = async (view: string, later: string, saved: Record<string, unknown> = { name: 'Sent' }) => {
+  await mount(page(view, { name: 'Ada' }));
+  await type('name', 'Sent');
+  await submit();
+  await type('name', later);
+  await answer(json(page(view, saved)));
+  expect(server[0]!.body).toEqual({ name: 'Sent' });
+};
+
+describe('what a successful submit of <Form> saves', () => {
+  it.each([
+    ['an uncontrolled', 'Tags'],
+    ['a controlled', 'Controlled'],
+  ])(
+    'keeps an edit of %s input made during the request unsaved: the guard asks, the sent value typed back is clean',
+    async (_kind, view) => {
+      await saveWhileTyping(view, 'Later');
+      expect(value('name')).toBe('Later');
+      expect(dirty()).toBe(true);
+      expect(unloadAsks()).toBe(true);
+      await click('leave');
+      expect(dialog()?.textContent).toContain('Own unsaved changes.');
+      await stay();
+      await type('name', 'Sent');
+      expect(dirty()).toBe(false);
+      expect(unloadAsks()).toBe(false);
+    },
+  );
+
+  it('keeps an edit back to the old default unsaved', async () => {
+    await saveWhileTyping('Tags', 'Ada');
+    expect(value('name')).toBe('Ada');
+    expect(dirty()).toBe(true);
+    expect(unloadAsks()).toBe(true);
+  });
+
+  it('is clean when what was typed during the request is taken back to what was sent', async () => {
+    await mount(page('Tags', { name: 'Ada' }));
+    await type('name', 'Sent');
+    await submit();
+    await type('name', 'Later');
+    await type('name', 'Sent');
+    await answer(json(page('Tags', { name: 'Sent' })));
+    expect(dirty()).toBe(false);
+    expect(unloadAsks()).toBe(false);
+  });
+
+  it('is clean when the server normalised the text and the field keeps what was typed', async () => {
+    await mount(page('Tags', { name: 'Ada' }));
+    await type('name', ' B ');
+    await submit();
+    await answer(json(page('Tags', { name: 'B' })));
+    await act(async () => $('name').dispatchEvent(new Event('input', { bubbles: true })));
+    expect(value('name')).toBe(' B ');
+    expect(dirty()).toBe(false);
+  });
+
+  it('marks only the edited field when the page raises a hidden version meanwhile', async () => {
+    await mount(page('Versioned', { name: 'Ada', version: '1' }));
+    await type('name', 'Sent');
+    await submit();
+    await type('name', 'Later');
+    await answer(json(page('Versioned', { name: 'Sent', version: '2' })));
+    await until(() => expect(value('version')).toBe('2'));
+    expect($('dirty-fields').textContent).toBe('name');
+    expect(dirty()).toBe(true);
+  });
+
+  it('is clean for fields disabled while processing, also after a further input event', async () => {
+    await mount(page('Disabled', { name: 'Ada' }));
+    await type('name', 'Sent');
+    await submit();
+    expect(($('name') as HTMLInputElement).disabled).toBe(true);
+    await answer(json(page('Disabled', { name: 'Sent' })));
+    expect(($('name') as HTMLInputElement).disabled).toBe(false);
+    expect(dirty()).toBe(false);
+    await act(async () => $('name').dispatchEvent(new Event('input', { bubbles: true })));
+    expect(value('name')).toBe('Sent');
+    expect(dirty()).toBe(false);
+    expect(unloadAsks()).toBe(false);
+  });
+
+  it('is clean for a field emptied by onSuccess', async () => {
+    await mount(page('Emptied', { name: 'Ada' }));
+    await type('secret', 'hunter2');
+    await submit();
+    await answer(json(page('Emptied', { name: 'Ada' })));
+    expect(log).toEqual(['success', 'finish']);
+    await act(async () => $('name').dispatchEvent(new Event('input', { bubbles: true })));
+    expect(value('secret')).toBe('');
+    expect(dirty()).toBe(false);
+    expect(unloadAsks()).toBe(false);
+  });
+
+  it('is clean for a field edited during the request that onSuccess then sets', async () => {
+    await mount(page('Emptied', { name: 'Ada' }));
+    await type('secret', 'hunter2');
+    await submit();
+    await type('secret', 'typed later');
+    await answer(json(page('Emptied', { name: 'Ada' })));
+    expect(value('secret')).toBe('');
+    expect(dirty()).toBe(false);
+    expect(unloadAsks()).toBe(false);
+  });
+
+  it('keeps a <select> that only fires change during the request unsaved: the guard asks', async () => {
+    const pick = (option: string) =>
+      act(async () => {
+        ($('name') as HTMLSelectElement).value = option;
+        $('name').dispatchEvent(new Event('change', { bubbles: true }));
+      });
+
+    await mount(page('Picks'));
+    await pick('b');
+    await submit();
+    await pick('c');
+    await answer(json(page('Picks')));
+    expect(server[0]!.body).toEqual({ name: 'b' });
+    expect(value('name')).toBe('c');
+    expect(dirty()).toBe(true);
+    expect(unloadAsks()).toBe(true);
+  });
+
+  it('is clean for a field disabled while processing although onSuccess renders at once', async () => {
+    await mount(page('Flushes', { name: 'Ada' }));
+    await type('name', 'Sent');
+    await submit();
+    await answer(json(page('Flushes', { name: 'Sent' })));
+    expect($('saves').textContent).toBe('1');
+    expect(($('name') as HTMLInputElement).disabled).toBe(false);
+    await act(async () => $('name').dispatchEvent(new Event('input', { bubbles: true })));
+    expect(value('name')).toBe('Sent');
+    expect(dirty()).toBe(false);
+    expect(unloadAsks()).toBe(false);
+  });
+
+  it('remembers nothing of a saved form although onSuccess renders at once: Back shows the page’s values', async () => {
+    await mount(page('RemembersAndFlushes', { name: 'Ada' }));
+    await type('name', ' Sent ');
+    await submit();
+    await answer(json(page('RemembersAndFlushes', { name: 'Sent' })));
+    await click('leave');
+    await until(() => expect(server).toHaveLength(2));
+    await act(async () => server[1]!.answer(json({ ...page('People'), url: '/people' })));
+    await until(() => expect($('people')).not.toBeNull());
+    await act(async () => history.back());
+    await until(() => expect($('name')).not.toBeNull());
+    expect(value('name')).toBe('Sent');
+    expect(dirty()).toBe(false);
+  });
+
+  it('keeps a key pressed between the success and its commit unsaved: the guard asks', async () => {
+    await saveWhileTyping('TypedAfterFinish', 'Later');
+    expect(log).toContain('typed before the commit');
+    expect(value('name')).toBe('Latest');
+    expect(dirty()).toBe(true);
+    expect(unloadAsks()).toBe(true);
+  });
+
+  it.each(['attribute', 'property'])('counts an edit of a custom element that has its name as %s only', async (kind) => {
+    await mount(page('Picker', { name: 'Ada' }));
+    if (kind === 'property') {
+      $('picker').removeAttribute('name');
+      Object.assign($('picker'), { name: 'name' });
+    }
+
+    await submit();
+    await act(async () => {
+      ($('name') as HTMLInputElement).value = 'Picked';
+      $('picker').dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await answer(json(page('Picker', { name: 'Ada' })));
+    expect(value('name')).toBe('Picked');
+    expect(dirty()).toBe(true);
+    expect(unloadAsks()).toBe(true);
+  });
+
+  it('is clean for a field edited during the request that onFinish then sets', async () => {
+    await mount(page('FinishSets', { name: 'Ada' }));
+    await type('secret', 'hunter2');
+    await submit();
+    await type('secret', 'typed later');
+    await answer(json(page('FinishSets', { name: 'Ada' })));
+    expect(log).toEqual(['success', 'finish']);
+    expect(value('secret')).toBe('');
+    expect(dirty()).toBe(false);
+    expect(unloadAsks()).toBe(false);
+  });
+
+  it('forgets the edits made during the request on reset()', async () => {
+    await mount(page('Resettable', { name: 'Ada' }));
+    await type('name', 'Sent');
+    await submit();
+    await type('name', 'Later');
+    await click('reset');
+    await answer(json(page('Resettable', { name: 'Ada' })));
+    expect($('successful').textContent).toBe('true');
+    expect(value('name')).toBe('Ada');
+    expect(dirty()).toBe(false);
+    expect(unloadAsks()).toBe(false);
+  });
+
+  it('remembers an edit made during the request: it is there after leaving and Back', async () => {
+    await saveWhileTyping('Remembered', 'Later');
+    await click('leave');
+    await until(() => expect(server).toHaveLength(2));
+    await act(async () => server[1]!.answer(json({ ...page('People'), url: '/people' })));
+    await until(() => expect($('people')).not.toBeNull());
+    await act(async () => history.back());
+    await until(() => expect($('name')).not.toBeNull());
+    expect(value('name')).toBe('Later');
+  });
+
+  it('keeps what a second submit from onSuccess could not save unsaved', async () => {
+    await mount(page('Resubmits', { name: 'Ada' }));
+    await type('name', 'Sent');
+    await submit();
+    await type('name', 'Later');
+    await act(async () => server[0]!.answer(json(page('Resubmits', { name: 'Sent' }))));
+    await until(() => expect(server).toHaveLength(2));
+    expect(server[1]!.body).toEqual({ name: 'Later' });
+    await act(async () => server[1]!.fail());
+    await until(() => expect(log.filter((entry) => entry === 'finish')).toHaveLength(2));
+    expect(value('name')).toBe('Later');
+    expect(dirty()).toBe(true);
+    expect(unloadAsks()).toBe(true);
+  });
+
+  it('is clean when the answer’s page removed a field edited during the request', async () => {
+    await mount(page('Versioned', { name: 'Ada', version: '1', nickname: 'A' }));
+    await submit();
+    await type('nickname', 'B');
+    await answer(json(page('Versioned', { name: 'Ada', version: '1' })));
+    expect($('nickname')).toBeNull();
+    expect(dirty()).toBe(false);
+    expect(unloadAsks()).toBe(false);
+  });
+
+  it('keeps an edit of a row the answer’s page renames unsaved: the guard asks, the sent value typed back is clean', async () => {
+    const rows = [
+      { id: 'a', url: '' },
+      { id: 'b', url: 'b' },
+    ];
+
+    await mount(page('Rows', { links: rows }));
+    await submit();
+    await type('link-b', 'UNSENT');
+    await answer(json(page('Rows', { links: rows.slice(1) })));
+    expect($('link-b').getAttribute('name')).toBe('links[0][url]');
+    expect(value('link-b')).toBe('UNSENT');
+    expect(dirty()).toBe(true);
+    expect(unloadAsks()).toBe(true);
+    await type('link-b', 'b');
+    expect(dirty()).toBe(false);
+  });
+
+  it('keeps an edit of a renamed row outside the form element unsaved', async () => {
+    const rows = [
+      { id: 'a', url: '' },
+      { id: 'b', url: 'b' },
+    ];
+
+    await mount(page('PortalRows', { links: rows }));
+    expect($('form').contains($('link-b'))).toBe(false);
+    await submit();
+    await type('link-b', 'UNSENT');
+    await answer(json(page('PortalRows', { links: rows.slice(1) })));
+    expect($('link-b').getAttribute('name')).toBe('links[0][url]');
+    expect(value('link-b')).toBe('UNSENT');
+    expect(dirty()).toBe(true);
+    expect(unloadAsks()).toBe(true);
+  });
+
+  it('keeps a renamed row unsaved although the edited row that had its name is gone', async () => {
+    const rows = [
+      { id: 'a', url: 'x' },
+      { id: 'b', url: 'y' },
+    ];
+
+    await mount(page('Rows', { links: rows }));
+    await submit();
+    await type('link-b', 'x');
+    await type('link-a', '');
+    await answer(json(page('Rows', { links: rows.slice(1) })));
+    expect(value('link-b')).toBe('x');
+    expect(dirty()).toBe(true);
+    expect(unloadAsks()).toBe(true);
+  });
+
+  it('keeps an edit of a controlled input the answer’s page mounts anew unsaved', async () => {
+    await mount(page('Remounts', { revision: 1 }));
+    await submit();
+    await type('name', 'Later');
+    const edited = $('name');
+
+    await answer(json(page('Remounts', { revision: 2 })));
+    expect($('name')).not.toBe(edited);
+    expect(value('name')).toBe('Later');
+    expect(dirty()).toBe(true);
+    expect(unloadAsks()).toBe(true);
+  });
+
+  it('is clean when the answer’s page disables a sent field for good', async () => {
+    await mount(page('Freezes', { frozen: false }));
+    await type('note', 'Sent');
+    await submit();
+    await answer(json(page('Freezes', { frozen: true })));
+    expect(($('note') as HTMLInputElement).disabled).toBe(true);
+    expect(dirty()).toBe(false);
+    expect(unloadAsks()).toBe(false);
+  });
+
+  it('is clean for a radio group with a disabled option that the page moved before a rejected second submit', async () => {
+    await mount(page('Plans', { plan: 'free' }));
+    await submit();
+    await act(async () => server[0]!.answer(json(page('Plans', { plan: 'team' }))));
+    await until(() => expect(server).toHaveLength(2));
+    await act(async () => server[1]!.answer(json(page('Plans', { plan: 'team', errors: { plan: ['Taken.'] } }))));
+    await until(() => expect(log.filter((entry) => entry === 'finish')).toHaveLength(2));
+    expect(log).toContain('error');
+    expect(($('plan-team') as HTMLInputElement).checked).toBe(true);
+    expect(dirty()).toBe(false);
+    expect(unloadAsks()).toBe(false);
+  });
+
+  it('keeps a checkbox unchecked during the request unsaved, though it has no entry', async () => {
+    await mount(page('Boxes'));
+    await submit();
+    await click('news');
+    await answer(json(page('Boxes')));
+    expect(($('news') as HTMLInputElement).checked).toBe(false);
+    expect(dirty()).toBe(true);
+    expect(unloadAsks()).toBe(true);
+  });
+
+  /** Saves `Sent` (the page’s default stays `Ada`); `onSuccess` sends again, and that second request is rejected. */
+  const resubmitRejected = async (view: string, later?: string) => {
+    await mount(page(view, { name: 'Ada' }));
+    await type('name', 'Sent');
+    await submit();
+    if (later !== undefined) await type('name', later);
+    await act(async () => server[0]!.answer(json(page(view, { name: 'Ada' }))));
+    await until(() => expect(server).toHaveLength(2));
+    await act(async () => server[1]!.answer(json(page(view, { name: 'Ada', errors: { name: ['Taken.'] } }))));
+    await until(() => expect(log.filter((entry) => entry === 'finish')).toHaveLength(2));
+    expect(log).toContain('error');
+  };
+
+  it('keeps the first save as the start when a second submit from onSuccess is rejected', async () => {
+    await resubmitRejected('Resubmits', 'Later');
+    expect(dirty()).toBe(true);
+    await type('name', 'Sent');
+    expect(dirty()).toBe(false);
+    expect(unloadAsks()).toBe(false);
+    await type('name', 'Ada');
+    expect(dirty()).toBe(true);
+  });
+
+  it('is clean for fields disabled while processing when a second submit from onSuccess is rejected', async () => {
+    await resubmitRejected('ResubmitsLocked');
+    expect(($('name') as HTMLInputElement).disabled).toBe(false);
+    expect(value('name')).toBe('Sent');
+    expect(dirty()).toBe(false);
+    expect(unloadAsks()).toBe(false);
+    await act(async () => $('name').dispatchEvent(new Event('input', { bubbles: true })));
+    expect(dirty()).toBe(false);
+  });
+
+  it.each([
+    ['errors', { errors: { name: ['Taken.'] } }],
+    ['a conflict', { _conflict: { message: 'Edited by Ada.' } }],
+  ])('moves no baseline for %s, also with an edit made during the request', async (_answer, props) => {
+    await saveWhileTyping('Tags', 'Later', { name: 'Ada', ...props });
+    expect(dirty()).toBe(true);
+    await type('name', 'Ada');
+    expect(dirty()).toBe(false);
+  });
+});
+
+describe('<Form validate> after a submit', () => {
+  /** The live checks asked for so far, by the fields they name. */
+  let checks: string[];
+
+  beforeEach(() => {
+    checks = [];
+    const submits = vi.mocked(window.fetch).getMockImplementation()!;
+
+    vi.mocked(window.fetch).mockImplementation((input, init) => {
+      const fields = new Headers(init?.headers).get(VALIDATE_HEADER);
+
+      if (fields === null) return submits(input, init);
+      checks.push(fields);
+
+      return new Promise<Response>(() => {});
+    });
+  });
+
+  const leave = () => act(async () => void $('name').dispatchEvent(new FocusEvent('focusout', { bubbles: true })));
+  /** Long enough for a check that was going to be asked: its code loads on the form's first use. */
+  const settle = () => act(async () => void (await new Promise((resolve) => setTimeout(resolve, 50))));
+  const save = async (props: Record<string, unknown>) => {
+    await mount(page('Validated', { name: 'Ada' }));
+    await type('name', 'Mine');
+    await submit();
+    await answer(json(page('Validated', props)));
+  };
+
+  it('asks nothing when a field typed into before a success is left, and checks it once typed into again', async () => {
+    await save({ name: 'Mine' });
+    await leave();
+    await settle();
+    expect(log).toEqual(['success', 'finish']);
+    expect(checks).toEqual([]);
+    await type('name', 'Again');
+    await leave();
+    await until(() => expect(checks).toEqual(['name']));
+  });
+
+  it('checks a field typed into during the request when it is left after the success', async () => {
+    await mount(page('Validated', { name: 'Ada' }));
+    await type('name', 'Mine');
+    await submit();
+    await type('name', 'Later');
+    await answer(json(page('Validated', { name: 'Mine' })));
+    await leave();
+    await until(() => expect(checks).toEqual(['name']));
+    expect(log).toEqual(['success', 'finish']);
+  });
+
+  it('checks a field typed into before a second submit from onSuccess once that one failed, never beside it', async () => {
+    await mount(page('ResubmitsLive', { name: 'Ada' }));
+    await submit();
+    await type('name', 'Later');
+    await settle();
+    await act(async () => server[0]!.answer(json(page('ResubmitsLive', { name: 'Ada' }))));
+    await until(() => expect(server).toHaveLength(2));
+    const asked = checks.length;
+
+    await settle();
+    expect(checks).toHaveLength(asked);
+    await act(async () => server[1]!.fail());
+    await until(() => expect(log.filter((entry) => entry === 'finish')).toHaveLength(2));
+    await leave();
+    await until(() => expect(checks).toHaveLength(asked + 1));
+  });
+
+  it.each([
+    ['that onSuccess then empties', 'ValidatedEmptied'],
+    ['with resetOnSuccess', 'ValidatedCreate'],
+  ])('asks nothing when a field typed into during the request %s is left', async (_case, view) => {
+    await mount(page(view, { name: '' }));
+    await type('name', 'Mine');
+    await submit();
+    await type('name', 'Later');
+    await answer(json(page(view, { name: '' })));
+    await leave();
+    await settle();
+    expect(log).toEqual(['success', 'finish']);
+    expect(value('name')).toBe('');
+    expect(checks).toEqual([]);
+  });
+
+  it('still asks when the field is left after a conflict', async () => {
+    await save({ name: 'Ada', _conflict: { message: 'Edited by Ada.' } });
+    await leave();
+    await until(() => expect(checks).toEqual(['name']));
+    expect(log).toEqual(['conflict', 'finish']);
+  });
+
+  it('still asks when the field is left after a rejected submit', async () => {
+    await save({ name: 'Ada', errors: { name: ['Taken.'] } });
+    await leave();
+    await until(() => expect(checks).toEqual(['name']));
+  });
+});
