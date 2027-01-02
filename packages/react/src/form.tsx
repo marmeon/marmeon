@@ -39,6 +39,7 @@ import type {
   Routes,
 } from '@marmeon/http/page';
 import {
+  Component,
   useCallback,
   useContext,
   useEffect,
@@ -332,6 +333,42 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
       current.length === names.length && current.every((name, index) => name === names[index]) ? current : names,
     );
   }, []);
+
+  // The snapshot only while the form holds exactly what was saved: with unsaved input in it, a new page is not followed.
+  const savedSnapshot = () => {
+    const form = element.current;
+    const start = baseline.current;
+
+    return form && start && sameEntries(formEntries(form), start) ? snapshot(form) : null;
+  };
+
+  /**
+   * A new page changed the DOM of a form that held exactly what was saved. It is followed only if the commit changed nothing
+   * but the values of hidden fields, and moved, renamed or locked no other one: an edit that no entry shows (a locked or
+   * nameless box) is then still under its own name, and counts as unsaved once it shows again.
+   *
+   * Accepted: app state that first reaches the form in the commit of a new page, whenever it was set, counts as the page's.
+   * A page whose other values reach the form in a later commit, such as from an effect, looks like one that changed only hidden
+   * fields.
+   */
+  const followPage = (before: Snapshot) => {
+    const form = element.current;
+
+    if (!form) return;
+    const now = snapshot(form);
+    const followable = (name: string | null) => name !== null && before.hidden.has(name) && now.hidden.has(name);
+    const others = ({ controls }: Snapshot) => controls.filter(([, name]) => !followable(name)).flat();
+    const rest = (entries: [string, string][]) => entries.filter(([name]) => !followable(name));
+    const [was, is] = [others(before), others(now)];
+
+    if (
+      was.length === is.length &&
+      was.every((part, index) => part === is[index]) &&
+      sameEntries(rest(before.entries), rest(now.entries)) &&
+      sameEntries(rest(before.defaults), rest(now.defaults))
+    )
+      baseline.current = now.entries;
+  };
 
   const dirty = dirtyNames.length > 0 || refilled;
   const guard = useGuard(
@@ -684,6 +721,8 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
       {native === 'post' && method !== 'post' && <input type="hidden" name={FORM_METHOD_FIELD} value={method.toUpperCase()} />}
       {native === 'post' && page.csrf !== undefined && <input type="hidden" name={FORM_TOKEN_FIELD} value={page.csrf} />}
       {native === 'post' && formName !== undefined && <input type="hidden" name={FORM_NAME_FIELD} value={formName} />}
+      {/* Before the fields: what their layout effects write is not the page's change. */}
+      <PageCommit page={page} read={savedSnapshot} onCommit={followPage} />
       {typeof children === 'function'
         ? (children as (form: FormRenderState<Record<string, unknown>>) => ReactNode)(state)
         : children}
@@ -695,6 +734,30 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
 function nameOf(control: Element & { readonly name?: unknown }): string | null {
   return typeof control.name === 'string' && control.name !== '' ? control.name : control.getAttribute('name');
 }
+
+/**
+ * What a `<Form>` holds at one moment. `hidden` names the fields whose value a new page may change: an enabled hidden input,
+ * which no user can edit, alone under its name.
+ */
+function snapshot(form: HTMLFormElement) {
+  const controls = Array.from(form.elements);
+  const names = controls.map(nameOf);
+  const hidden = new Set(
+    names.filter(
+      (name, index) =>
+        controls[index]!.matches('input[type="hidden"]:not(:disabled)') && names.indexOf(name) === names.lastIndexOf(name),
+    ),
+  );
+
+  return {
+    hidden,
+    controls: controls.map((control, index) => [control, names[index]!, control.matches(':disabled')] as const),
+    entries: formEntries(form),
+    defaults: defaultFormEntries(form),
+  };
+}
+
+type Snapshot = ReturnType<typeof snapshot>;
 
 /** What a remembered `<Form>` keeps: its entries, which names it kept (the others were left out), its errors. */
 interface KeptEntries {
@@ -788,5 +851,26 @@ function focusFirstInvalid(form: HTMLFormElement, sentFrom: Element | null): voi
       target.focus();
       if (doc.activeElement === target) return;
     }
+  }
+}
+
+type PageObject = ReturnType<typeof useRouterContext>['page'];
+
+/** Tells what the form held right before the commit that shows a new page. Only a class component can read the DOM at that moment. */
+class PageCommit extends Component<{
+  page: PageObject;
+  read: () => Snapshot | null;
+  onCommit: (before: Snapshot) => void;
+}> {
+  override getSnapshotBeforeUpdate(previous: { page: PageObject }) {
+    return previous.page === this.props.page ? null : this.props.read();
+  }
+
+  override componentDidUpdate(_props: unknown, _state: unknown, before: Snapshot | null) {
+    if (before) this.props.onCommit(before);
+  }
+
+  override render() {
+    return null;
   }
 }

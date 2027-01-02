@@ -3,7 +3,7 @@
 import { loadHistoryFallback } from '@marmeon/http/client/adapter';
 import type { RouteManifest } from '@marmeon/http/page';
 import { ERROR_HEADER, PAGE_HEADER, type PageObject, PROTOCOL_VERSION, VALIDATE_HEADER } from '@marmeon/http/protocol';
-import { act, createElement, useRef, useState } from 'react';
+import { act, createElement, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -133,6 +133,161 @@ function Versioned({ name, version, note, nickname }: { name: string; version: s
           <button type="submit" data-testid="save" />
         </>
       )}
+    </Form>
+  );
+}
+
+/** Which polled page is on screen. */
+function Stamp({ stamp }: { stamp: number | undefined }) {
+  return <p data-testid="stamp">{stamp}</p>;
+}
+
+/** What a poll can change of a saved form, beside what only the user or the app's own code changes; `pick` is both's. */
+function Polled({ name, version, title, stamp }: { name: string; version: string; title: string; stamp?: number }) {
+  const router = useRouter();
+  const [pick, setPick] = useState('none');
+
+  return (
+    <Form route="profile.update" guard data-testid="form" {...callbacks}>
+      {(form) => (
+        <>
+          <Stamp stamp={stamp} />
+          <input type="hidden" name="version" value={version} data-testid="version" />
+          <input name="title" value={title} readOnly data-testid="title" />
+          <input name="name" defaultValue={name} data-testid="name" />
+          <input type="hidden" name="pick" value={`${pick}@${version}`} />
+          <button type="button" data-testid="pick" onClick={() => setPick('mine')} />
+          <button type="button" data-testid="poll" onClick={() => void router.reload({ async: true })} />
+          <p data-testid="dirty-fields">
+            {['version', 'title', 'name', 'pick'].filter((field) => form.isDirty(field as never)).join(',')}
+          </p>
+          <button type="submit" data-testid="save" />
+        </>
+      )}
+    </Form>
+  );
+}
+
+/** A hidden field its own layout effect writes. */
+function Echo({ text }: { text: string }) {
+  const field = useRef<HTMLInputElement>(null);
+
+  useLayoutEffect(() => {
+    field.current!.value = text;
+  }, [text]);
+
+  return <input type="hidden" name="echo" ref={field} />;
+}
+
+/** Hidden fields a page may not move the saved start of, beside `code`, which it may. */
+function Hidden({
+  code = '1',
+  echo = '1',
+  off = '0',
+  locked = false,
+  added = false,
+  removed = false,
+  stamp,
+}: {
+  code?: string;
+  echo?: string;
+  off?: string;
+  locked?: boolean;
+  added?: boolean;
+  removed?: boolean;
+  stamp?: number;
+}) {
+  const router = useRouter();
+
+  return (
+    <Form route="profile.update" guard data-testid="form" {...callbacks}>
+      {(form) => (
+        <>
+          <Stamp stamp={stamp} />
+          <input type="hidden" name="anchor" data-testid="anchor" />
+          <input type="hidden" name="code" value={code} />
+          <Echo text={echo} />
+          <input type="hidden" name="news" value={off} />
+          <input type="checkbox" name="news" value="1" />
+          <input type="hidden" name="token" value="0" disabled={locked} />
+          {added && <input type="hidden" name="added" value="1" />}
+          {!removed && <input type="hidden" name="removed" value="1" />}
+          <button type="button" data-testid="poll" onClick={() => void router.reload({ async: true })} />
+          <p data-testid="dirty-fields">
+            {['code', 'echo', 'news', 'token', 'added', 'removed'].filter((field) => form.isDirty(field as never)).join(',')}
+          </p>
+          <button type="submit" data-testid="save" />
+        </>
+      )}
+    </Form>
+  );
+}
+
+/** A record under a hidden id, beside what a page can change of the rest: a box, a default, rows, list ids. */
+function Records({
+  id = 'a',
+  approved = true,
+  note = 'Ada',
+  ticks = [],
+  marks = [],
+  links = ['a'],
+  released = false,
+  moved = false,
+  flag = false,
+  frozen = false,
+  stamp,
+}: {
+  id?: string;
+  approved?: boolean;
+  note?: string;
+  ticks?: string[];
+  marks?: string[];
+  links?: string[];
+  released?: boolean;
+  moved?: boolean;
+  flag?: boolean;
+  frozen?: boolean;
+  stamp?: number;
+}) {
+  const router = useRouter();
+  const [marked, setMarked] = useState('none');
+  // What the app's own state does to a row: `b` locked or nameless until a page releases it, or whichever row is second locked.
+  const [hold, setHold] = useState<'lock' | 'unname' | 'second'>();
+  const holds = (kind: 'lock' | 'unname', row: string) => hold === kind && row === 'b' && !released;
+
+  return (
+    <Form route="profile.update" guard data-testid="form" {...callbacks}>
+      <Stamp stamp={stamp} />
+      <input type="hidden" name="anchor" data-testid="anchor" />
+      <input type="hidden" name="id" value={id} />
+      <input type="checkbox" name={moved ? undefined : 'pick'} data-testid="named" />
+      <input type="checkbox" name={moved ? 'pick' : undefined} data-testid="nameless" />
+      <input type="checkbox" name="flag" checked={flag} onChange={() => {}} />
+      <input type="checkbox" name="spare" disabled={frozen} />
+      <input key={String(approved)} type="checkbox" name="approved" defaultChecked={approved} data-testid="approved" />
+      <input name="note" defaultValue={note} data-testid="note" />
+      {ticks.map((row, index) => (
+        <input
+          key={row}
+          type="checkbox"
+          name={holds('unname', row) ? undefined : `ticks[${index}]`}
+          disabled={holds('lock', row) || (hold === 'second' && index === 1)}
+          data-testid={`tick-${row}`}
+        />
+      ))}
+      {marks.map((row, index) => (
+        // Keyed and named by position.
+        <input key={index} type="hidden" name={['first', 'second'][index]} value={row === marked ? 'mine' : 'saved'} />
+      ))}
+      {links.map((link, index) => (
+        <input key={link} type="hidden" name={`links[${index}][id]`} value={link} />
+      ))}
+      <button type="button" data-testid="mark" onClick={() => setMarked('b')} />
+      <button type="button" data-testid="lock" onClick={() => setHold('lock')} />
+      <button type="button" data-testid="unname" onClick={() => setHold('unname')} />
+      <button type="button" data-testid="second" onClick={() => setHold('second')} />
+      <button type="button" data-testid="poll" onClick={() => void router.reload({ async: true })} />
+      <button type="submit" data-testid="save" />
     </Form>
   );
 }
@@ -802,6 +957,9 @@ const pages: Record<string, PageComponent> = {
   Ignores,
   Tags,
   Versioned,
+  Polled,
+  Hidden,
+  Records,
   Create,
   Resettable,
   Controlled,
@@ -954,6 +1112,17 @@ const submit = async () => {
 
   await click('save');
   await until(() => expect(server).toHaveLength(before + 1));
+};
+let stamps = 0;
+/** A partial reload from the view's `poll` button, answered with the page `view` of `props`; returns once that page is shown. */
+const poll = async (view: string, props: Record<string, unknown>) => {
+  const before = server.length;
+  const stamp = ++stamps;
+
+  await click('poll');
+  await until(() => expect(server).toHaveLength(before + 1));
+  await act(async () => server[before]!.answer(json(page(view, { ...props, stamp }))));
+  await until(() => expect($('stamp').textContent).toBe(String(stamp)));
 };
 const answer = async (response: Response) => {
   await act(async () => server.at(-1)!.answer(response));
@@ -1869,6 +2038,137 @@ describe('what a successful submit of <Form> saves', () => {
     expect(dirty()).toBe(true);
     await type('name', 'Ada');
     expect(dirty()).toBe(false);
+  });
+});
+
+describe('a page that changes a saved <Form>', () => {
+  /** Opens the view and saves it, so the form has a saved start of its own. */
+  const save = async (view: string, props: Record<string, unknown> = {}) => {
+    await mount(page(view, props));
+    await submit();
+    await answer(json(page(view, props)));
+    expect(dirty()).toBe(false);
+  };
+  /** An `input` event that changes no named value: the form measures again. */
+  const measureAgain = () => act(async () => $('anchor').dispatchEvent(new Event('input', { bubbles: true })));
+  const shown = { name: 'Ada', version: '1', title: 'Engineer' };
+
+  it.each([
+    ['after', 'is clean', false],
+    ['before', 'still asks', true],
+  ])('with text typed %s a poll raised a hidden field and then taken back, %s', async (when, _outcome, asks) => {
+    await save('Polled', shown);
+    if (when === 'before') await type('name', 'Mine');
+    await poll('Polled', { ...shown, version: '2' });
+    await type('name', 'Mine');
+    expect($('dirty-fields').textContent).toBe(asks ? 'version,name,pick' : 'name');
+    await type('name', 'Ada');
+    expect(dirty()).toBe(asks);
+    expect(unloadAsks()).toBe(asks);
+  });
+
+  it("keeps a hidden field that the app's own state changed unsaved, and follows nothing of a later poll", async () => {
+    await save('Polled', shown);
+    await click('pick');
+    await poll('Polled', { ...shown, version: '2' });
+    await type('name', 'Ada');
+    expect($('dirty-fields').textContent).toBe('version,pick');
+    expect(unloadAsks()).toBe(true);
+  });
+
+  it('still asks after a poll changed a visible field the page controls', async () => {
+    await save('Polled', shown);
+    await poll('Polled', { ...shown, title: 'Manager' });
+    await type('name', 'Ada');
+    expect($('dirty-fields').textContent).toBe('title');
+  });
+
+  it.each([
+    ['for a field the page adds, and for the others it changed', { added: true }, 'code,added'],
+    ['for a field the page removes, and for the others it changed', { removed: true }, 'code,removed'],
+    ['for a field that shares its name with a checkbox, and for the others the page changed', { off: '9' }, 'code,news'],
+    ['for a field its own layout effect writes, not for another the page changed', { echo: '2' }, 'echo'],
+  ])('asks %s', async (_case, changed, asked) => {
+    await save('Hidden');
+    await poll('Hidden', { ...changed, code: '2' });
+    await measureAgain();
+    expect($('dirty-fields').textContent).toBe(asked);
+    expect(unloadAsks()).toBe(true);
+  });
+
+  it('still asks after a poll disabled a hidden field', async () => {
+    await save('Hidden');
+    await poll('Hidden', { locked: true });
+    await measureAgain();
+    expect($('dirty-fields').textContent).toBe('token');
+    expect(unloadAsks()).toBe(true);
+  });
+
+  it('follows nothing in a form that was never saved', async () => {
+    await mount(page('Polled', shown));
+    await poll('Polled', { ...shown, version: '2' });
+    await poll('Polled', { ...shown, version: '2', title: 'Manager' });
+    await type('name', 'Ada');
+    expect(dirty()).toBe(false);
+    expect(unloadAsks()).toBe(false);
+  });
+
+  it('follows a list id that a poll changes while nothing is unsaved', async () => {
+    await save('Records');
+    await poll('Records', { links: ['z'] });
+    await measureAgain();
+    expect(dirty()).toBe(false);
+    expect(unloadAsks()).toBe(false);
+  });
+
+  type Act = () => Promise<unknown>;
+  const none: Act = async () => {};
+  const rows = { ticks: ['a', 'b'] };
+  const shifted = { id: 'b', ticks: ['b', 'c'] };
+  const releases = { ...shifted, released: true };
+  const held = (button: string) => async () => {
+    await click('tick-b');
+    await click(button);
+  };
+
+  it.each<[string, Record<string, unknown>, Act, Act, Record<string, unknown>, Act]>([
+    ['shifts rows onto what the saved ones held', rows, () => click('tick-a'), () => click('tick-b'), shifted, none],
+    ['takes away a row whose tick was saved', rows, () => click('tick-a'), none, shifted, none],
+    [
+      "moves hidden fields, one marked by the app's own state",
+      { marks: ['a', 'b'] },
+      none,
+      () => click('mark'),
+      { marks: ['b', 'c'] },
+      none,
+    ],
+    ['shows another record, whose box is then ticked', {}, none, none, { id: 'b', approved: false }, () => click('approved')],
+    // The field keeps its text; only what the markup starts it with is the other record's.
+    ['changes only the default of a field', {}, () => type('note', 'Mine'), none, { id: 'b', note: 'Grace' }, none],
+    ['releases the locked box of a row as it shifts', rows, () => click('tick-a'), held('lock'), releases, none],
+    ['names the nameless box of a row as it shifts', rows, () => click('tick-a'), held('unname'), releases, none],
+    ['shifts rows under a lock that stays with the second place', rows, () => click('tick-a'), held('second'), shifted, none],
+    [
+      'gives the name of a saved box to a nameless one',
+      {},
+      () => click('named'),
+      () => click('nameless'),
+      { id: 'b', moved: true },
+      none,
+    ],
+    ['ticks a box it controls', {}, none, none, { id: 'b', flag: true }, none],
+    ['disables an unticked box', {}, none, none, { id: 'b', frozen: true }, none],
+  ])('follows nothing that hides an edit when a poll %s', async (_case, props, saved, edit, next, after) => {
+    await mount(page('Records', props));
+    await saved();
+    await submit();
+    await answer(json(page('Records', props)));
+    await edit();
+    await poll('Records', next);
+    await after();
+    await measureAgain();
+    expect(dirty()).toBe(true);
+    expect(unloadAsks()).toBe(true);
   });
 });
 

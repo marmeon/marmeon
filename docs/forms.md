@@ -270,6 +270,16 @@ saved:
   disappears when unchecked. Give each row of a list a `key` from its own id: with the position as the `key`, the form does not
   find an edit in a row that moves up
 
+After a successful submit without `resetOnSuccess`, a later page can change the value of a hidden field, as a poll or a
+partial reload does. The new value counts as saved if the form held no unsaved input when the page came, and the page changed,
+added, removed or disabled no other field. Otherwise it counts as unsaved until the next save. A hidden field that is disabled
+or shares its name with another field is such an other field.
+
+One limit: the form cannot always tell your own state from the page's data. If a new page makes unsaved values from your state
+show in the form, or an effect of yours copies the page's values into fields after the page is shown, the form can take an
+unsaved value as saved, and the guard does not ask. If a page can show another record, give the component that holds the form
+and its state a `key` from the record's id.
+
 `resetOnSuccess` empties the fields again after a success, as a create form wants. It also clears what the user typed while the
 request ran. Disable the fields while `form.processing` to prevent that.
 
