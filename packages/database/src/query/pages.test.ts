@@ -243,6 +243,47 @@ describe.each(drivers)('pages, on %s', (driver) => {
       }
     });
 
+    it('puts a smallest value around what a group is ordered by only where it holds none of its own', async () => {
+      const cells = () => db().from({ c: 'cells' });
+      const x = () => db().from({ x: 'cells' });
+      const groups = (v: (c: any) => unknown) =>
+        cells()
+          .groupBy(({ c }: any) => c.twice)
+          .select(({ c }: any) => ({ id: c.twice, v: v(c) }));
+      /** The statement of the second page, and how often `text` stands in it. */
+      const second = async (query: any, text: string): Promise<number> => {
+        const options = { column: 'v', key: 'id', perPage: 1, encrypter };
+        const { meta }: any = await cursorPaginate(query, options as any);
+
+        log = [];
+        await cursorPaginate(query, { ...options, cursor: meta.nextCursor } as any);
+
+        return log.at(-1)!.sql.split(text).length - 1;
+      };
+      const own = (c: any) =>
+        x()
+          .where(({ x }: any) => x.twice.eq(c.twice))
+          .select(({ x }: any, fn: any) => ({ m: fn.max(x.id) }))
+          .asValue();
+      // It reads nothing outside, and has a grouped column of its own in its `having`.
+      const foreign = () =>
+        x()
+          .groupBy(({ x }: any) => x.twice)
+          .having(({ x }: any) => x.twice.gt(1))
+          .orderBy(({ x }: any) => x.twice)
+          .select(({ x }: any) => ({ m: x.twice }))
+          .limit(1)
+          .asValue();
+      const computed = cells()
+        .groupBy(({ c }: any) => coalesce(c.at, c.at))
+        .select(({ c }: any, fn: any) => ({ v: coalesce(c.at, c.at), id: fn.min(c.id) }));
+      const mysql = driver === 'mysql';
+
+      expect(await second(groups(own), 'min((select')).toBe(0);
+      expect(await second(groups(foreign), 'min((select')).toBe(mysql ? 3 : 0);
+      expect(await second(computed, 'min(coalesce(')).toBe(mysql ? 3 : 0);
+    });
+
     it('takes several columns, in every pair of classes', async () => {
       for (const first of COLUMNS)
         for (const second of COLUMNS) {
@@ -333,6 +374,35 @@ describe.each(drivers)('pages, on %s', (driver) => {
               .asValue(),
           })),
           column: ['above', 'most', 'text'],
+        },
+        'groups by what a query reads of them': {
+          query: cells()
+            .groupBy(({ c }: any) => c.twice)
+            .select(({ c }: any) => {
+              const own = () =>
+                db()
+                  .from({ x: 'cells' })
+                  .where(({ x }: any) => x.twice.eq(c.twice));
+
+              return {
+                id: c.twice,
+                most: own()
+                  .select(({ x }: any, fn: any) => ({ v: fn.max(x.at) }))
+                  .asValue(),
+                some: exists(
+                  own()
+                    .where(({ x }: any) => x.big.gt(0))
+                    .select(({ x }: any) => ({ id: x.id })),
+                ),
+              };
+            }),
+          column: ['some', 'most'],
+        },
+        'groups by what is computed from their column': {
+          query: cells()
+            .groupBy(({ c }: any) => c.twice)
+            .select(({ c }: any) => ({ id: c.twice, above: c.twice.gt(4), text: coalesce(c.twice, 0) })),
+          column: ['above', 'text'],
         },
         'another query': {
           query: db()
@@ -604,6 +674,33 @@ describe.each(drivers)('what a page takes and refuses, on %s', (driver) => {
         )
       ).meta.total,
     ).toBe(whole.length);
+  });
+
+  it('orders groups by a relation', async () => {
+    const groups = () =>
+      untyped()
+        .from({ u: 'twin_users' })
+        .groupBy(({ u }: any) => u.id);
+    const selected = ({ u }: any) => ({ id: u.id, total: countOf(u, 'notes' as never) });
+    const query = groups().select(selected);
+    const whole = await groups()
+      .orderBy(({ u }: any) => countOf(u, 'notes' as never))
+      .orderBy(({ u }: any) => u.id)
+      .select(selected)
+      .rows();
+    const got: unknown[] = [];
+    let cursor: string | null = null;
+
+    for (let turn = 0; turn <= whole.length; turn++) {
+      const page: any = await read(query, { column: 'total', perPage: 1, cursor });
+
+      got.push(...page.data);
+      cursor = page.meta.nextCursor;
+      if (!cursor) break;
+    }
+
+    expect(whole.length).toBeGreaterThan(1);
+    expect(got).toEqual(whole);
   });
 
   it('refuses a cursor column of a side that a secret leaves empty', async () => {

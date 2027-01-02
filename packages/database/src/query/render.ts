@@ -338,6 +338,8 @@ interface Scope {
   free: number;
   /** In an aggregate of this select: whose columns its argument read so far. */
   argument: { own: boolean; outer: boolean } | undefined;
+  /** How often one of its grouped columns was written as the smallest value of its group, also by a query inside it. */
+  leasts: number;
 }
 
 interface Selected {
@@ -577,6 +579,7 @@ class Rendering {
       having: false,
       free: 0,
       argument: undefined,
+      leasts: 0,
     };
     const rows = `(select * from ${this.#table(scope.sources[0]!)} limit ${EVERY_ROW} for update)`;
     let readsItself = false;
@@ -626,6 +629,7 @@ class Rendering {
       having: false,
       free: 0,
       argument: undefined,
+      leasts: 0,
     };
     const table = this.#table(scope.sources[0]!);
     let text: string;
@@ -1685,7 +1689,8 @@ class Rendering {
   /** The condition that a row comes after the ones of the pages before. */
   #after(node: SelectNode, { after, direction, found, bound }: Paging, sorting: Position): string {
     const { driver } = this.#metadata;
-    const { grouped } = this.#scopes.at(-1)!;
+    const scope = this.#scopes.at(-1)!;
+    const { grouped } = scope;
     const parts = found.map(({ type, nullable }, index) => {
       const value = after![index];
       const at = value === null || value === undefined ? null : placedAt(value, type, driver);
@@ -1697,9 +1702,12 @@ class Rendering {
       // A column does so itself where it is written.
       const least = grouped && driver === 'mysql' && by.kind !== 'column' && !holdsAggregate(by);
       const write = () => {
+        const { leasts } = scope;
         const { text } = this.#operand(by, sorting);
 
-        return least ? smallest(text) : text;
+        // An aggregate takes no other one inside it: where a grouped column in it is written as the smallest already, the
+        // value is the group's. Not one of a query inside it, which says nothing about this group.
+        return least && scope.leasts === leasts ? smallest(text) : text;
       };
 
       return { write, nullable, placed: at };
@@ -2276,6 +2284,7 @@ class Rendering {
       having: false,
       free: 0,
       argument: undefined,
+      leasts: 0,
     };
   }
 
@@ -3217,12 +3226,17 @@ class Rendering {
    * none of a row outside that is selected later.
    */
   #inHaving(text: string, level: number, source: Source, name: string): string {
-    const { having, groups } = this.#scopes[level]!;
+    const scope = this.#scopes[level]!;
+    const { having, groups } = scope;
     const inner = this.#scopes.slice(level);
     const grouped = groups.some((by) => by.kind === 'column' && by.source === source && by.name === name);
 
     // An aggregate takes no other one inside it.
-    if (having && grouped && !inner.some(({ argument }) => argument)) return smallest(text);
+    if (having && grouped && !inner.some(({ argument }) => argument)) {
+      scope.leasts++;
+
+      return smallest(text);
+    }
 
     return inner.slice(1).some((scope) => scope.having) ? `(select ${text})` : text;
   }

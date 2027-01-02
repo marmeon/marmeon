@@ -7,13 +7,14 @@
 import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { drivers } from '../__fixtures__/databases.ts';
+import { testEncrypter } from '../__fixtures__/encrypter.ts';
 import type { Connections } from '../connections.ts';
-import { TABLES } from './__fixtures__/random-model.ts';
-import { joinedStatement, randomStatement } from './__fixtures__/random-queries.ts';
+import { modelOf, TABLES, type Select } from './__fixtures__/random-model.ts';
+import { builderOn, joinedStatement, randomStatement } from './__fixtures__/random-queries.ts';
 import { repositoryDiffers } from './__fixtures__/random-repository.ts';
-import { comparerOf, seed } from './__fixtures__/random-run.ts';
+import { comparerOf, seed, textOf } from './__fixtures__/random-run.ts';
 import { migrated } from './__fixtures__/written.ts';
-import { countOf, databaseOf, has, many, one, related, sql as appSql } from './index.ts';
+import { countOf, cursorPaginate, databaseOf, has, many, one, related, sql as appSql } from './index.ts';
 
 const given = (name: string): number | undefined => {
   const text = process.env[name];
@@ -115,6 +116,10 @@ const FORMS = [
 const GROUPED = ['many', 'one', 'asValue'].map((read) => `groups with a query, read by ${read}`);
 /** Each form of the {@link joinedStatement} with one row of an aggregate. */
 const ALONE = ['many', 'one', 'asValue'].map((read) => `one row of an aggregate with a query, read by ${read}`);
+/** Each form of the {@link joinedStatement} with pages of groups, by what its first order is. */
+const PAGED = ['sum', 'asValue', 'coalesce', 'compare', 'column', 'exists', 'isNull', 'and'].map(
+  (by) => `pages of groups by ${by}`,
+);
 /** Each form of the merged {@link joinedStatement}. */
 const MERGED = [
   'condition outside a computed query with an outer join',
@@ -230,6 +235,51 @@ describe.each(drivers)('random statements, on %s', (driver) => {
 
     if (!usual) return;
     expect(ALONE.filter((form) => (counts.get(form) ?? 0) < 100)).toEqual([]);
+  });
+
+  it('give every page of groups once and in order', { timeout }, async () => {
+    const db = databaseOf(connections) as any;
+    const encrypter = testEncrypter();
+    const counts = new Map<string, number>();
+
+    await each(seeds(600), async (number) => {
+      const { order, ...of } = joinedStatement(number, 'paged') as Select;
+      // The page takes its order by the names of the values, and the key last.
+      const column = order.slice(0, -1).map(({ by }) => Object.keys(of.select).find((name) => of.select[name] === by)!);
+      const expected = modelOf(TABLES)
+        .rowsOf({ ...of, order })
+        .map(textOf);
+      const got: string[] = [];
+      let cursor: string | null = null;
+
+      counts.set(of.form!, (counts.get(of.form!) ?? 0) + 1);
+
+      // A page holds a row at least, so there are never more of them than rows.
+      for (let turn = 0; turn <= expected.length; turn++) {
+        const page: any = await cursorPaginate(
+          builderOn(db).query({ ...of, order: [] }) as never,
+          {
+            column,
+            key: 'id',
+            direction: order[0]!.direction,
+            perPage: 1 + (number % 3),
+            cursor,
+            encrypter,
+          } as never,
+        );
+
+        got.push(...page.data.map(textOf));
+        cursor = page.meta.nextCursor;
+        if (!cursor) break;
+      }
+
+      return !cursor && JSON.stringify(got) === JSON.stringify(expected)
+        ? undefined
+        : `gives    ${got.join()}\nexpected ${expected.join()}\n${JSON.stringify(of)}`;
+    });
+
+    if (!usual) return;
+    expect(PAGED.filter((form) => (counts.get(form) ?? 0) < 25)).toEqual([]);
   });
 
   // SECURITY: a relation in a group reads the row of that group.
