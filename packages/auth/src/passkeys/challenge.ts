@@ -75,7 +75,8 @@ export async function takeChallenge(
   const open = claim.value as Partial<OpenChallenge>;
 
   if (typeof open.challenge !== 'string') return err({ kind: 'no-challenge' });
-  if (typeof open.until !== 'number' || open.until <= now()) return err({ kind: 'expired' });
+  // Written so that a clock that gives no number never serves a challenge.
+  if (typeof open.until !== 'number' || !(now() < open.until)) return err({ kind: 'expired' });
   if (open.purpose !== purpose) return err({ kind: 'invalid' });
   // Both sides name an account or neither does: a challenge for an account never serves a ceremony without one, nor the reverse.
   if ((userId === undefined) !== (open.userId === undefined)) return err({ kind: 'invalid' });

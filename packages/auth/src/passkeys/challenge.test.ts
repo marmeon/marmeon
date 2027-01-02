@@ -84,6 +84,16 @@ describe('challenges', () => {
     });
   });
 
+  it('are expired when the clock gives no number', async () => {
+    const session = fakeSession();
+
+    issueChallenge(session, 'step-up', 1000, 7, undefined, APP_GUARD_NAMES);
+    expect(await takeChallenge(session, 'step-up', () => Number.NaN, 7, APP_GUARD_NAMES)).toEqual({
+      ok: false,
+      error: { kind: 'expired' },
+    });
+  });
+
   const noChallenge = { ok: false, error: { kind: 'no-challenge' } };
   const take = (session: Session) => takeChallenge(session, 'sign-in', () => 1001, undefined, APP_GUARD_NAMES);
 
