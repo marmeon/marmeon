@@ -554,8 +554,8 @@ export class Route<
       internal: this.#attributes.internal ?? false,
       maxBodyBytes: this.#attributes.maxBodyBytes,
       localized: this.#attributes.localized ?? false,
-      // Everything a request to the page passes — the registrar's attributes, the page's path and its whole access, the request's
-      // `authorize` included — so no route attached to it answers a caller the page refuses.
+      // The registrar's attributes, the page's path and its whole access, the request's `authorize` included: an attached route runs
+      // every access check of the page, on its own request. A check inside the page's `handle()` is not among them.
       attacher: (page, site) => this.#with({ prefix: fullPath, checks: [...routeAccess(page)], pending: [], site }),
     });
 

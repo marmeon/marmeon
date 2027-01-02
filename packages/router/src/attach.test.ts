@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { everyone } from './access.ts';
 import type { RouteAttachment } from './attach.ts';
+import { HttpError } from './errors.ts';
 import { defineMiddleware } from './middleware.ts';
 import { defineRequest } from './request-definition.ts';
 import { RouteDefinition } from './route-definition.ts';
@@ -41,11 +42,12 @@ async function call(
   path: string,
   params: Record<string, string> = {},
   headers: Record<string, string> = {},
+  query = '',
 ) {
   const route = router.routes.find((candidate) => candidate.path === path && candidate.methods.includes(method as never));
 
   if (!route) throw new Error(`no route for ${method} ${path}`);
-  const request = new Request(`http://app.test${path}`, { method, headers });
+  const request = new Request(`http://app.test${path}${query}`, { method, headers });
   const response = await router.dispatch(
     route,
     { request, params },
@@ -73,6 +75,33 @@ describe('RouteDefinition.attach()', () => {
     expect((await call(router, 'GET', '/audit', {}, admin)).status).toBe(200);
     expect(await call(router, 'GET', '/audit/_part/export', {}, admin)).toEqual({ status: 200, body: 'exported' });
     expect(await call(router, 'POST', '/audit/_part/act', {}, admin)).toEqual({ status: 200, body: 'acted' });
+  });
+
+  it('does not carry a check inside the handle of the page: only the page itself refuses', async () => {
+    class HandleCheckedPage {
+      handle(): string {
+        throw new HttpError(403);
+      }
+    }
+    const router = load((Route) => void Route.authorize(everyone).get('/checked', HandleCheckedPage).attach(part));
+
+    expect((await call(router, 'GET', '/checked')).status).toBe(403);
+    expect(await call(router, 'GET', '/checked/_part/export')).toEqual({ status: 200, body: 'exported' });
+    expect(await call(router, 'POST', '/checked/_part/act')).toEqual({ status: 200, body: 'acted' });
+  });
+
+  it('runs the authorize of the page on the query of the attached route, not of the page', async () => {
+    class QueryCheckedPage {
+      static request = defineRequest({ authorize: (ctx) => ctx.query.get('view') !== 'all' });
+      handle() {
+        return 'page';
+      }
+    }
+    const router = load((Route) => void Route.authorize(everyone).get('/viewed', QueryCheckedPage).attach(part));
+
+    expect((await call(router, 'GET', '/viewed', {}, {}, '?view=all')).status).toBe(403);
+    expect(await call(router, 'GET', '/viewed/_part/export')).toEqual({ status: 200, body: 'exported' });
+    expect((await call(router, 'GET', '/viewed/_part/export', {}, {}, '?view=all')).status).toBe(403);
   });
 
   it('carries the registrar checks, and the middleware of the page runs before the attachment', async () => {
