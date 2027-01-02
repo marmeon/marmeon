@@ -164,9 +164,11 @@ export class SignInThrottle {
 
   /**
    * A device cookie for the browser of `credentials`' owner, who just proved the password (a sign-in, a completed reset): signed under a
-   * key from `APP_KEY` and bound to the account's id and its current session key, so a new password, `AccountSessions.end()` and
-   * `endEveryone()` (each writes a new key) make every earlier one worthless. `undefined` when `AUTH_DEVICE_COOKIE_DAYS` is `0` or the
-   * account has no session key: a cookie over no key could not be told apart from one of a deleted account with the same id.
+   * key from `APP_KEY` and bound to the account's id and the session key in `credentials`, so a new password, `AccountSessions.end()` and
+   * `endEveryone()` (each writes a new key) make every earlier one worthless. Pass the state the browser proved, not a fresh read that
+   * nothing compared (`PasswordBroker.deviceCookie()` does so only for a user object `reset()` did not answer). `undefined` when
+   * `AUTH_DEVICE_COOKIE_DAYS` is `0` or the account has no session key: a cookie over no key could not be told apart from one of a
+   * deleted account with the same id.
    */
   issueDevice(credentials: Credentials): DeviceCookie | undefined {
     if (this.#deviceDays === 0 || typeof credentials.sessionKey !== 'string') return undefined;

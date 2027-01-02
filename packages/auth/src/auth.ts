@@ -241,7 +241,7 @@ export class Auth {
    * The credentials this request checked its session against (`#resolve`) or signed in with (`#completeSignIn`).
    * Invariant: a new fingerprint of this session is built from these, never from a fresh `findById()`. If somebody else changes the
    * account in between (`AccountSessions.end()`), the fingerprint no longer matches at the next request and the session ends; a fresh
-   * read would bind it to the new state and let it survive.
+   * read would bind it to the new state and let it survive. A device cookie is signed over these for the same reason (`deviceCookie()`).
    */
   #verified: Credentials | undefined;
 
@@ -407,12 +407,13 @@ export class Auth {
   /**
    * The device cookie for the signed-in user's browser, to set after `attempt()` signed it in with the password (`ctx.cookies.set(cookie.name,
    * cookie.value, cookie.options)`): it keeps the owner's browser past the account's daily ceiling of password sign-ins, on a limit of its
-   * own. `undefined` when `AUTH_DEVICE_COOKIE_DAYS` is `0` or nobody is signed in. See `docs/authentication.md#limits-on-password-sign-ins`.
+   * own. It is signed over the session key this request was checked against or wrote, so a key replaced elsewhere leaves it worthless.
+   * `undefined` when `AUTH_DEVICE_COOKIE_DAYS` is `0` or nobody is signed in. See `docs/authentication.md#limits-on-password-sign-ins`.
    */
   async deviceCookie(): Promise<DeviceCookie | undefined> {
     const user = await this.user();
 
-    return user && this.#guard.signInThrottle.issueDevice(await this.#credentials(user));
+    return user && this.#guard.signInThrottle.issueDevice(this.#requireVerified());
   }
 
   /**
