@@ -263,6 +263,27 @@ The state has `errors`, `hasErrors`, `processing`, `progress`, `wasSuccessful`, 
 `validating(name)`, `old(name)`, `submit()`, `reset()` and `clearErrors()`. The form carries `data-pending` while it is sent and `data-dirty`
 while a field differs. A form with an upload field needs `useForm()` instead, as [uploads](#uploads) explains.
 
+Until a successful submit saves the form, and again after `reset()` or `resetOnSuccess`, a field the user edits stays dirty
+until it shows its start again. The start is the field's default, with these exceptions for a field your state controls:
+
+- A text field or textarea starts at the value right before the first edit.
+- A select, checkbox or radio button starts at what it first showed.
+
+For text fields that share a name (`tags[]`), their order counts too.
+
+A value your code sets in a text field or textarea your state controls is not an edit. A value your code sets in a select,
+checkbox or radio button, or in an uncontrolled field, counts as unsaved from the next input on. A hidden field is the
+exception: a value your code sets there becomes its default.
+
+Your code can also change a `<select>` that marks no option as selected in its markup. The form notices this when it renders, or
+when one of its fields takes the focus. An edit by the user then stays dirty until the next save, or a `reset()` after which the
+`<select>` shows another option or the one it first showed. Until the user edits it or your code changes its choice, such a
+`<select>` starts over at what it shows once its options no longer include what it first showed. It also starts over after a
+reset. Give each `<option>` a `key` from its value, not its position, if a page can re-sort them.
+
+A new page can bring exactly the text the user typed as the field's default. The field then stays dirty until the form is saved.
+`reset()` does not clear it while the field shows that text.
+
 After a successful submit, the form starts over at what it shows when the request is over, so it is no longer dirty. A value that
 the answer's page, `onSuccess` or `onFinish` sets is not an edit. A field the user edits while the request is under way was not
 sent. It stays dirty, and the guard still asks. It counts as saved if `onSuccess` or `onFinish` then changes it.
@@ -282,8 +303,9 @@ compares fields by name, and a moved row takes over the name of another (`links[
 last save therefore stays dirty while it has another name than at that save, even if its value matches the saved one. Text
 fields that share a name (`tags[]`) are a list: an edited one also stays dirty while it has another position, or the list
 another order. An edited field in a new row stays dirty while it differs from its default at the first edit, or has moved
-since. An edited `<select>` in a new row stays dirty if no option is marked as selected in its markup, as with a controlled
-one.
+since. A `<select>` that marks no option as selected in its markup can appear without the form rendering again. If it takes the
+focus first, the form notes what it shows. Otherwise its start is unknown: once edited, it stays dirty until the next save, or a
+`reset()` after which it shows another option.
 
 Give each row a `key` from its own id here too. With the position as the `key`, what the user typed stays at its position and shows
 in the row that moved there. A field that is removed and shown again is a new field to the form, compared by name only.
@@ -294,6 +316,10 @@ any. After a move, the form is then dirty from the next input in any of its fiel
 
 `resetOnSuccess` empties the fields again after a success, as a create form wants. It also clears what the user typed while the
 request ran. Disable the fields while `form.processing` to prevent that.
+
+`reset()` and `resetOnSuccess` reset the fields, not your state. Reset the state of a controlled field in the same handler. While
+the field still shows an unsaved edit, the form stays dirty. A checkbox or radio button your state controls keeps its first
+state as its start. The form is therefore also dirty while it shows another state that you saved before the `reset()`.
 
 The button that sends the form adds its own `name` and `value`, so a row of buttons can be one field:
 

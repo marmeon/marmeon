@@ -269,7 +269,14 @@ interface Control {
   defaultValue?: string;
   checked?: boolean;
   defaultChecked?: boolean;
-  readonly options?: ArrayLike<{ value: string; selected: boolean; defaultSelected: boolean }>;
+  readonly options?: ArrayLike<{
+    value: string;
+    selected: boolean;
+    defaultSelected: boolean;
+    readonly disabled?: boolean;
+    /** An `<optgroup>` disables its options. */
+    readonly parentElement?: { readonly disabled?: boolean } | null;
+  }>;
   readonly multiple?: boolean;
 }
 
@@ -286,7 +293,7 @@ function controlsOf(form: { readonly elements: ArrayLike<unknown> }): Control[] 
 
 /**
  * The entries a form starts with — its controls' defaults (`defaultValue`, `defaultChecked`, the options selected in the
- * markup), as `formEntries` would give them right after a reset: without files and without the bookkeeping fields. What "dirty" compares against.
+ * markup), as `formEntries` would give them right after a reset: without disabled options, without files and without the bookkeeping fields. What "dirty" compares against.
  */
 export function defaultFormEntries(form: { readonly elements: ArrayLike<unknown> }): [string, string][] {
   const entries: [string, string][] = [];
@@ -298,10 +305,11 @@ export function defaultFormEntries(form: { readonly elements: ArrayLike<unknown>
     } else if (control.options && control.type.startsWith('select')) {
       const options = Array.from(control.options);
       const selected = options.filter((option) => option.defaultSelected);
+      const enabled = (option: (typeof options)[number]) => !option.disabled && !option.parentElement?.disabled;
 
-      // A single select without a selected option starts on its first.
-      for (const option of selected.length > 0 || control.multiple ? selected : options.slice(0, 1))
-        entries.push([control.name, option.value]);
+      // A single select without a selected option starts on its first enabled one. A disabled option is not submitted.
+      for (const option of selected.length > 0 || control.multiple ? selected : options.filter(enabled).slice(0, 1))
+        if (enabled(option)) entries.push([control.name, option.value]);
     } else {
       entries.push([control.name, control.defaultValue ?? '']);
     }
@@ -317,7 +325,7 @@ export function formEntries(form: HTMLFormElement): [string, string][] {
   );
 }
 
-/** The same entries? (Order counts within a name, not between names.) */
+/** The same entries, in any order? Compare the values of a name one by one where their order counts, such as the texts of `tags[]`. */
 export function sameEntries(a: readonly (readonly [string, string])[], b: readonly (readonly [string, string])[]): boolean {
   const key = (entries: readonly (readonly [string, string])[]) =>
     JSON.stringify([...entries].map(([name, value]) => `${name}=${value}`).sort());

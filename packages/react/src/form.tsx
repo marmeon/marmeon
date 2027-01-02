@@ -147,7 +147,10 @@ export interface FormRenderState<F, C = unknown> {
   validating(name?: FieldName<F>): boolean;
   /** Sends it — what pressing its submit button does. */
   submit(): void;
-  /** Back to where it started: the markup's values (the DOM's reset), no errors — not the input it was sent back with. */
+  /**
+   * Back to where it started: the markup's values (the DOM's reset), no errors — not the input it was sent back with. Your state
+   * stays as it is: reset a controlled field's state too. See `docs/forms.md#forms-without-state`.
+   */
   reset(): void;
   clearErrors(...names: FieldName<F>[]): void;
 }
@@ -201,7 +204,8 @@ export type FormProps<N extends string> = {
   formName?: string;
   /**
    * After it succeeded, back to the markup's values (a create form: empty again) — never to the input it was sent back with.
-   * That clears what the user typed while the request ran, too: disable the fields while `processing` to prevent it.
+   * That clears what the user typed while the request ran, too: disable the fields while `processing` to prevent it. Your state
+   * stays as it is: reset a controlled field's state too. See `docs/forms.md#forms-without-state`.
    */
   resetOnSuccess?: boolean;
   /**
@@ -316,41 +320,84 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
   // A page can move a list's rows, so that a name shows another row's saved value: in doubt the form asks. An edited control that
   // stands elsewhere than at the last save stays unsaved, as does one whose list (`tags[]`) is in another order. A control new
   // since that save has no place there: it also stays unsaved while it differs from its defaults or stands elsewhere than at its
-  // first edit. `touched` holds the controls edited since the save, with the place and the defaults of the name at the first edit
-  // (later, React has moved the default of a controlled input along). It outlives a submit, unlike `edited`: a failed one saved
-  // nothing.
+  // first edit. `touched` holds the controls edited since the save, or since the mount before the first one, with the place and
+  // what the control started with at the first edit (later, React has moved the default of a controlled input along); `start` is
+  // undefined where that is unknown, and `beside` has the controls that were there then. It outlives a submit, unlike `edited`:
+  // a failed one saved nothing.
   const touched = useRef(
-    new Map<Element, { readonly first: Place | undefined; readonly defaults: [string, string][] | undefined }>(),
+    new Map<
+      Element,
+      { readonly first: Place; readonly start: readonly string[] | undefined; readonly beside: ReadonlyMap<Element, Place> }
+    >(),
   );
+  // What each `<select>` showed when the form first saw it, for a client render of a controlled one, which marks no option.
+  const selects = useRef(new WeakMap<Element, SelectRecord>());
   const savedPlaces = useRef<ReadonlyMap<Element, Place>>(new Map());
   const sentPlaces = useRef<ReadonlyMap<Element, Place>>(new Map());
   const unsavedNames = useCallback((form: HTMLFormElement): string[] => {
-    const start = baseline.current ?? defaultFormEntries(form);
+    // Control by control, in document order: what an edited one or a `<select>` started with, else the default.
+    const markup = Array.from(form.elements).flatMap((control): [string, string][] => {
+      const { name, disabled } = control as HTMLInputElement;
+      const begun =
+        name && !disabled
+          ? (touched.current.get(control)?.start ?? recordedStart(selects.current.get(control), control))
+          : undefined;
+
+      if (!begun) return defaultFormEntries({ elements: [control] });
+      // A page may have re-sorted the options of a multiple select: its values go in the order the options have now.
+      const order = control.matches('select') ? Array.from((control as HTMLSelectElement).options, (option) => option.value) : [];
+
+      return begun.toSorted((a, b) => order.indexOf(a) - order.indexOf(b)).map((value) => [name, value]);
+    });
+    const start = baseline.current ?? markup;
     const now = formEntries(form);
     const moved = new Set<string>();
 
-    if (baseline.current && touched.current.size > 0) {
+    if (touched.current.size > 0) {
       const places = placesOf(form);
 
-      for (const [control, { first, defaults }] of touched.current) {
+      for (const [control, { first, start: begun, beside }] of touched.current) {
         const place = places.get(control);
+
+        if (!baseline.current) {
+          const name = nameOf(control);
+
+          if (!name) continue;
+          // An unknown start asks.
+          if (place) {
+            if (!begun) moved.add(name);
+            continue;
+          }
+
+          // Gone: the app's state may hold the edit, in a control mounted anew (one that was there before is no such control). Then
+          // what this one added still stands under its name, or what it took away is still missing there.
+          if (![...places].some(([other, at]) => at.name === name && !beside.has(other))) continue;
+          const shown = shownOf(control);
+          const stands = (value: string) => now.some(([n, v]) => n === name && v === value);
+          const added = shown.some((value) => !begun?.includes(value) && stands(value));
+          const removed =
+            begun !== undefined && shown.length < begun.length && begun.some((value) => !shown.includes(value) && !stands(value));
+
+          if (added || removed) moved.add(name);
+          continue;
+        }
 
         if (!place) continue;
         const known = savedPlaces.current.get(control);
         const was = known ?? first;
-        const from = known ? entriesOf(start, place.name, '') : defaults;
 
         if (
           (was && (was.name !== place.name || was.turn !== place.turn)) ||
-          !from ||
-          differs(from, entriesOf(now, place.name, ''), place.turn)
+          (!known && !begun) ||
+          differs(entriesOf(known ? start : markup, place.name, ''), entriesOf(now, place.name, ''), place.turn)
         )
           moved.add(place.name);
       }
     }
 
     return [...new Set([...[...start, ...now].map(([name]) => name), ...moved])].filter(
-      (name) => moved.has(name) || !sameEntries(entriesOf(start, name), entriesOf(now, name)),
+      // Before the first save both lists come from the same controls, so the order counts; after it a page may have moved them.
+      (name) => moved.has(name) || differs(entriesOf(start, name), entriesOf(now, name), baseline.current ? 0 : 1),
     );
   }, []);
   const [dirtyNames, setDirtyNames] = useState<readonly string[]>([]);
@@ -375,13 +422,66 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
   const remember = rememberSetting === undefined ? undefined : rememberOf(rememberSetting, route as string);
   const { store, key: rememberKey } = useRememberStore(remember?.key ?? '');
 
+  // A choice made before hydration is the user's, not where the `<select>` started.
+  const hydrating = useSyncExternalStore(
+    noSubscription,
+    () => false,
+    () => true,
+  );
+
+  const recordSelects = () => {
+    for (const control of element.current?.elements ?? []) {
+      // An edited one shows the edit, not its start.
+      if (!control.matches('select') || touched.current.has(control)) continue;
+      const select = control as HTMLSelectElement;
+      const record = selects.current.get(select);
+      const options = Array.from(select.options);
+
+      // Once code has chosen another option, only a reset takes it anew. Nothing is recorded before there is a choice, such as
+      // behind a disabled "Loading" option.
+      if ((record && (!record.values || record.moved)) || options.every(isDisabledOption)) continue;
+      if (record?.values?.every((value) => options.some((option) => option.value === value))) {
+        // Code chose another option: the record stays, and no longer says what a later edit starts from.
+        if (String(record.values.toSorted()) !== String(selectedOf(select).toSorted()))
+          selects.current.set(select, { ...record, moved: true });
+        continue;
+      }
+
+      // New, or its options were replaced, such as a placeholder while they load.
+      selects.current.set(select, {
+        values: hydrating || select.querySelector('option[selected]') ? undefined : selectedOf(select),
+      });
+    }
+  };
+  const retakeSelects = () => {
+    selects.current = new WeakMap();
+    recordSelects();
+  };
+
+  // Before remembered input is restored: that is input of the user, not a start.
+  useLayoutEffect(recordSelects);
+
   useLayoutEffect(() => {
     const form = element.current;
 
     if (!form || !remember || !store?.has(rememberKey)) return;
     const kept = store.get(rememberKey) as KeptEntries;
 
+    // Restored input is an edit: a `<select>` keeps the start it had before.
+    const restored = Array.from(form.elements)
+      .filter((control) => control.matches('select') && kept.names.includes((control as HTMLSelectElement).name))
+      .map((select) => {
+        // Edited before this effect ran again (StrictMode, `<Activity>`): it stays edited.
+        const edited = touched.current.has(select);
+
+        touch(select);
+
+        return [select, JSON.stringify(shownOf(select)), edited] as const;
+      });
+
     restoreFormEntries(form, kept.entries, kept.names);
+    for (const [select, shown, edited] of restored)
+      if (!edited && JSON.stringify(shownOf(select)) === shown) touched.current.delete(select);
     setErrors(errorRecord(Object.entries(kept.errors)));
     measure();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once, when the form mounts in its entry: `remember` and `measure` are read then, not followed
@@ -477,6 +577,8 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
 
     savedPlaces.current = places;
     for (const control of touched.current.keys()) if (!edited.current.has(control)) touched.current.delete(control);
+    // What the selects show once the request is over is where they start from now.
+    retakeSelects();
 
     saved.current = undefined;
     baseline.current = sent && [
@@ -488,6 +590,37 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
 
     return true;
   };
+
+  // What each edited control showed when the fields were last reset, until the commit that follows.
+  const resetFrom = useRef<ReadonlyMap<Element, string> | undefined>(undefined);
+  const resetFields = () => {
+    resetFrom.current = new Map(Array.from(touched.current.keys(), (control) => [control, JSON.stringify(shownOf(control))]));
+    element.current?.reset();
+  };
+
+  // An edit is over if the control shows something else now, by the reset or by the app resetting its state, or a `<select>`
+  // shows its start. Text the state puts back is still unsaved. A control that is gone and showed less than it started with
+  // cannot change any more, unless it is a `<select>`: its element mounted anew may still show the edit.
+  useLayoutEffect(() => {
+    const before = resetFrom.current;
+
+    if (!before) return;
+    resetFrom.current = undefined;
+    for (const [control, { start }] of touched.current) {
+      const shown = shownOf(control);
+      const now = JSON.stringify(shown);
+
+      if (
+        now !== before.get(control) ||
+        now === JSON.stringify(recordedStart(selects.current.get(control), control)) ||
+        (!control.isConnected && !control.matches('select') && shown.length < (start?.length ?? 0))
+      )
+        touched.current.delete(control);
+    }
+
+    retakeSelects();
+    measure();
+  });
 
   // Set when a submit settled a success: measured once the fields disabled for the request are back.
   const unmeasured = useRef(false);
@@ -610,7 +743,7 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
       if (resetOnSuccess) {
         // The refused input leaves the markup's defaults: the fields the reset cleared follow the page's own values when React commits.
         setOld({});
-        form.reset();
+        resetFields();
       }
 
       saved.current = { sent: resetOnSuccess ? undefined : sent, before: formEntries(form) };
@@ -629,6 +762,30 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
     }
   };
 
+  /** Notes where a control stood and what it started with, at its first edit. */
+  const touch = (control: Element) => {
+    const form = element.current;
+
+    if (!form || touched.current.has(control)) return;
+    const beside = placesOf(form);
+    const first = beside.get(control);
+
+    // Not a control of this form: React events bubble out of a portaled dialog too.
+    if (!first) return;
+    const record = selects.current.get(control);
+    // Unknown after code chose another option, and for a `<select>` without a marked option that appeared without a render of
+    // the form: its first option is not its start.
+    const unknown = record ? record.moved : control.matches('select') && !control.querySelector('option[selected]');
+
+    touched.current.set(control, {
+      first,
+      beside,
+      start: unknown
+        ? undefined
+        : (recordedStart(record, control) ?? defaultFormEntries({ elements: [control] }).map(([, value]) => value)),
+    });
+  };
+
   const edit = (event: FormEvent<HTMLFormElement>) => {
     const control = event.target as Element;
     const name = nameOf(control);
@@ -638,15 +795,7 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
       const form = element.current;
       const pending = saved.current;
 
-      if (form && !touched.current.has(control))
-        touched.current.set(control, {
-          first: placesOf(form).get(control),
-          // A controlled `<select>` marks no option as its default: that is unknown, not the first option.
-          defaults:
-            control.matches('select') && !control.querySelector('option[selected]')
-              ? undefined
-              : entriesOf(defaultFormEntries(form), name, ''),
-        });
+      touch(control);
 
       // Between a success and its commit this is still the user's key, not a callback's change: the snapshot takes it over.
       if (form && pending) {
@@ -687,14 +836,12 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
       // Back to the page's own values, not to the input it was sent back with.
       setOld({});
       setRefilled(false);
-      element.current?.reset();
+      resetFields();
       baseline.current = undefined;
       edited.current.clear();
-      touched.current.clear();
       setErrors(errorRecord());
       setConflict(undefined);
       live?.reset();
-      queueMicrotask(measure);
     },
     clearErrors: (...names: string[]) => {
       const paths = names.map(fieldPath);
@@ -715,6 +862,16 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
       action={target.url}
       method={native}
       onSubmit={onSubmit}
+      // Focus comes before a choice: a `<select>` a component added or changed by its own state is noticed here.
+      onFocusCapture={(event) => {
+        recordSelects();
+        attributes.onFocusCapture?.(event);
+      }}
+      // Before the app's handlers, which may render at once and move the field's default.
+      onInputCapture={(event) => {
+        touch(event.target as Element);
+        attributes.onInputCapture?.(event);
+      }}
       onInput={(event) => {
         attributes.onInput?.(event);
         edit(event);
@@ -749,6 +906,46 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
 /** The name of a control: a custom element may carry it as a property or as an attribute only. */
 function nameOf(control: Element & { readonly name?: unknown }): string | null {
   return typeof control.name === 'string' && control.name !== '' ? control.name : control.getAttribute('name');
+}
+
+/** The values a control shows. */
+function shownOf(control: Element): string[] {
+  if (control.matches('select'))
+    return Array.from((control as HTMLSelectElement).options)
+      .filter((option) => option.selected && !isDisabledOption(option))
+      .map((option) => option.value);
+  const { type, checked, value } = control as HTMLInputElement;
+
+  return (type === 'checkbox' || type === 'radio') && !checked ? [] : [value];
+}
+
+/** A disabled option is not submitted. */
+function isDisabledOption(option: HTMLOptionElement): boolean {
+  return option.disabled || (option.parentElement?.matches('optgroup[disabled]') ?? false);
+}
+
+/**
+ * What a `<select>` showed when the form first saw it. `values` is undefined where the markup's default holds; `moved` says
+ * that code has chosen another option since.
+ */
+interface SelectRecord {
+  readonly values: readonly string[] | undefined;
+  readonly moved?: boolean;
+}
+
+/** The selected options, disabled ones too: a placeholder is what the `<select>` shows. */
+function selectedOf(select: HTMLSelectElement): string[] {
+  return Array.from(select.options)
+    .filter((option) => option.selected)
+    .map((option) => option.value);
+}
+
+/** The values a recorded `<select>` started with, as it would have submitted them. */
+function recordedStart(record: SelectRecord | undefined, control: Element): string[] | undefined {
+  return record?.values?.filter(
+    (value) =>
+      !Array.from((control as HTMLSelectElement).options).some((option) => option.value === value && isDisabledOption(option)),
+  );
 }
 
 /** Where a control stands: its name, and its turn among those of that name (0 where the values tell them apart). */
