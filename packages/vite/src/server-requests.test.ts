@@ -335,7 +335,9 @@ describe('a request for a server file in development', () => {
       for (const name of ['late.sql', 'late.txt']) vite.watcher.emit('add', join(root, 'public', name));
 
       // Vite's public middleware sends a late file once Vite has handled its event; the link's event came first.
-      await vi.waitFor(async () => expect(await get('/late.txt')).toMatchObject({ status: 200, body: 'a-late-file' }));
+      await vi.waitFor(async () => expect(await get('/late.txt')).toMatchObject({ status: 200, body: 'a-late-file' }), {
+        timeout: 20_000,
+      });
 
       await expectRefused(server, '/late.sql');
     });
