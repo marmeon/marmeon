@@ -1,5 +1,5 @@
 /** Makes a small random query from a number, and builds it with the builder. What it has to give is what `random-model.ts` says. */
-import { and, coalesce, constant, countOf, exists, has, many, not, one, or, related } from '../index.ts';
+import { and, coalesce, constant, countOf, exists, has, many, not, one, or, related, sql } from '../index.ts';
 import {
   RELATIONS,
   TABLES,
@@ -848,7 +848,8 @@ const KEYS = [
  * key, and a join that a query runs once for each row outside. With `merged` they are of forms of a query that MySQL reads
  * through another one instead: a condition outside a query that it computes on its own, and `exists()` of a named query, with
  * an outer join and without. With `grouped` they are groups that are read for each row outside, with a query in each group.
- * With `alone` they are the one row of an aggregate for each row outside, over some rows or none, with queries beside it.
+ * With `alone` they are the one row of an aggregate for each row outside, over some rows or none, with queries beside it
+ * and in its `having`, some of them in `sql` of the app.
  */
 export function joinedStatement(seed: number, of: 'joined' | 'merged' | 'grouped' | 'alone' = 'joined'): Query {
   const below = numbersFrom(seed);
@@ -1432,16 +1433,26 @@ export function joinedStatement(seed: number, of: 'joined' | 'merged' | 'grouped
     };
     const linked = compare(columnOf(one, pick(['id', by])), link());
     const never = [3, 2].map((id) => compare(columnOf(one, 'id'), { is: 'given', kind: 'int', value: id }));
+    const inSql = (of: Expr, percent: number): Expr => (chance(percent) ? { is: 'sql', of } : of);
+    /** A comparison of an aggregate with a query, or the two in comparisons of their own. */
+    const having = (): Expr => {
+      const left = inSql(aggregate(), 25);
+      const query = inSql(value(), 25);
+
+      return chance(60)
+        ? compare(left, query, some())
+        : { is: 'and', parts: [compare(left, int(), some()), compare(query, int(), some())] };
+    };
     const counted = (more: Select['select'] = {}): Select =>
       select(
         { as: one, read: table },
         {
           k: aggregate(),
-          y: value(),
-          ...(chance(40) ? { z: { is: 'coalesce', of: aggregate(), or: value() } as const } : {}),
+          y: inSql(value(), 25),
+          ...(chance(40) ? { z: { is: 'coalesce', of: aggregate(), or: inSql(value(), 25) } as const } : {}),
           ...more,
         },
-        { where: pick([[linked], [linked], never, [linked, ...never]]) },
+        { where: pick([[linked], [linked], never, [linked, ...never]]), ...(chance(30) ? { having: having() } : {}) },
       );
     const listed = (): Select['select'] => (chance(40) ? { l: list() } : {});
     const rows = pick<() => Expr>([
@@ -1644,6 +1655,8 @@ export function builderOn(base: any, used: (what: string) => void = () => {}) {
         return plainly(of.kind, of.value);
       case 'coalesce':
         return coalesce(inner(of.of), inner(of.or));
+      case 'sql':
+        return of.of.is === 'count' && !of.of.of ? sql`count(*)` : sql`${inner(of.of)}`;
       case 'count':
       case 'sum':
       case 'min':

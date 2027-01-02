@@ -1575,8 +1575,10 @@ The databases do not compare everything alike:
   longer one is refused. `constant()` and `coalesce()` take any length, and so does ``cast(${text} as char(100000))``, where you say
   the length.
 - On MySQL 8.4, a query inside one [`sql`](#your-own-sql) with an aggregate, as in ``sql`coalesce(sum(${c.n}), ${query})` ``,
-  can give `NULL` in a query without `groupBy()` whose conditions no row can meet. Write it with `coalesce()` and `fn`, or
-  select the two apart.
+  can give `NULL` in `select()` and `having()`. That happens in a query inside another one that has no `groupBy()` and finds no
+  row, for example where its `where()` looks up a key that is not there. With a window over the query in `sql`, as in
+  ``sql`sum(${query}) over ()` `` beside an aggregate, it happens on every version. Put `coalesce()` around the query inside
+  the `sql`, as in ``sql`coalesce(sum(${c.n}), ${coalesce(query, 0)})` ``, or use `coalesce()` and `fn`.
 - In a [tree](#trees), text is compared letter for letter on every database, whatever the collation of its column, except where `start` gives `sql` and
   `next` gives `sql` or `constant(null)`: that compares by its own collation. On MySQL, a text there takes at
   most 1048576 characters. A longer one is an error of the database and is never cut. A value in `sql` has the limit of a query

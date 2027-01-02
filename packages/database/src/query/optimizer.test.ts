@@ -10,7 +10,7 @@ import { and, coalesce, exists, not, or, readsOn, sql } from './builder.ts';
 import { constant } from './constant.ts';
 import { databaseOf } from './database.ts';
 import { cursorPaginate } from './pages.ts';
-import { many, one as first } from './relations.ts';
+import { countOf, has, many, one as first } from './relations.ts';
 
 type Value = number | null;
 /** What SQL says of `value in (list)`: `null` where nobody can tell. */
@@ -367,6 +367,8 @@ describe.each(drivers)('queries inside queries, on %s', (driver) => {
         .orderBy(({ p }: any) => p.id)
         .select(({ p }: any) => ({ id: p.id }));
     const none = () => root.from({ c: 'jc' }).where(({ c }: any) => c.id.lt(0));
+    /** No row by a key that is not there, which MySQL sees before it reads a row. */
+    const gone = () => root.from({ c: 'jc' }).where(({ c }: any) => c.id.eq(99));
     const counted = (u: any) => (_: unknown, f: any) => ({ k: f.count(), post: post(u) });
     const most = (u: any) =>
       root
@@ -379,7 +381,7 @@ describe.each(drivers)('queries inside queries, on %s', (driver) => {
       root = databaseOf(connections.get<any>()) as any;
       for (const text of [
         'create table ju (id integer primary key)',
-        'create table jp (id integer primary key, owner integer not null)',
+        'create table jp (id integer primary key, owner integer not null, foreign key (owner) references ju (id))',
         'create table jc (id integer primary key, post integer not null)',
         'create table jw (id integer primary key, n integer)',
         'insert into ju values (1), (2), (3)',
@@ -387,6 +389,49 @@ describe.each(drivers)('queries inside queries, on %s', (driver) => {
         'insert into jc values (1, 1), (2, 1), (3, 2), (4, 3), (5, 4)',
       ])
         await kyselySql.raw(text).execute(connections.get() as any);
+    });
+
+    const k = (_: unknown, f: any) => ({ k: f.count() });
+    /** The count of no row is below the number of each user's last post. */
+    const below = (u: any) => (_: unknown, f: any) => f.count().lt(post(u));
+
+    // SQLite takes no `having` where only it has an aggregate.
+    it.runIf(driver !== 'sqlite')('keeps a query beside a having() that alone holds the aggregate', async () => {
+      expect(
+        await posted((u) =>
+          first(
+            none()
+              .having((_: unknown, f: any) => f.count().gte(0))
+              .select(() => ({ k: sql`1`, post: post(u) })),
+          ),
+        ),
+      ).toEqual([2, 3, 4]);
+    });
+
+    // SQLite takes no aggregate in `orderBy()` of a query that has none elsewhere, and MySQL only where the rows get their place.
+    it.runIf(driver !== 'sqlite')('keeps a query beside an aggregate of sql that only the order holds', async () => {
+      const rows = await users((u) =>
+        many(
+          none()
+            .orderBy(() => sql`count(*)`)
+            .select(() => ({ post: post(u) })),
+        ),
+      );
+
+      expect(rows.map((r: any) => r[0].post)).toEqual([2, 3, 4]);
+    });
+
+    // An expression around what is no query would be one around two columns.
+    it('adds nothing to a comparison of rows without an aggregate', async () => {
+      const rows = await users((u) =>
+        first(
+          none().select((_: unknown, f: any) => ({
+            x: and(f.count().eq(0), sql`(1, ${u.id})`.eq(sql`(select 1, ${u.id})`)),
+          })),
+        ),
+      );
+
+      expect(rows.map((r: any) => Boolean(r.x))).toEqual([true, true, true]);
     });
 
     it.each<[string, () => Promise<unknown>, unknown]>([
@@ -468,15 +513,73 @@ describe.each(drivers)('queries inside queries, on %s', (driver) => {
         },
         [{ id: 1, n: 0 }],
       ],
+      ['having()', () => users((u) => first(gone().having(below(u)).select(k))), [{ k: 0 }, { k: 0 }, { k: 0 }]],
+      [
+        'having() and countOf()',
+        () =>
+          users((u) =>
+            first(
+              gone()
+                .having((_: unknown, f: any) => f.count().lt(countOf(u, 'jp' as never)))
+                .select(k),
+            ),
+          ),
+        [{ k: 0 }, { k: 0 }, { k: 0 }],
+      ],
+      [
+        'update() through having()',
+        async () => {
+          await write();
+          await root
+            .update('jw')
+            .set((w: any) => ({
+              n: gone()
+                .having(below(w))
+                .select((_: unknown, f: any) => ({ x: f.count() }))
+                .asValue(),
+            }))
+            .where((w: any) => w.id.gt(0))
+            .run();
+
+          return written();
+        },
+        [1, 2, 3].map((id) => ({ id, n: 0 })),
+      ],
+      [
+        'deleteFrom() through having()',
+        async () => {
+          await write();
+          await root
+            .deleteFrom('jw')
+            .where((w: any) => not(exists(gone().having(below(w)).select(k))))
+            .run();
+
+          return written();
+        },
+        [1, 2, 3].map((id) => ({ id, n: 0 })),
+      ],
+      [
+        'having() with sql of a query',
+        () =>
+          users((u) =>
+            first(
+              gone()
+                .having((_: unknown, f: any) => f.count().lt(sql`${post(u)}`))
+                .select(k),
+            ),
+          ),
+        [{ k: 0 }, { k: 0 }, { k: 0 }],
+      ],
     ])('keeps a query beside an aggregate that finds no row: %s', async (_, got, expected) => {
       expect(await got()).toEqual(expected);
     });
 
     const inside = (select: (u: any) => unknown) => () => users((u) => first(select(u) as any));
 
-    it.each<[string, () => Promise<unknown>, boolean]>([
-      ['one()', inside((u) => none().select(counted(u))), true],
-      ['an aggregate of sql', inside((u) => none().select(() => ({ k: sql`count(*)`, post: post(u) }))), true],
+    // How many `coalesce(` are sent: on MySQL, and elsewhere.
+    it.each<[string, () => Promise<unknown>, number, number]>([
+      ['one()', inside((u) => none().select(counted(u))), 1, 0],
+      ['an aggregate of sql', inside((u) => none().select(() => ({ k: sql`count(*)`, post: post(u) }))), 1, 0],
       [
         'a query that names nothing outside',
         inside(() =>
@@ -488,15 +591,84 @@ describe.each(drivers)('queries inside queries, on %s', (driver) => {
               .asValue(),
           })),
         ),
-        false,
+        0,
+        0,
+      ],
+      [
+        'many() that names nothing outside',
+        inside(() =>
+          none().select((_: unknown, f: any) => ({
+            k: f.count(),
+            posts: many(root.from({ p: 'jp' }).select(({ p }: any) => ({ id: p.id }))),
+          })),
+        ),
+        0,
+        0,
+      ],
+      [
+        'a query with a query in its where()',
+        inside((u) =>
+          none().select((_: unknown, f: any) => ({
+            k: f.count(),
+            post: postsOf(u)
+              .where(({ p }: any) =>
+                p.id.lte(
+                  root
+                    .from({ q: 'jp' })
+                    .where(({ q }: any) => q.owner.eq(u.id))
+                    .select(({ q }: any, g: any) => ({ x: g.max(q.id) }))
+                    .asValue(),
+                ),
+              )
+              .select(({ p }: any, g: any) => ({ x: g.max(p.id) }))
+              .asValue(),
+          })),
+        ),
+        1,
+        0,
       ],
       [
         'exists() beside the count',
         inside((u) => none().select((_: unknown, f: any) => ({ k: f.count(), post: exists(posts(u)) }))),
-        false,
+        0,
+        0,
       ],
-      ['no query', inside((u) => none().select((_: unknown, f: any) => ({ k: f.count(), n: u.id }))), false],
-      ['no aggregate', inside((u) => none().select(() => ({ post: post(u) }))), false],
+      [
+        'has() beside the count',
+        inside((u) => none().select((_: unknown, f: any) => ({ k: f.count(), h: has(u, 'jp' as never) }))),
+        0,
+        0,
+      ],
+      [
+        'in() beside the count',
+        inside((u) => none().select((_: unknown, f: any) => ({ k: f.count(), i: u.id.in(posts(u)) }))),
+        0,
+        0,
+      ],
+      [
+        'having() with the query and the aggregate in comparisons of their own',
+        inside((u) =>
+          none()
+            .having((_: unknown, f: any) => and(f.count().gte(0), post(u).gt(0)))
+            .select(k),
+        ),
+        0,
+        0,
+      ],
+      [
+        'having() that compares sql of a query',
+        inside((u) =>
+          none()
+            .having((_: unknown, f: any) => f.count().lt(sql`${post(u)}`))
+            .select(k),
+        ),
+        1,
+        0,
+      ],
+      ['having() that compares them', inside((u) => none().having(below(u)).select(k)), 1, 0],
+      // A column of the row outside stands in an expression on MySQL anyway.
+      ['no query', inside((u) => none().select((_: unknown, f: any) => ({ k: f.count(), n: u.id }))), 1, 0],
+      ['no aggregate', inside((u) => none().select(() => ({ post: post(u) }))), 0, 0],
       [
         'groupBy()',
         inside((u) =>
@@ -504,7 +676,8 @@ describe.each(drivers)('queries inside queries, on %s', (driver) => {
             .groupBy(({ c }: any) => c.post)
             .select(counted(u)),
         ),
-        false,
+        0,
+        0,
       ],
       [
         'the statement itself',
@@ -519,16 +692,17 @@ describe.each(drivers)('queries inside queries, on %s', (driver) => {
                 .asValue(),
             }))
             .rows(),
-        false,
+        0,
+        0,
       ],
-    ])('puts an expression around a query only where one reads a row outside: %s', async (_, query, around) => {
+    ])('puts an expression around a query only where one reads a row outside: %s', async (_, query, onMysql, elsewhere) => {
       let sent = '';
       const stop = connections.onQuery((event) => void (sent = event.sql));
 
       await query();
       stop();
 
-      expect(sent.includes('coalesce((select')).toBe(around && driver === 'mysql');
+      expect(sent.split('coalesce(').length - 1).toBe(driver === 'mysql' ? onMysql : elsewhere);
     });
   });
 
