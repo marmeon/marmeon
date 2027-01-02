@@ -2,7 +2,7 @@
 // @vitest-environment-options { "url": "https://app.test/users/1/edit" }
 import type { FlashMessage, RouteManifest } from '@marmeon/http/page';
 import { ACTION_REDIRECT_HEADER, FLASH_HEADER, PAGE_HEADER, type PageObject, PROTOCOL_VERSION } from '@marmeon/http/protocol';
-import { act, startTransition, StrictMode, use, useState } from 'react';
+import { act, startTransition, StrictMode, use, useEffect, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MarmeonApp, usePage, useRouter } from './app.tsx';
@@ -381,7 +381,56 @@ function Filtered({ users }: { users: string }) {
 
 Filtered.layout = GuardedLayout;
 
-const pages: Record<string, PageComponent> = { Edit, Secret, Clearing, Publish, People, List, Filter, Filtered };
+// Two guards of its own beside the form's: one with a message that changes, one that starts to hold later.
+function Blockers() {
+  const form = useForm('profile.update', { name: 'Ada' });
+  const [message, setMessage] = useState('First.');
+  const [second, setSecond] = useState(false);
+
+  useBlocker({ when: true, message });
+  useBlocker({ when: second, message: 'Second.' });
+
+  return (
+    <div>
+      <button type="button" data-testid="reword" onClick={() => setMessage('Reworded.')}>
+        Reword
+      </button>
+      <button type="button" data-testid="second" onClick={() => setSecond(true)}>
+        Second
+      </button>
+      <button type="button" data-testid="send" onClick={() => void form.submit()}>
+        Send
+      </button>
+      <p data-testid="processing">{String(form.processing)}</p>
+    </div>
+  );
+}
+
+Blockers.layout = Layout;
+
+// A page that asks to remove something as soon as it mounts.
+function Mounting() {
+  const router = useRouter();
+
+  useEffect(() => void router.visit('/projects/1', { method: 'delete', confirm: 'Remove it?' }), [router]);
+
+  return <p data-testid="mounting">Mounting</p>;
+}
+
+Mounting.layout = Layout;
+
+const pages: Record<string, PageComponent> = {
+  Edit,
+  Secret,
+  Clearing,
+  Publish,
+  People,
+  List,
+  Filter,
+  Filtered,
+  Blockers,
+  Mounting,
+};
 const resolve = resolveModulePages(
   Object.fromEntries(
     Object.entries(pages).map(([name, page]) => [`/modules/app/views/${name}.tsx`, async () => ({ default: page })]),
@@ -919,6 +968,37 @@ describe('the navigation guard', () => {
     expect(dialog()!.textContent).toContain('In the layout.');
     await answer('cancel');
     expect(requests).toEqual([]);
+  });
+  it('a guard whose message changes while the dialog is open asks once', async () => {
+    server = () => json(page('People', '/people'));
+    await mount(page('Blockers', '/users/1/edit'));
+    await click('nav-people-exact');
+    await click('reword');
+    await answer('confirm');
+    await until(() => expect($('people')).not.toBeNull());
+    expect(dialog()).toBeNull();
+  });
+
+  it('a second guard that holds while a submit asks is asked about — Stay sends nothing and ends the processing', async () => {
+    server = () => json(page('People', '/people'));
+    await mount(page('Blockers', '/users/1/edit'));
+    await click('send');
+    expect(dialog()!.textContent).toContain('First.');
+    await click('second');
+    await answer('confirm');
+    expect(dialog()?.textContent ?? '').toContain('Second.');
+    await answer('cancel');
+    expect(requests).toEqual([]);
+    await until(() => expect($('processing').textContent).toBe('false'));
+  });
+
+  it('a visit a page sends while it mounts belongs to that page — yes sends it', async () => {
+    server = (url) => json(url === '/people' ? page('Mounting', '/people') : page('People', url));
+    await mount(page('Edit', '/users/1/edit', { name: 'Ada' }));
+    await click('nav-people-exact');
+    await until(() => expect(dialog()).not.toBeNull());
+    await answer('confirm');
+    await until(() => expect(requests).toEqual(['GET /people', 'DELETE /projects/1']));
   });
 });
 

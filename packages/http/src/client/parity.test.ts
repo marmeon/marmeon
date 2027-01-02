@@ -2,6 +2,7 @@ import { createRequestState } from '@marmeon/router/internal';
 import { describe, expect, it } from 'vitest';
 import { LOCATION_HEADER, ONCE_HEADER, ONCE_SCOPE_HEADER, RELOAD_HEADER, type PageObject } from '../protocol.ts';
 import type { ConfirmRequest } from './confirm.ts';
+import { DEFAULT_NEW_VERSION_MESSAGE } from './document-change.ts';
 import { defaultFormEntries, fieldPath, formObject, restoreFormEntries } from './forms.ts';
 import { remember } from './features/remember.ts';
 import { buildRequest } from './request.ts';
@@ -574,6 +575,87 @@ describe('the asset-version reload — cancelable; signing in or out is not', ()
     expect(asked).toEqual([]);
     expect(win.loads).toEqual(['replace https://app.test/login']);
     expect(win.unload()).toBe(false);
+  });
+  describe('while the question about unsaved changes is open', () => {
+    const questions = () => {
+      const asked: string[] = [];
+      const waiting: ((leave: boolean) => void)[] = [];
+
+      return {
+        asked,
+        confirm: (request: ConfirmRequest) =>
+          new Promise<boolean>((resolve) => {
+            asked.push(request.message);
+            waiting.push(resolve);
+          }),
+        answer: async (leave: boolean) => {
+          waiting.at(-1)!(leave);
+          await tick();
+        },
+      };
+    };
+
+    it('a guard that came later is asked about before the new build loads', async () => {
+      const { asked, confirm, answer } = questions();
+      const { win, navigator } = tab(page('/users/1'), { confirm });
+
+      navigator.use(guard).add({ message: 'old' });
+      win.handler = () => versionConflict('/users/1');
+      const poll = navigator.reload({ only: ['activity'], async: true });
+
+      await tick();
+      navigator.use(guard).add({ message: 'later' });
+      await answer(true);
+      expect(win.loads).toEqual([]);
+      expect(asked).toEqual(['old', 'later']);
+      await answer(true);
+      await poll;
+      expect(win.loads).toEqual(['replace https://app.test/users/1']);
+    });
+
+    it('a guard without a message is asked about with the new build’s own words', async () => {
+      const { asked, confirm, answer } = questions();
+      const { win, navigator } = tab(page('/users/1'), { confirm });
+
+      navigator.use(guard).add({});
+      win.handler = () => versionConflict('/users/1');
+      const poll = navigator.reload({ only: ['activity'], async: true });
+
+      await tick();
+      expect(asked).toEqual([DEFAULT_NEW_VERSION_MESSAGE]);
+      await answer(false);
+      await poll;
+    });
+
+    it('further answers of the new build ask and fire `version` once', async () => {
+      const { asked, confirm, answer } = questions();
+      const { win, navigator } = tab(page('/users/1'), { confirm });
+      let versions = 0;
+
+      navigator.on('version', () => void versions++);
+      navigator.use(guard).add({ message: 'old' });
+      win.handler = () => versionConflict('/users/1');
+      const polls = [1, 2, 3].map(() => navigator.reload({ only: ['activity'], async: true }));
+
+      await tick();
+      expect(asked).toEqual(['old']);
+      expect(versions).toBe(1);
+      await answer(false);
+      await Promise.all(polls);
+      expect(navigator.newVersion).toBe('https://app.test/users/1');
+    });
+
+    it('a visit whose guards the user passed still loads the new build', async () => {
+      const { confirm } = questions();
+      const { win, navigator } = tab(page('/users/1'), { confirm });
+
+      navigator.use(guard).add({ message: 'old' });
+      win.handler = () => versionConflict('/users/1');
+      void navigator.reload({ only: ['activity'], async: true });
+      await tick();
+      await navigator.visit('/users/1', { only: ['activity'], ignoreGuards: true });
+      expect(win.loads).toEqual(['assign https://app.test/users/1']);
+    });
   });
 });
 

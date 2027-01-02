@@ -272,6 +272,10 @@ own `confirmLabel` and `cancelLabel` win over the dialog's. `request.kind` is `c
 action, and `leave` for the guard's. A `leave` with `reason: 'session'` means that another tab signed in or out, or switched the
 language, and loading the page again would lose the unsaved changes.
 
+Your dialog answers later than the browser's, so the page can change while a question is open. A yes to the `confirm` of a link
+or a form then sends nothing when its page or dialog is gone by then. A background visit (`async`) is still sent, and an action
+still runs.
+
 With `prompt`, the user must type a text: `confirm={{ message: 'Delete the folder?', prompt: 'DELETE' }}`. The answer is yes only
 for exactly that text, and the framework compares it, not the dialog. A dialog of your own is a component that takes
 `ConfirmProps`: it shows `request` and calls `answer(true)`, `answer(false)` or `answer(text)`.

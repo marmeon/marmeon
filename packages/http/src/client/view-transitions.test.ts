@@ -4,7 +4,7 @@
  * reduced motion, in a hidden tab, without the API; never two (an adapter that starts them itself gets the types instead). Runs on
  * the Navigation API's path and on the History fallback's.
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PageObject } from '../protocol.ts';
 import { guard } from './features/guard.ts';
 import { loadViewTransitions } from './lazy.ts';
@@ -202,6 +202,126 @@ describe.each(PATHS)('view transitions on the %s path', (path) => {
     });
   });
 
+  describe('while a visit waits for the transition code', () => {
+    /** The next load of a feature's chunk waits until the returned function is called. */
+    const holdChunk = (navigator: Navigator) => {
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const load = navigator.load.bind(navigator);
+
+      vi.spyOn(navigator, 'load').mockImplementationOnce((async (loader: Parameters<Navigator['load']>[0]) => {
+        await held;
+
+        return load(loader);
+      }) as Navigator['load']);
+
+      return release;
+    };
+    const sent = (win: FakeWindow) => win.requests.map((request) => `${request.method} ${new URL(request.url).pathname}`);
+
+    it('an older visit’s page landing does not end the newer click', async () => {
+      const { win, navigator, visible } = tab();
+      const answer = win.handler;
+      let respond!: () => void;
+      const held = new Promise<void>((resolve) => (respond = resolve));
+
+      win.handler = async (url, init) => {
+        if (url.endsWith('/c')) await held;
+
+        return answer(url, init);
+      };
+
+      const older = navigator.visit('/c');
+      const release = holdChunk(navigator);
+      const newer = navigator.visit('/b', { viewTransition: true });
+
+      respond();
+      await older;
+      expect(visible().url).toBe('/c');
+      release();
+      await newer;
+      expect(visible().url).toBe('/b');
+      expect(sent(win)).toEqual(['GET /c', 'GET /b']);
+    });
+
+    it('a Back of the user wins over the waiting click', async () => {
+      const { win, navigator, visible } = tab();
+
+      await navigator.visit('/c');
+      const release = holdChunk(navigator);
+      const waiting = navigator.visit('/b', { viewTransition: true });
+
+      win.back();
+      await settled();
+      release();
+      await waiting;
+      expect(visible().url).toBe('/a');
+      expect(sent(win)).toEqual(['GET /c']);
+    });
+
+    it('a reload in the background does not end it', async () => {
+      const { navigator, visible } = tab();
+      const release = holdChunk(navigator);
+      const waiting = navigator.visit('/c', { viewTransition: true });
+
+      await navigator.reload({ only: ['at'], async: true });
+      release();
+      await waiting;
+      expect(visible().url).toBe('/c');
+    });
+
+    it('a write in the background is sent though a visit sent meanwhile', async () => {
+      const { win, navigator } = tab();
+      const release = holdChunk(navigator);
+      const write = navigator.visit('/save', { method: 'post', data: {}, async: true, viewTransition: true });
+
+      await navigator.visit('/b');
+      release();
+      await write;
+      expect(sent(win)).toEqual(['GET /b', 'POST /save']);
+    });
+
+    it('a dialog closing by going back does not end a visit of the page', async () => {
+      const { navigator, visible } = tab();
+
+      await navigator.visit('/edit', { layer: true });
+      const release = holdChunk(navigator);
+      const waiting = navigator.visit('/b', { viewTransition: true });
+
+      await navigator.layers[0]!.close();
+      await settled();
+      release();
+      await waiting;
+      expect(visible().url).toBe('/b');
+    });
+
+    it('a document left meanwhile sends nothing', async () => {
+      const { win, navigator } = tab();
+      const release = holdChunk(navigator);
+      const waiting = navigator.visit('/b', { viewTransition: true });
+
+      await navigator.visit('https://other.example/x');
+      release();
+      await waiting;
+      expect(sent(win)).toEqual([]);
+    });
+
+    it('a dialog that closed meanwhile sends nothing', async () => {
+      const { win, navigator } = tab();
+
+      await navigator.visit('/edit', { layer: true });
+      const layer = navigator.layers[0]!;
+      const release = holdChunk(navigator);
+      const waiting = layer.visit('/b', { viewTransition: true });
+
+      await layer.close();
+      await settled();
+      release();
+      await waiting;
+      expect(sent(win)).toEqual(['GET /edit']);
+    });
+  });
+
   describe('never two, never against the guard, never for a layer', () => {
     it('an adapter that starts them itself gets the types with the render — the core starts none', async () => {
       const { win, navigator, renders } = tab({ viewTransition: 'adapter' });
@@ -228,6 +348,34 @@ describe.each(PATHS)('view transitions on the %s path', (path) => {
       lift();
       await navigator.visit('/b');
       expect(typesOf(win)).toEqual(['forward']);
+    });
+
+    it('a plain visit started while an older one waits for the transition code wins', async () => {
+      const { win, navigator, visible } = tab();
+      const answer = win.handler;
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+
+      win.handler = async (url, init) => {
+        if (url.endsWith('/b')) await held;
+
+        return answer(url, init);
+      };
+
+      const older = navigator.visit('/c', { viewTransition: true });
+      const newer = navigator.visit('/b');
+
+      await older;
+      release();
+      await newer;
+      expect(visible().url).toBe('/b');
+    });
+
+    it('of two visits that both wait for the transition code, the later one wins', async () => {
+      const { navigator, visible } = tab({ viewTransition: true });
+
+      await Promise.all([navigator.visit('/c'), navigator.visit('/b')]);
+      expect(visible().url).toBe('/b');
     });
 
     it('a new visit skips the animation still running', async () => {

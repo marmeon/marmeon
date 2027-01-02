@@ -10,7 +10,7 @@ import type { ConfirmRequest } from './confirm.ts';
 import type { DocumentChange } from './document-change.ts';
 import type { PropLoader } from './deferred.ts';
 import type { Visit, VisitCallbacks, VisitEmitter, VisitProgress } from './events.ts';
-import type { FeatureHook, FeatureHooks, Slot } from './feature.ts';
+import type { FeatureHook, FeatureHooks, PendingVisit, Slot } from './feature.ts';
 import type { FlashChannel } from './flash.ts';
 import type { NavigationGuard } from './features/guard.ts';
 import type { HistoryState, HistoryWriter } from './history.ts';
@@ -154,8 +154,18 @@ export interface FeatureHost {
   declared(component: string): Promise<ReloadSpec | undefined>;
   /** The unsaved changes on the levels `leaving` takes off the screen — but `ignore`. */
   blocking(leaving: (level: number) => boolean, ignore?: readonly NavigationGuard[]): NavigationGuard[];
-  /** Whether a navigation that takes the levels `leaving` off the screen may go — asking, when unsaved changes are on one. */
-  mayLeave(leaving: (level: number) => boolean, ignore?: true | readonly NavigationGuard[]): Promise<boolean>;
+  /**
+   * Whether a navigation that takes the levels `leaving` off the screen may go — asking, when unsaved changes are on one. The
+   * consent is for the guards asked about (`asked.ignored` grows by them), so what holds only after an answer is asked once
+   * more; a third set of guards is a no. `gone`: the place the question was asked on is no longer there — then the answer
+   * counts as a no. `message`: asked when the guard has none.
+   */
+  mayLeave(
+    leaving: (level: number) => boolean,
+    asked?: { ignored: PendingVisit['ignored'] },
+    gone?: () => boolean,
+    message?: string,
+  ): Promise<boolean>;
   /** Asks the user; a failing dialog is a no. */
   ask(request: ConfirmRequest): Promise<boolean>;
   /** The adapter's render — as it is (no flash messages fired, nothing filled in). */
@@ -214,6 +224,8 @@ export interface FeatureHost {
    * visit: the messages fire as with that visit's page.
    */
   restorePage(page: PageObject, key: string, position: Scroll, visitSignal: AbortSignal): Promise<void>;
+  /** The page on screen mounts anew without a new owner (reloaded beneath the layers): a visit from it that has not sent its request yet ends. */
+  remounted(): void;
   /** Back/Forward to an entry of this navigator (the History fallback's popstate comes in here). */
   traverse(state: HistoryState, own: boolean): Promise<void>;
   /** Whether a feature caused the Back/Forward under way itself (a layer closing). */

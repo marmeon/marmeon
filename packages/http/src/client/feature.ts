@@ -138,8 +138,13 @@ export interface PendingVisit {
    */
   leaving(at: number): boolean;
   /**
-   * The guards not asked about again: those the visit passes itself (`ignoreGuards`) and those it was asked about before it
-   * went.
+   * Whether the place the visit is sent from is no longer there, before its request: its page mounted anew, its dialog closed
+   * or the document was left (in the background: only the last).
+   */
+  readonly gone: () => boolean;
+  /**
+   * The guards not asked about again: those the visit passes itself (`ignoreGuards`) and those it was asked about, before it
+   * went or for its answer.
    */
   ignored: true | readonly IgnoredGuard[];
   /** Its request's URL (a GET's `data` in the query) — set before `start`. */
