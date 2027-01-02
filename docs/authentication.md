@@ -749,6 +749,9 @@ sends its form by itself on load must not post to such a route: after the step i
 passes. The option works for every guard of [a package](#guards-of-a-package) too (`OfficeGuard.confirmedPassword({ confirmRoute, returnToReferer })`,
 and the guard's `authenticate()`, `twoFactor()` and `confirmedSecondFactor()`).
 
+The starter kit sets the option on its route for a new e-mail address and on the groups `sudo` and `factors` of
+`modules/auth/routes.ts`, so a form whose route you add to a group comes back too, unless it sends [JSON](#a-json-clients-write).
+
 `authenticate()`, `confirmedSecondFactor()` and `twoFactor()` take the option too:
 
 | Middleware | After which step | Never the way back |
@@ -1659,7 +1662,7 @@ the other's session, cookie or counter. The app guard keeps the names it always 
 | Remember-me and device cookie | `marmeon_remember`, `marmeon_device` | `marmeon_remember.office`, `marmeon_device.office.device` (with `__Host-` over HTTPS) |
 | Counts of password sign-ins and checks | `AUTH_LOGIN_ATTEMPTS_PER_MINUTE` … on the account's id | the same limits, counted under the guard's name |
 | Live streams of an account | the scope of the id | the scope of the guard and the id |
-| The page a guest wanted (`redirect().intended()`) | `_intended_url` | `_auth:office:intended` |
+| The page to come back to (`redirect().intended()`) | `_intended_url` | `_auth:office:intended` |
 | Tables | `sign_ins`, `password_reset_tokens` | `office_sign_ins`, `office_password_reset_tokens` |
 | API tokens (with `accessTokens: true`) | `personal_access_tokens`, hashed under `marmeon-access-token:v2:` | `office_personal_access_tokens`, hashed under a domain of `office`: a token of one never finds a row of the other |
 | Events | the `auth.*` events | the guard's own classes, `OfficeGuard.events.SignedIn` and the rest (the queueable ones named `office.auth.*`): a listener of the app never hears a sign-in of the guard |
