@@ -347,7 +347,7 @@ export interface FormState<F, C = unknown> {
   readonly progress: VisitProgress | null;
   /** The last submit succeeded — never after a conflict. */
   readonly wasSuccessful: boolean;
-  /** The last submit succeeded less than two seconds ago — for a short "Saved." */
+  /** The last submit succeeded less than two seconds ago — for a short "Saved." A later submit that does not save clears it at once. */
   readonly recentlySuccessful: boolean;
   /**
    * The conflict the last submit ended with — someone else saved first — else undefined. The form is not saved: it stays dirty and
@@ -565,6 +565,9 @@ export function useForm(...args: unknown[]): unknown {
   }, [store, rememberKey, include, data, errors, dirty.length]);
   const [processing, setProcessing] = useState(false);
   const [progress, setProgress] = useState<VisitProgress | null>(null);
+  // Counted, not a flag: a submit that is declined, or sent with `async`, ends while an older one still runs.
+  const running = useRef(0);
+  const progressOf = useRef<object | undefined>(undefined);
   const [wasSuccessful, setWasSuccessful] = useState(false);
   const [recentlySuccessful, setRecentlySuccessful] = useState(false);
   const [conflict, setConflict] = useState<FormConflict | undefined>(undefined);
@@ -581,6 +584,9 @@ export function useForm(...args: unknown[]): unknown {
     ) => {
       // Sent: its answer decides the errors — a live check under way would only land on top of it.
       live?.cancel();
+      const turn = {};
+
+      running.current += 1;
       setProcessing(true);
       setWasSuccessful(false);
       setConflict(undefined);
@@ -595,11 +601,18 @@ export function useForm(...args: unknown[]): unknown {
           method,
           data: sentData,
           onProgress: (next, current) => {
+            progressOf.current = turn;
             setProgress(next);
             onProgress?.(next, current);
           },
         };
         const answer = await submitForm(visit, url, visitOptions, guard);
+
+        // Only a saved submit may still say so.
+        if (answer?.kind !== 'saved') {
+          setRecentlySuccessful(false);
+          clearTimeout(timer.current);
+        }
 
         if (!answer) return;
         setErrors(answer.errors);
@@ -607,8 +620,6 @@ export function useForm(...args: unknown[]): unknown {
           onError?.(answer.errors);
         } else if (answer.kind === 'conflict') {
           // Not saved: no new baseline (the edits stay dirty, the guard holds), no success state.
-          setRecentlySuccessful(false);
-          clearTimeout(timer.current);
           setConflict(answer.conflict);
           onConflict?.(answer.conflict);
         } else {
@@ -621,15 +632,26 @@ export function useForm(...args: unknown[]): unknown {
           onSuccess?.();
         }
       } finally {
-        setProcessing(false);
-        setProgress(null);
+        running.current -= 1;
+        setProcessing(running.current > 0);
+        if (progressOf.current === turn) setProgress(null);
         try {
           onFinish?.();
         } finally {
           // Saved: the form starts over where the request left it, not dirty any more (the guard lets go). That is what was sent — an
           // edit typed while it was under way was never sent and stays dirty, and a sent edit a transition has not rendered yet is
           // saved all the same — plus what the callbacks changed (a `reset()` of the password, a cleared form), so their result is clean.
-          if (atSuccess) setDefaults(savedBaseline(sentData, atSuccess, dataRef.current));
+          if (atSuccess) {
+            const start = savedBaseline(sentData, atSuccess, dataRef.current);
+            const unsaved = dirtyPaths(start, dataRef.current);
+
+            setDefaults(start);
+            // The success forgot what was touched: a field still unsaved counts as touched again. Only here, not for one a
+            // callback reset. By top-level field, the name `set()` registers and `validate()` asks for.
+            for (const field in { ...start, ...dataRef.current }) if (isDirtyPath(unsaved, field)) live?.changed(field);
+            // With another submit under way (sent from `onSuccess`), no check starts beside it.
+            if (running.current > 0) live?.cancel();
+          }
         }
       }
     },

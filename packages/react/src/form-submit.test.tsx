@@ -72,7 +72,10 @@ function Hook({ name }: { name: string }) {
         <input data-testid="name" value={String(form.data.name)} onChange={(event) => form.set('name', event.target.value)} />
         <p data-testid="errors">{form.errors.name ?? 'none'}</p>
         <p data-testid="processing">{String(form.processing)}</p>
+        <p data-testid="recent">{String(form.recentlySuccessful)}</p>
         <button type="submit" data-testid="save" />
+        <button type="button" data-testid="ask" onClick={() => void form.submit({ ...callbacks, confirm: 'Sure?' })} />
+        <button type="button" data-testid="beside" onClick={() => void form.submit({ ...callbacks, async: true })} />
       </form>
       <Aside />
     </>
@@ -102,6 +105,7 @@ function Tags({ name }: { name: string }) {
             <input name="name" defaultValue={name} data-testid="name" />
             <p data-testid="errors">{form.errors.name ?? 'none'}</p>
             <p data-testid="processing">{String(form.processing)}</p>
+            <p data-testid="recent">{String(form.recentlySuccessful)}</p>
             <button type="submit" data-testid="save" />
           </>
         )}
@@ -212,6 +216,7 @@ function Resubmits({ name, lock, live }: { name: string; lock?: boolean; live?: 
       {(form) => (
         <>
           <input name="name" defaultValue={name} disabled={lock === true && form.processing} data-testid="name" />
+          <p data-testid="processing">{String(form.processing)}</p>
           <button
             type="button"
             data-testid="save"
@@ -367,6 +372,152 @@ function ValidatedCreate({ name }: { name: string }) {
       <input name="name" defaultValue={name} data-testid="name" />
       <button type="submit" data-testid="save" />
     </Form>
+  );
+}
+
+/** A file in the data: sent over XHR, with progress. */
+function Uploads() {
+  const form = useForm('profile.update', { name: 'Ada', file: new File(['x'], 'a.txt') });
+  const { progress } = form;
+
+  return (
+    <>
+      <p data-testid="progress">{progress ? `${progress.loaded}/${progress.total}` : 'null'}</p>
+      <button type="button" data-testid="save" onClick={() => void form.submit(callbacks)} />
+    </>
+  );
+}
+
+const thrown = new Error('onSuccess failed');
+/** What `submit()` of `Throws` ended with. */
+let submitted: Promise<void> | undefined;
+
+function Throws() {
+  const form = useForm('profile.update', { name: 'Ada' });
+
+  return (
+    <>
+      <p data-testid="processing">{String(form.processing)}</p>
+      <button
+        type="button"
+        data-testid="save"
+        onClick={() => {
+          submitted = form.submit({
+            ...callbacks,
+            onSuccess: () => {
+              throw thrown;
+            },
+          });
+          submitted.catch(() => {});
+        }}
+      />
+    </>
+  );
+}
+
+function TagsThrows() {
+  return (
+    <Form
+      route="profile.update"
+      data-testid="form"
+      {...callbacks}
+      onSuccess={() => {
+        throw thrown;
+      }}
+    >
+      {(form) => (
+        <>
+          <p data-testid="processing">{String(form.processing)}</p>
+          <button type="submit" data-testid="save" />
+        </>
+      )}
+    </Form>
+  );
+}
+
+function HookValidated({ name }: { name: string }) {
+  const form = useForm('profile.update', { name, address: { city: '' } }, { validate: true });
+
+  return (
+    <>
+      <input
+        data-testid="name"
+        value={String(form.data.name)}
+        onChange={(event) => form.set('name', event.target.value)}
+        onBlur={() => form.validate('name')}
+      />
+      <input
+        data-testid="city"
+        value={(form.data.address as { city: string }).city}
+        onChange={(event) => form.set('address', { city: event.target.value })}
+        onBlur={() => form.validate('address')}
+      />
+      <button type="button" data-testid="save" onClick={() => void form.submit(callbacks)} />
+    </>
+  );
+}
+
+/** `onSuccess` resets the field. */
+function HookValidatedReset({ name }: { name: string }) {
+  const form = useForm('profile.update', { name }, { validate: true });
+
+  return (
+    <>
+      <input
+        data-testid="name"
+        value={String(form.data.name)}
+        onChange={(event) => form.set('name', event.target.value)}
+        onBlur={() => form.validate('name')}
+      />
+      <button
+        type="button"
+        data-testid="save"
+        onClick={() =>
+          void form.submit({
+            ...callbacks,
+            onSuccess: () => {
+              log.push('success');
+              form.reset('name');
+            },
+          })
+        }
+      />
+    </>
+  );
+}
+
+/** Sends again from `onSuccess`, as `Resubmits` does. */
+function HookResubmitsLive({ name }: { name: string }) {
+  const form = useForm('profile.update', { name }, { validate: { on: 'change', debounceMs: 0 } });
+  const again = useRef<(() => void) | undefined>(undefined);
+  const send = () =>
+    void form.submit({
+      ...callbacks,
+      onSuccess: () => {
+        const run = again.current;
+
+        again.current = undefined;
+        run?.();
+      },
+    });
+
+  return (
+    <>
+      <input
+        data-testid="name"
+        value={String(form.data.name)}
+        onChange={(event) => form.set('name', event.target.value)}
+        onBlur={() => form.validate('name')}
+      />
+      <button
+        type="button"
+        data-testid="save"
+        onClick={() => {
+          again.current = send;
+          send();
+        }}
+      />
+    </>
   );
 }
 
@@ -600,6 +751,12 @@ const pages: Record<string, PageComponent> = {
   Validated,
   Optimist,
   OwnUrl,
+  Uploads,
+  Throws,
+  TagsThrows,
+  HookValidated,
+  HookValidatedReset,
+  HookResubmitsLive,
   People,
 };
 const resolve = resolveModulePages(
@@ -632,6 +789,8 @@ beforeEach(() => {
   vi.spyOn(window, 'fetch').mockImplementation(
     (_input, init) =>
       new Promise<Response>((answer, reject) => {
+        // As a browser does: a cancelled request ends.
+        init?.signal?.addEventListener('abort', () => reject(new DOMException('The request was aborted.', 'AbortError')));
         server.push({
           body: init?.body === undefined ? undefined : JSON.parse(String(init.body)),
           answer,
@@ -849,6 +1008,52 @@ describe.each([
     await answer(saved('Mine'));
     await until(() => expect($('pending').textContent).toBe('none'));
   });
+
+  const recent = () => $('recent').textContent;
+  /** A first save, which the form says for two seconds: what follows stays well below that. */
+  const save = async () => {
+    await open();
+    await submit();
+    await answer(saved('Ada'));
+    expect(recent()).toBe('true');
+    log.length = 0;
+  };
+
+  it.each([
+    ['field errors', () => answer(saved('Ada', { errors: { name: ['Taken.'] } }))],
+    ['a conflict', () => answer(saved('Ada', { _conflict: { message: 'Edited by Ada.' } }))],
+    ['a refusal with 403', () => answer(refused(403))],
+    [
+      'a network failure',
+      async () => {
+        await act(async () => server.at(-1)!.fail());
+        await until(() => expect(log).toContain('finish'));
+      },
+    ],
+  ])('no longer says it was saved a moment ago after %s', async (_case, end) => {
+    await save();
+    await submit();
+    await end();
+    expect(recent()).toBe('false');
+  });
+
+  it('no longer says it was saved a moment ago after a declined question', async () => {
+    await save();
+    await click('block');
+    await click('save');
+    await until(() => expect(dialog()?.textContent).toContain('Other unsaved changes.'));
+    await stay();
+    await until(() => expect(log).toEqual(['finish']));
+    expect(recent()).toBe('false');
+  });
+
+  it('still says so while the next submit runs', async () => {
+    await save();
+    await submit();
+    expect(recent()).toBe('true');
+    await answer(saved('Ada'));
+    expect(recent()).toBe('true');
+  });
 });
 
 describe.each([
@@ -977,6 +1182,183 @@ const saveWhileTyping = async (view: string, later: string, saved: Record<string
   await answer(json(page(view, saved)));
   expect(server[0]!.body).toEqual({ name: 'Sent' });
 };
+
+/** An XHR that answers nothing by itself: the test reports progress and ends each upload. */
+class FakeXhr extends EventTarget {
+  static sent: FakeXhr[] = [];
+  readonly upload = new EventTarget();
+  status = 0;
+  statusText = '';
+  responseText = '';
+  responseURL = '';
+
+  open() {}
+  setRequestHeader() {}
+  getAllResponseHeaders() {
+    return `content-type: application/json\r\n${PAGE_HEADER}: ${PROTOCOL_VERSION}\r\n`;
+  }
+
+  abort() {}
+  send() {
+    FakeXhr.sent.push(this);
+  }
+
+  progress(loaded: number) {
+    return act(async () => {
+      this.upload.dispatchEvent(Object.assign(new Event('progress'), { lengthComputable: true, loaded, total: 100 }));
+    });
+  }
+
+  answer(body: object) {
+    Object.assign(this, { status: 200, responseText: JSON.stringify(body), responseURL: 'https://app.test/users/1/edit' });
+
+    return act(async () => void this.dispatchEvent(new Event('load')));
+  }
+}
+
+const finishes = () => log.filter((entry) => entry === 'finish').length;
+
+describe('processing and progress while another submit of the form runs', () => {
+  const processing = () => $('processing').textContent;
+  const saved = (view: string) => json(page(view, { name: 'Ada' }));
+
+  it('keeps processing while a second submit runs that cancelled the first', async () => {
+    await mount(page('Hook', { name: 'Ada' }));
+    await submit();
+    await submit();
+    await until(() => expect(log).toEqual(['finish']));
+    expect(processing()).toBe('true');
+    await act(async () => server[1]!.answer(saved('Hook')));
+    await until(() => expect(finishes()).toBe(2));
+    expect(processing()).toBe('false');
+  });
+
+  it('keeps processing when a second submit is declined while the first runs', async () => {
+    await mount(page('Hook', { name: 'Ada' }));
+    await submit();
+    await click('ask');
+    await until(() => expect(dialog()?.textContent).toContain('Sure?'));
+    await stay();
+    await until(() => expect(log).toEqual(['finish']));
+    expect(processing()).toBe('true');
+    await act(async () => server[0]!.answer(saved('Hook')));
+    await until(() => expect(finishes()).toBe(2));
+    expect(processing()).toBe('false');
+  });
+
+  it('keeps processing until both submits sent with async have ended', async () => {
+    await mount(page('Hook', { name: 'Ada' }));
+    await click('beside');
+    await click('beside');
+    await until(() => expect(server).toHaveLength(2));
+    await act(async () => server[1]!.answer(saved('Hook')));
+    await until(() => expect(finishes()).toBe(1));
+    expect(processing()).toBe('true');
+    await act(async () => server[0]!.answer(saved('Hook')));
+    await until(() => expect(finishes()).toBe(2));
+    expect(processing()).toBe('false');
+  });
+
+  it('keeps processing while a second submit from onSuccess runs', async () => {
+    await mount(page('Resubmits', { name: 'Ada' }));
+    await submit();
+    await act(async () => server[0]!.answer(saved('Resubmits')));
+    await until(() => expect(server).toHaveLength(2));
+    await until(() => expect(finishes()).toBe(1));
+    expect(processing()).toBe('true');
+    await act(async () => server[1]!.answer(saved('Resubmits')));
+    await until(() => expect(finishes()).toBe(2));
+    expect(processing()).toBe('false');
+  });
+
+  it('keeps fields disabled by processing until a second submit from onSuccess has ended', async () => {
+    await mount(page('ResubmitsLocked', { name: 'Ada' }));
+    await submit();
+    await act(async () => server[0]!.answer(saved('ResubmitsLocked')));
+    await until(() => expect(server).toHaveLength(2));
+    await until(() => expect(finishes()).toBe(1));
+    expect(($('name') as HTMLInputElement).disabled).toBe(true);
+    await act(async () => server[1]!.answer(saved('ResubmitsLocked')));
+    await until(() => expect(finishes()).toBe(2));
+    expect(($('name') as HTMLInputElement).disabled).toBe(false);
+  });
+
+  it('ends processing when onSuccess throws (useForm)', async () => {
+    await mount(page('Throws'));
+    await submit();
+    await answer(saved('Throws'));
+    await expect(submitted).rejects.toBe(thrown);
+    expect(processing()).toBe('false');
+  });
+
+  it('ends processing when onSuccess throws (<Form>)', async () => {
+    const reasons: unknown[] = [];
+    const caught = (reason: unknown) => reasons.push(reason);
+
+    process.once('unhandledRejection', caught);
+    await mount(page('TagsThrows'));
+    await submit();
+    await answer(saved('TagsThrows'));
+    await until(() => expect(reasons).toEqual([thrown]));
+    process.off('unhandledRejection', caught);
+    expect(processing()).toBe('false');
+  });
+
+  describe('an upload', () => {
+    let original: typeof XMLHttpRequest;
+
+    beforeEach(() => {
+      FakeXhr.sent = [];
+      original = window.XMLHttpRequest;
+      window.XMLHttpRequest = FakeXhr as unknown as typeof XMLHttpRequest;
+    });
+
+    afterEach(() => {
+      window.XMLHttpRequest = original;
+    });
+
+    const progress = () => $('progress').textContent;
+    const upload = async () => {
+      const before = FakeXhr.sent.length;
+
+      await click('save');
+      await until(() => expect(FakeXhr.sent).toHaveLength(before + 1));
+
+      return FakeXhr.sent[before]!;
+    };
+
+    it('shows the progress of the second upload after the first was cancelled', async () => {
+      await mount(page('Uploads'));
+      const first = await upload();
+
+      await first.progress(40);
+      const second = await upload();
+
+      await second.progress(10);
+      await act(async () => void first.dispatchEvent(new Event('abort')));
+      await until(() => expect(log).toEqual(['finish']));
+      expect(progress()).toBe('10/100');
+      await second.answer(page('Uploads'));
+      await until(() => expect(finishes()).toBe(2));
+      expect(progress()).toBe('null');
+    });
+
+    it('clears the progress of a cancelled upload', async () => {
+      await mount(page('Uploads'));
+      const first = await upload();
+
+      await first.progress(40);
+      expect(progress()).toBe('40/100');
+      const second = await upload();
+
+      await act(async () => void first.dispatchEvent(new Event('abort')));
+      await until(() => expect(log).toEqual(['finish']));
+      expect(progress()).toBe('null');
+      await second.answer(page('Uploads'));
+      await until(() => expect(finishes()).toBe(2));
+    });
+  });
+});
 
 describe('what a successful submit of <Form> saves', () => {
   it.each([
@@ -1348,7 +1730,7 @@ describe('what a successful submit of <Form> saves', () => {
   });
 });
 
-describe('<Form validate> after a submit', () => {
+describe('a validating form after a submit', () => {
   /** The live checks asked for so far, by the fields they name. */
   let checks: string[];
 
@@ -1366,7 +1748,7 @@ describe('<Form validate> after a submit', () => {
     });
   });
 
-  const leave = () => act(async () => void $('name').dispatchEvent(new FocusEvent('focusout', { bubbles: true })));
+  const leave = (id = 'name') => act(async () => void $(id).dispatchEvent(new FocusEvent('focusout', { bubbles: true })));
   /** Long enough for a check that was going to be asked: its code loads on the form's first use. */
   const settle = () => act(async () => void (await new Promise((resolve) => setTimeout(resolve, 50))));
   const save = async (props: Record<string, unknown>) => {
@@ -1442,5 +1824,63 @@ describe('<Form validate> after a submit', () => {
     await save({ name: 'Ada', errors: { name: ['Taken.'] } });
     await leave();
     await until(() => expect(checks).toEqual(['name']));
+  });
+
+  /** `useForm`: sends `Mine`, types into `id` while the request is under way, answers with a success. */
+  const saveHookWhileTyping = async (view: string, id: string) => {
+    await mount(page(view, { name: 'Ada' }));
+    await type(id, 'Mine');
+    await submit();
+    await type(id, 'Later');
+    await answer(json(page(view, { name: 'Ada' })));
+    expect(log).toEqual(['success', 'finish']);
+  };
+
+  it('checks a field typed into during the request when it is left after the success (useForm)', async () => {
+    await saveHookWhileTyping('HookValidated', 'name');
+    await leave();
+    await until(() => expect(checks).toEqual(['name']));
+  });
+
+  it('checks a nested field typed into during the request when it is left after the success (useForm)', async () => {
+    await saveHookWhileTyping('HookValidated', 'city');
+    await leave('city');
+    await until(() => expect(checks).toEqual(['address']));
+  });
+
+  it('asks nothing when a saved field is left (useForm)', async () => {
+    await mount(page('HookValidated', { name: 'Ada' }));
+    await type('name', 'Mine');
+    await submit();
+    await answer(json(page('HookValidated', { name: 'Ada' })));
+    await leave();
+    await settle();
+    expect(log).toEqual(['success', 'finish']);
+    expect(checks).toEqual([]);
+  });
+
+  it('asks nothing when a field typed into during the request that onSuccess resets is left (useForm)', async () => {
+    await saveHookWhileTyping('HookValidatedReset', 'name');
+    expect(value('name')).toBe('Ada');
+    await leave();
+    await settle();
+    expect(checks).toEqual([]);
+  });
+
+  it('never checks beside a second submit from onSuccess, and checks once that one failed (useForm)', async () => {
+    await mount(page('HookResubmitsLive', { name: 'Ada' }));
+    await submit();
+    await type('name', 'Later');
+    await settle();
+    await act(async () => server[0]!.answer(json(page('HookResubmitsLive', { name: 'Ada' }))));
+    await until(() => expect(server).toHaveLength(2));
+    const asked = checks.length;
+
+    await settle();
+    expect(checks).toHaveLength(asked);
+    await act(async () => server[1]!.fail());
+    await until(() => expect(finishes()).toBe(2));
+    await leave();
+    await until(() => expect(checks).toHaveLength(asked + 1));
   });
 });

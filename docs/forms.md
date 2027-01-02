@@ -107,7 +107,7 @@ A field whose rule is `r.boolean()` or `r.accepted()` holds a `boolean` in the f
 | `reset(...fields)` | Back to the first values, all fields or some. |
 | `processing` | The request is under way. |
 | `progress` | How far the upload of a request with files is, or `null`. |
-| `wasSuccessful`, `recentlySuccessful` | The last submit succeeded, and it did less than two seconds ago, for a short "Saved." |
+| `wasSuccessful`, `recentlySuccessful` | The last submit succeeded, and it did less than two seconds ago, for a short "Saved." A submit that does not save clears both. |
 | `submit(options)` | Sends the form with the route's method to its URL. |
 | `method`, `url` | Where it goes. |
 
@@ -156,6 +156,8 @@ so a button can decide a value and send it in one go (no `setTimeout` or `flushS
 (`form.set('a', 1); form.setData({ ...form.data, b: 2 })` drops `a`).
 
 `onError` gets the first message per field. `onFinish` runs after every submit, whether it succeeded, failed or was cancelled.
+Sending a `useForm` form again cancels the request that is still running, unless one of the two was sent with
+[`async`](navigation.md#link-options). `processing` stays `true` until no request of the form is left.
 After a successful submit, what was sent becomes where the form starts, so it is no longer dirty, together with what `onSuccess`
 and `onFinish` changed (a `reset()`, a `setData()`). An edit made while the request was under way was not sent: it stays
 dirty, and the guard still asks.
