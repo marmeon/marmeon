@@ -647,7 +647,8 @@ const UNDONE = [
     ending: 'down',
   },
   {
-    sign: 'taken back because the count of failed sign-ins cannot be cleared',
+    // The real `clearAccount()` never rejects: the stand-in pins that the guard is noted last.
+    sign: 'taken back by an error while it is being completed',
     second: (spy: FactorsSpy) => {
       vi.spyOn(SignInThrottle.prototype, 'clearAccount').mockRejectedValueOnce(new Error('down'));
 
