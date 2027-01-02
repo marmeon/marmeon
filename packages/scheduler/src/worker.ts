@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Clock, Logger, Redactor } from '@marmeon/core';
-import { shownFor } from '@marmeon/core/internal';
+import { namedMessageOf, shownFor } from '@marmeon/core/internal';
 import type { Scheduler, TaskRun } from './scheduler.ts';
 import { MINUTE, minuteOf } from './time.ts';
 
@@ -73,10 +73,8 @@ export class ScheduleWorker {
       } catch (caught) {
         // The tick could not read its last tick time (the cache is down, say), so nothing started; the next tick decides from what the cache
         // holds and the minutes this process ticked.
-        const error = shownFor(caught) ?? caught;
-
         this.#logger.error('The scheduler could not tick', {
-          exception: this.#redactor.text(error instanceof Error ? `${error.name}: ${error.message}` : String(error)),
+          exception: this.#redactor.text(namedMessageOf(shownFor(caught) ?? caught)),
         });
       }
     }

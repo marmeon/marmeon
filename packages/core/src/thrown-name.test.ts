@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { errorOf, isThrown, messageOf, stackOf, thrownName } from './thrown-name.ts';
+import { errorOf, isThrown, messageOf, namedMessageOf, stackOf, thrownName } from './thrown-name.ts';
 
 class QuotaError extends RangeError {}
 
@@ -105,6 +105,35 @@ describe('messageOf', () => {
     { what: 'an error whose message getter throws', thrown: unreadable(), text: 'RangeError' },
   ])('gives a string for $what', ({ thrown, text }) => {
     expect(messageOf(thrown)).toBe(text);
+  });
+});
+
+describe('namedMessageOf', () => {
+  const revoked = () => {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+
+    revoke();
+
+    return proxy;
+  };
+
+  it.each([
+    { what: 'an error', thrown: () => new Error('said'), text: 'Error: said' },
+    { what: 'an assigned name', thrown: () => Object.assign(new Error('said'), { name: 'Custom' }), text: 'Custom: said' },
+    { what: 'a string', thrown: () => 'said', text: 'said' },
+    { what: 'null', thrown: () => null, text: 'null' },
+    { what: 'an object without a prototype', thrown: () => Object.create(null) as unknown, text: 'an error' },
+    { what: 'an error whose message getter throws', thrown: unreadable, text: 'RangeError' },
+    {
+      what: 'an error whose name getter throws',
+      thrown: () => Object.defineProperty(new Error('said'), 'name', { get: boom }),
+      text: 'Error',
+    },
+    { what: 'a message that is a Symbol', thrown: () => Object.assign(new Error(), { message: Symbol('said') }), text: 'Error' },
+    { what: 'a revoked Proxy', thrown: revoked, text: 'an error' },
+  ])('gives a string for $what', ({ thrown, text }) => {
+    // The factory's value is not handed to `it.each` or `expect`: their printers would read it.
+    expect(namedMessageOf(thrown())).toBe(text);
   });
 });
 
