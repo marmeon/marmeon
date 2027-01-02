@@ -1659,6 +1659,15 @@ describe('what keepShown registers', () => {
     return token;
   };
 
+  it('takes thousands of long messages that differ only at their end', { timeout: 5_000 }, () => {
+    // Kept whole, each would be compared with the others to its last character, which takes far longer than the timeout.
+    const query = 'select 1, '.repeat(1_800);
+    const failed = Array.from({ length: 4_000 }, (_, index) => new Error(`${query}params: ${String(index).padStart(6, '0')}`));
+    const error = new AggregateError([new TokenError(), ...failed], 'import failed');
+
+    expect(text(shownError('test.encrypted', true, error))).toContain('import failed');
+  });
+
   it('counts a long message as quoted where its start appears, without searching for all of it', () => {
     // Searching a text for all of this message takes seconds: the run matches long, everywhere.
     const message = `${'a'.repeat(20_000)}b${'a'.repeat(20_000)}`;

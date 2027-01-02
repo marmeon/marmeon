@@ -229,7 +229,7 @@ property counts.
 An error around such an error keeps its name, its own `code` and `status`, and its text, but none of its other properties. Its text
 is left out when it quotes the message of the error with the issues, or of an error that one holds. Of a message longer than
 250 characters, its first 250 are enough. The queue does not find another part of it that your code copies into another error.
-In a very large error, a text inside may be left out although it quotes nothing.
+In a very large error, any text may be left out although it quotes nothing, also that of the error itself.
 
 The queue looks 10 levels and 1000 objects far. An error that holds more is treated like one around an error with issues. When
 something beyond the limits is no error, or is an error that holds others, the queue cannot check any text against it. Every error
@@ -253,7 +253,7 @@ The framework shows an error object that an encrypted job failed with reduced fr
 covers an error with issues, and one that holds such an error. It also applies when a subscriber of a channel throws the
 object, when you pass it to `ErrorReports`, or when another job or a request throws it. Where the shown text names the fields,
 it names the first job. The errors with issues inside it are shown reduced too, and so is any other error inside it whose text
-quotes one. An error that neither has issues nor holds an error with issues keeps its text, also for an encrypted job.
+quotes one, or that an error with issues holds. Within the limits above, any other error keeps its text, also for an encrypted job.
 
 A job that is not encrypted keeps the text of its own errors in its log lines, in `failed_jobs`, on the channels and in its
 span. In a worker, the error reporters name the fields. On `sync`, the error reaches them as it is, and only the log line of a

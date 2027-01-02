@@ -3329,7 +3329,7 @@ export function shownError(job: string, encrypted: boolean, error: unknown): unk
 
 /** The errors whose stand-in a plain job made: it keeps their own text, so it answers no question of an encrypted one. */
 const plainMarks = new WeakSet<object>();
-/** The errors a plain job found quoting a left-out one: an encrypted job, whose search may not meet that one, leaves them out. */
+/** The errors a plain job found quoting a left-out one: an encrypted job, whose search may not meet that one, leaves out their text. */
 const quotingErrors = new WeakSet<object>();
 
 /** What already stands for `error`, for an `encrypted` job or a plain one. */
@@ -3409,7 +3409,7 @@ function withoutValues(job: string, error: unknown, encrypted: boolean, keep = f
   const seen = new Set<unknown>();
   /** What the left-out errors hold, and the walk did not meet. */
   const inside = new Set<unknown>();
-  /** The messages of the errors left out: another error may quote one. */
+  /** The start of each message of the errors left out: another error may quote one. Whole ones would be compared to their end. */
   const quoted = new Set<string>();
   /** A message that may be quoted cannot be read or is not looked for, so no text can be checked. */
   let unchecked = false;
@@ -3420,7 +3420,7 @@ function withoutValues(job: string, error: unknown, encrypted: boolean, keep = f
   /** Asked once the search is over. With the budget used up, a text counts as quoting. */
   const quotes = (text: string): boolean => {
     if (unchecked) return true;
-    compared ??= [...quoted].map((message) => message.slice(0, COMPARED_LENGTH));
+    compared ??= [...quoted];
     // 50: what a look into even an empty text costs.
     budget -= compared.length * (text.length + 50);
 
@@ -3435,7 +3435,7 @@ function withoutValues(job: string, error: unknown, encrypted: boolean, keep = f
       // The message, and what a text that takes the object in would say. Without a message that is the name alone, which every
       // stack holds.
       for (const text of [own, own === '' && whole === name ? '' : whole])
-        if (text !== '' && text !== '[object Object]') quoted.add(text);
+        if (text !== '' && text !== '[object Object]') quoted.add(text.slice(0, COMPARED_LENGTH));
     } catch {
       unchecked = true;
     }
@@ -3626,7 +3626,6 @@ function withoutValues(job: string, error: unknown, encrypted: boolean, keep = f
 
   try {
     search();
-    // First, so that the text of the error itself, which the log and `failed_jobs` show, is the last to go.
     const reduced = found ? standIn(rebuild(error as object, new Set())) : error;
 
     if (keep) {
