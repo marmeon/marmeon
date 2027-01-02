@@ -849,6 +849,90 @@ describe.each(drivers)('relations on %s', (driver) => {
       expect(loaded).toEqual(lists((title) => ({ title, tag: title, one: 1 })));
     });
 
+    it('reads the outer row where the order of one row holds a query that reads it', async () => {
+      const id = await insert('articles', { user_id: owners[1]!, title: 'b2' });
+
+      try {
+        // 1 beside the article's own user and 10 beside any other, so the row before would put `b2` first.
+        const weight = (eb: any) =>
+          eb
+            .selectFrom('articles as own')
+            .whereRef('own.user_id', '=', 'users.id')
+            .select(sql`case when min(own.user_id) = articles.user_id then 1 else 10 end`.as('weight'));
+        const loaded = await (db as Kysely<any>)
+          .selectFrom('users')
+          .select('users.id')
+          .where('users.id', 'in', owners)
+          .orderBy('users.id')
+          .withRelation('article', { ...relation, one: true }, (q: any) =>
+            q.select(['articles.title', 'users.id as owner']).orderBy((eb: any) => sql`${eb.ref('articles.id')} * ${weight(eb)}`),
+          )
+          .execute();
+
+        expect(loaded.map((user: any) => user.article)).toEqual(oldest.map((title, i) => ({ title, owner: owners[i] })));
+      } finally {
+        await db.deleteFrom('articles').where('id', '=', id).execute();
+      }
+    });
+
+    // SQLite and Postgres take no `having` without a group.
+    it.runIf(driver === 'mysql')('keeps the rows where having() reads the outer column (only MySQL takes it)', async () => {
+      const loaded = await load((q) =>
+        q
+          .select(['articles.title', 'articles.user_id', 'users.id as owner', sql`concat('u', users.id)`.as('tag')])
+          .having(sql`users.id = articles.user_id`)
+          .orderBy('articles.id'),
+      );
+
+      // The tag is not compared: read again beside a bare column it is the row before's, as `having()` keeps the column.
+      expect(loaded.map((articles: any) => articles.map(({ title, owner }: any) => ({ title, owner })))).toEqual(
+        lists((title, i) => ({ title, owner: owners[i] })),
+      );
+    });
+
+    it.runIf(driver === 'mysql').each([
+      ['an own column whose name holds it', sql<boolean>`articles.user_id > 0`],
+      ['another own column', sql<boolean>`articles.id > 0`],
+      ['a query of its own', sql<boolean>`(select 1) = 1`],
+    ])('reads the outer row beside a having() of %s', async (_label, condition) => {
+      const loaded = await load((q) =>
+        q
+          .select((eb: any) => ['articles.title', 'articles.id', 'articles.user_id', 'users.id as owner', first(eb)])
+          .having(condition)
+          .orderBy('articles.id'),
+      );
+
+      expect(
+        loaded.map((articles: any) => articles.map(({ title, owner, first: read }: any) => ({ title, owner, first: read }))),
+      ).toEqual(own());
+    });
+
+    it.runIf(driver === 'mysql').each([
+      ['a reference', (eb: any) => eb('users.id', '=', eb.ref('articles.user_id'))],
+      ['raw text with blanks', () => sql<boolean>`"users" . id = articles.user_id`],
+      ['sql.ref()', () => sql<boolean>`${sql.ref('users.id')} = articles.user_id`],
+      ['sql.id()', () => sql<boolean>`${sql.id('users', 'id')} = articles.user_id`],
+    ])('leaves the column bare where having() names it by %s', (_label, condition) => {
+      const { sql: compiled } = query((q) =>
+        q.select((eb: any) => ['articles.title', 'users.id as owner', first(eb)]).having(condition),
+      ).compile();
+
+      expect(compiled).toContain('`users`.`id` as `owner`');
+      expect(compiled).not.toContain('coalesce(`users`.`id`)');
+    });
+
+    it.runIf(driver === 'mysql')('takes no plain column of the order for a reader', () => {
+      const { sql: compiled } = (db as Kysely<any>)
+        .selectFrom('users')
+        .select('users.id')
+        .withRelation('article', { ...relation, one: true }, (q: any) =>
+          q.select(['articles.title', 'users.balance']).orderBy('users.balance'),
+        )
+        .compile();
+
+      expect(compiled).not.toContain('coalesce(`users`.`balance`)');
+    });
+
     it('orders a distinct relation by the outer column it reads again', async () => {
       const loaded = await load((q) =>
         q

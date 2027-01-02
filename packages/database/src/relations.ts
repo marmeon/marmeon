@@ -1358,16 +1358,52 @@ function readsColumn(node: unknown, of: NamedColumn, relations: ReadonlySet<Oper
   return Object.values(node).some((value) => readsColumn(value, of, relations));
 }
 
+/** Whether `node` names the column `of` for certain: its table and column, or for one without a table the column alone. */
+function namesColumn(node: unknown, of: NamedColumn): boolean {
+  if (node === null || typeof node !== 'object') return false;
+  if (Array.isArray(node)) return node.some((item) => namesColumn(item, of));
+
+  const operation = node as OperationNode;
+
+  if (ValueNode.is(operation)) return false;
+  if (ReferenceNode.is(operation) && ColumnNode.is(operation.column)) {
+    return operation.table?.table.identifier.name === of.ref && operation.column.column.name === of.column;
+  }
+
+  if (RawNode.is(operation) && of.ref !== undefined) {
+    const name = (part: string) => `[\`"]?${part.replace(/[$()*+.?[\\\]^{|}]/g, '\\$&')}[\`"]?`;
+    const qualified = new RegExp(`(?<![\\p{L}\\p{N}_$])${name(of.ref)}\\s*\\.\\s*${name(of.column)}(?![\\p{L}\\p{N}_$])`, 'u');
+
+    return qualified.test(rawText(operation, 'mysql'));
+  }
+
+  return Object.values(node).some((value) => namesColumn(value, of));
+}
+
+/** Whether `node` is or holds a query or raw SQL. */
+function holdsSql(node: unknown): boolean {
+  if (node === null || typeof node !== 'object') return false;
+  if (Array.isArray(node)) return node.some(holdsSql);
+
+  const operation = node as OperationNode;
+
+  if (ValueNode.is(operation)) return false;
+
+  return RawNode.is(operation) || SelectQueryNode.is(operation) || Object.values(node).some(holdsSql);
+}
+
 /**
  * Security invariant, MySQL only: a bare column of an outer row in the relation's own select list is what MySQL hands a nested query
  * of that list that reads it, with the value of the row before — another owner's rows. `coalesce()` of the one value is the same
  * value, not the column, and for a column of an outer row one value for the whole list, so it changes no order. An unqualified column
  * of an own source with unknown columns, whose name a source around has, is taken for an outer one: qualify it. Only what another
- * selection reads is wrapped, since `coalesce()` changes what a `bit` holds in JSON, and the type number of a `binary`. In the order
- * of the position a window takes no outer column, so there each item that is exactly a column of another table is wrapped. Not
- * covered: raw SQL that reads a selection by its alias; a derived table or a lateral join of the app inside a callback, which is sent
- * as written; an own source under the name of an outer table; an outer column without its table when no source around is known to
- * have it; and raw text that is more than the column to us but not to MySQL (`(select users.id limit 1)`, `+users.id`, `/*! … *\/`).
+ * selection, or a query or raw SQL of the order, reads is wrapped, since `coalesce()` changes what a `bit` holds in JSON, and the
+ * type number of a `binary`. In the order of the position a window takes no outer column, so there each item that is exactly a column
+ * of another table is wrapped. Not covered: raw SQL that reads a selection by its alias; a derived table or a lateral join of the app
+ * inside a callback, which is sent as written; an own source under the name of an outer table; an outer column without its table when
+ * no source around is known to have it; a callback whose `having()` names the column, where the list keeps it bare as written, since
+ * wrapping would change which rows pass; and raw text that is more than the column to us but not to MySQL (`(select users.id limit
+ * 1)`, `+users.id`, `/*! … *\/`).
  */
 function ownColumns(
   query: OperationNode,
@@ -1414,7 +1450,14 @@ function ownColumns(
     const column = name === undefined ? undefined : bareColumn(node, relations);
 
     if (!column || !isOuter(column, own, unnamed, around, kinds)) return item;
-    if (!list.some((other) => other !== item && readsColumn(other.selection, column, relations))) return item;
+    const reads = (reader: unknown) => readsColumn(reader, column, relations);
+
+    // Wrapped, the column would change which rows `having()` lets pass.
+    if (namesColumn(query.having, column)) return item;
+    // A plain column of the order reads nothing.
+    const ordered = query.orderBy?.items.some(({ orderBy }) => holdsSql(orderBy) && reads(orderBy));
+
+    if (!ordered && !list.some((other) => other !== item && reads(other.selection))) return item;
     changed = true;
 
     return SelectionNode.create(
