@@ -168,6 +168,8 @@ Two things do not run on MySQL. `marmeon db:query` and the database query of the
 search stops the start with [Q9](errors.md#server-error-codes); use [Meilisearch](full-text-search.md#meilisearch) there. A MariaDB server is refused with `D28`
 whichever way the app selects MySQL.
 
+Some queries you write yourself give wrong rows on MySQL without an error. [Queries MySQL answers wrongly](queries.md#queries-mysql-answers-wrongly) lists them, and what to write instead.
+
 Marmeon supports MySQL 8.4, the long-term-support release, and MySQL 9 (9.7); its tests run against both. A newer server is not refused. MariaDB is not supported, and neither are TiDB and Vitess:
 they speak the protocol but are other databases. Every new connection reads the server's version and refuses one that is not
 supported with `D28`, and closes it:
