@@ -33,7 +33,7 @@ export interface SendInit {
 }
 
 /**
- * How a response is read: `replace` the entry on a 409, report a 5xx (`failed`), the guards a full load may pass (`consented`),
+ * How a response is read: `replace` the entry on a 409, report a 5xx or the server's error page for a write (`failed`), the guards a full load may pass (`consented`),
  * and whether the browser may load another document for it (`leave`).
  * @internal
  */
@@ -68,6 +68,7 @@ export interface PlaceOptions {
  */
 export type FeatureEvent =
   | 'write'
+  | 'reported'
   | 'send'
   | 'unload'
   | 'started'
@@ -184,7 +185,7 @@ export interface FeatureHost {
   ): Promise<PageObject | undefined>;
   /** Sends with the page headers (version, once props). */
   send(url: string, init: SendInit, onProgress?: (progress: VisitProgress) => void): Promise<Response>;
-  /** The page object of a response — undefined when there is none to show (a full load took over, a 5xx). */
+  /** The page object of a response — undefined when there is none to show (a full load took over, a 5xx, a refused write). */
   read(response: Response, options: ReadOptions, visit: Visit, callbacks: VisitCallbacks): Promise<PageObject | undefined>;
   /** A page object fetched in the background, silently — undefined for anything else. A 409 still changes the document. */
   fetchPage(url: string, headers: Record<string, string>, signal: AbortSignal): Promise<PageObject | undefined>;

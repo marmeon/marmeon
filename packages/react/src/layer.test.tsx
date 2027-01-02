@@ -1,7 +1,14 @@
 // @vitest-environment happy-dom
 // @vitest-environment-options { "url": "https://app.test/users/1" }
 import type { RouteManifest } from '@marmeon/http/page';
-import { LAYER_CLOSE_HEADER, PAGE_HEADER, REGION_HEADER, type PageObject, PROTOCOL_VERSION } from '@marmeon/http/protocol';
+import {
+  ERROR_HEADER,
+  LAYER_CLOSE_HEADER,
+  PAGE_HEADER,
+  REGION_HEADER,
+  type PageObject,
+  PROTOCOL_VERSION,
+} from '@marmeon/http/protocol';
 import { Suspense, act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToString } from 'react-dom/server';
@@ -15,6 +22,7 @@ import { Link } from './link.tsx';
 import { resolveModulePages, type PageComponent } from './pages.ts';
 import { loadView } from './views.ts';
 import { loadHistoryFallback } from '@marmeon/http/client/adapter';
+import { until } from './test-helpers/settle.ts';
 
 // happy-dom has no Navigation API: the History fallback — as createMarmeonApp loads it in such a browser.
 const HISTORY = [await loadHistoryFallback()];
@@ -428,6 +436,42 @@ describe('Layers in React', () => {
     expect($('[data-testid="field"]')).toBe(field);
     expect(field.value).toBe('A');
     expect(dialogs()).toHaveLength(1);
+  });
+
+  it('a refused form inside the layer keeps it and its input, with the error page over it — closing that leaves the layer', async () => {
+    const saving = server;
+    const refusal = {
+      component: 'system/errors/Error',
+      props: { status: 403, title: 'Forbidden', message: 'Refused.', exception: null },
+      url: '/users/1',
+      version: null,
+    };
+
+    server = (url, init) =>
+      init.method === 'PUT'
+        ? new Response(JSON.stringify(refusal), {
+            status: 403,
+            headers: { [PAGE_HEADER]: PROTOCOL_VERSION, [ERROR_HEADER]: '1' },
+          })
+        : saving(url, init);
+    await mount(page('Profile', '/users/1', { name: 'Ada' }));
+    await wait();
+    await click('[data-testid="edit"]');
+    await wait();
+    const field = $('[data-testid="field"]') as HTMLInputElement;
+
+    field.value = 'Mine';
+    await click('[data-testid="save"]');
+    await until(() => expect($('dialog[data-marmeon-failure="server"]')?.textContent).toContain('Forbidden'));
+    expect(dialogs()).toHaveLength(1);
+    expect($('[data-testid="field"]')).toBe(field);
+    expect(field.value).toBe('Mine');
+
+    await click('dialog[data-marmeon-failure="server"] button[aria-label="Close"]');
+    expect($('dialog[data-marmeon-failure="server"]')).toBeNull();
+    expect(dialogs()).toHaveLength(1);
+    expect($('[data-testid="field"]')).toBe(field);
+    expect(field.value).toBe('Mine');
   });
 
   it('a form inside the layer shows its optimistic patch while it is sent — the layer’s, gone when the answer lands', async () => {

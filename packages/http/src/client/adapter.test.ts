@@ -14,6 +14,7 @@ import type { RegionResult } from '../page.ts';
 import {
   ACTION_HEADER,
   ACTION_REDIRECT_HEADER,
+  ERROR_HEADER,
   FLASH_HEADER,
   LOCATION_HEADER,
   PAGE_HEADER,
@@ -1191,6 +1192,47 @@ describe('a UI adapter on the client core alone (no UI framework)', () => {
     expect(new Set(ids).size).toBe(4);
     expect(sent[0]!.headers['x-app']).toBe('yes');
     lifts.forEach((lift) => lift());
+    stop();
+  });
+
+  it('submits a plain form the server refused: nothing known, dirty still — a conflict and an app’s own 402 page as ever', async () => {
+    let answer = { status: 200, marked: false, props: {} as Record<string, unknown> };
+
+    window.fetch = (async () => {
+      const response = respond(page('users/Show', '/users/1/edit', answer.props), answer.status);
+
+      if (answer.marked) response.headers.set(ERROR_HEADER, '1');
+
+      return response;
+    }) as typeof fetch;
+    window.history.replaceState(null, '', '/users/1/edit');
+    serverRenderedDocument(page('users/Show', '/users/1/edit', {}));
+    const root = await rootElement('app');
+    const navigator = new Navigator({
+      features: [historyFallback],
+      initialPage: readInitialPage(),
+      render: async (next) => void (root.textContent = next.component),
+    });
+    const stop = navigator.start();
+    let dirty = true;
+    const own = { message: 'Own unsaved changes.', active: () => dirty };
+    const submit = async () => {
+      const result = await submitForm((url, visit) => navigator.visit(url, visit), '/users/1', { method: 'put', data: {} }, own);
+
+      if (result?.kind === 'saved') dirty = false;
+
+      return result;
+    };
+
+    answer = { status: 403, marked: true, props: {} };
+    expect(await submit()).toBeUndefined();
+    expect(dirty).toBe(true);
+    answer = { status: 409, marked: false, props: { _conflict: { message: 'Stale.' } } };
+    expect(await submit()).toMatchObject({ kind: 'conflict' });
+    expect(dirty).toBe(true);
+    answer = { status: 402, marked: false, props: {} };
+    expect(await submit()).toEqual({ kind: 'saved', errors: {} });
+    expect(dirty).toBe(false);
     stop();
   });
 

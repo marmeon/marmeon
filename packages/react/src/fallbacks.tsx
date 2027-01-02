@@ -106,7 +106,7 @@ export function Rethrow({ error }: { error: unknown }): never {
 
 /**
  * What a failed visit shows, over the page (which stays, with whatever was typed into it): the server could not be reached — a
- * notice; a 5xx — the server's error page in a dialog (`failure.tsx`).
+ * notice; an answer of the server (a 5xx, a refused write, no page) — its error page in a dialog (`failure.tsx`).
  */
 export function VisitFailure({
   failure,

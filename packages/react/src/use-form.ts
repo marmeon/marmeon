@@ -299,8 +299,8 @@ void optionKeysComplete;
 
 /**
  * How a form is sent — the visit's callbacks: `onError` gets the *validation* errors
- * (here the first message per field), `onException` a request that failed (offline, 5xx, an answer that is no page — the app also shows it over
- * the page), and `onFinish` runs after every submit.
+ * (here the first message per field), `onException` a request that failed (offline, 5xx, a write the server refused, an answer that is no page —
+ * the app also shows it over the page), and `onFinish` runs after every submit.
  */
 export interface FormSubmitOptions<C = unknown> extends Omit<
   VisitOptions,

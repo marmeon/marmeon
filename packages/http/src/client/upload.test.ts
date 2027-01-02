@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { PAGE_HEADER, PROTOCOL_VERSION } from '../protocol.ts';
+import { ERROR_HEADER, PAGE_HEADER, PROTOCOL_VERSION } from '../protocol.ts';
 import { boot, FakeWindow, ORIGIN, page, pageResponse } from './test-window.ts';
 
 /** An XHR that records what it sent and answers with a page. */
-function fakeXhr(sent: string[]) {
+function fakeXhr(sent: string[], status = 200, headers = '') {
   return class FakeXhr extends EventTarget {
     readonly upload = new EventTarget();
     status = 0;
@@ -17,14 +17,14 @@ function fakeXhr(sent: string[]) {
 
     setRequestHeader() {}
     getAllResponseHeaders() {
-      return `content-type: application/json\r\n${PAGE_HEADER}: ${PROTOCOL_VERSION}\r\n`;
+      return `content-type: application/json\r\n${PAGE_HEADER}: ${PROTOCOL_VERSION}\r\n${headers}`;
     }
 
     abort() {}
     send() {
       sent.push(`xhr ${this.#url}`);
       Object.assign(this, {
-        status: 200,
+        status,
         responseText: JSON.stringify(page('/a', { uploaded: true })),
         responseURL: `${ORIGIN}/a`,
       });
@@ -65,6 +65,19 @@ describe('uploads with progress load their code on first use', () => {
     await navigator.visit('/a', { method: 'post', data: upload() });
     expect(sent).toEqual(['xhr https://app.test/a']);
     expect(visible().props).toEqual({ uploaded: true });
+  });
+
+  it('an upload the server refused with its error page is an exception: the mark reaches the client over XHR', async () => {
+    const win = new FakeWindow(`${ORIGIN}/a`);
+
+    win.XMLHttpRequest = fakeXhr([], 413, `${ERROR_HEADER}: 1\r\n`);
+    const { navigator, shown } = boot(win, page('/a'));
+    const statuses: unknown[] = [];
+
+    navigator.on('exception', (exception) => statuses.push(exception.type === 'server' && exception.status));
+    expect(await navigator.visit('/a', { method: 'post', data: upload(), onProgress: () => {} })).toBeUndefined();
+    expect(statuses).toEqual([413]);
+    expect(shown).toEqual([]);
   });
 
   it('a chunk that cannot load sends the upload with fetch — without progress, never not at all', async () => {

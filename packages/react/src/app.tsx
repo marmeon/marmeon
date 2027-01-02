@@ -529,7 +529,7 @@ interface Current {
  *
  * A page that throws while rendering shows the app's error page inside its layouts (after one fresh copy of its props) — or
  * the `error` of the nearest layout that has one, inside that layout;
- * a visit that fails (offline, 5xx) leaves the page as it is and shows the failure over it.
+ * a visit that fails (offline, 5xx, a write the server refused) leaves the page as it is and shows the failure over it.
  */
 export function MarmeonApp({
   initialPage,

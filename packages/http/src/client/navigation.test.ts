@@ -1,4 +1,12 @@
-import { LOCATION_HEADER, PAGE_HEADER, RELOAD_HEADER, type PageObject, PROTOCOL_VERSION } from '../protocol.ts';
+import {
+  CONFLICT_HEADER,
+  ERROR_HEADER,
+  LOCATION_HEADER,
+  PAGE_HEADER,
+  RELOAD_HEADER,
+  type PageObject,
+  PROTOCOL_VERSION,
+} from '../protocol.ts';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { isHistoryState, mergePage, Navigator, type VisitError } from './navigation.ts';
 import type { PatchTarget } from './optimistic.ts';
@@ -1385,6 +1393,106 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
       expect(seen[0]).toEqual(pageInfo(page('/b')));
     });
 
+    /** A page answered with `status`; `marked` as the server marks its exception handler's page on the answer to a write. */
+    const answered = (next: PageObject, status: number, marked = true) =>
+      new Response(JSON.stringify(next), {
+        status,
+        headers: { [PAGE_HEADER]: PROTOCOL_VERSION, ...(marked ? { [ERROR_HEADER]: '1' } : {}) },
+      });
+    const errorPage = (status: number) => page('/b', { status, title: 'Refused' }, 'system/errors/Error');
+
+    it.each([403, 404, 413, 419, 429])(
+      'reports a write the server refused with its error page (%i) as an exception — nothing of it is placed',
+      async (status) => {
+        const win = new FakeWindow(`${ORIGIN}/a`);
+
+        win.handler = () => answered(errorPage(status), status);
+        const { navigator, shown } = boot(win, page('/a'));
+        const { events, errors } = record(navigator);
+
+        await expect(navigator.visit('/b', { method: 'post', data: { name: 'Ada' } })).resolves.toBeUndefined();
+        expect(events).toEqual(['start post /b', 'exception server', 'finish /b']);
+        expect(errors[0]).toMatchObject({ type: 'server', status, page: pageInfo(errorPage(status)), html: undefined });
+        expect(shown).toEqual([]);
+        expect(win.entries.map((entry) => entry.url)).toEqual([`${ORIGIN}/a`]);
+        expect(win.loads).toEqual([]);
+      },
+    );
+
+    it('fires the flash message of a refused write once', async () => {
+      const win = new FakeWindow(`${ORIGIN}/a`);
+      const toast = { id: 'm', key: 'toast', data: { message: 'No.' } };
+
+      win.handler = () => answered({ ...errorPage(403), flash: [toast] as never }, 403);
+      const { navigator } = boot(win, page('/a'));
+      const fired: string[] = [];
+      const { events } = record(navigator);
+
+      navigator.on('flash', (flash) => fired.push(flash.id));
+      await navigator.visit('/b', { method: 'post' });
+      await settle();
+      expect(events).toEqual(['start post /b', 'exception server', 'finish /b']);
+      expect(fired).toEqual(['m']);
+    });
+
+    it('a 403 error page to a POST without the mark (older server) lands as a page with success, as today', async () => {
+      const win = new FakeWindow(`${ORIGIN}/a`);
+
+      win.handler = () => answered(errorPage(403), 403, false);
+      const { navigator, visible } = boot(win, page('/a'));
+      const { events } = record(navigator);
+
+      await navigator.visit('/b', { method: 'post' });
+      expect(events).toEqual(['start post /b', 'success /b', 'finish /b']);
+      expect(visible().component).toBe('system/errors/Error');
+    });
+
+    it.each([
+      ['an unmarked 402 page', 'post', 402, {}, false, 'success /b'],
+      ['an unmarked 409 page', 'post', 409, {}, false, 'success /b'],
+      ['a marked page with errors', 'post', 422, { errors: { name: ['Taken.'] } }, true, 'error name'],
+      ['a marked page with a conflict', 'post', 409, { _conflict: { message: 'Stale.' } }, true, 'success /b'],
+      ['a marked 404 answering a GET', 'get', 404, {}, true, 'success /b'],
+    ] as const)('shows %s as a page that landed', async (_case, method, status, props, marked, outcome) => {
+      const win = new FakeWindow(`${ORIGIN}/a`);
+
+      win.handler = () => {
+        const response = answered(page('/b', props), status, marked);
+
+        // A conflict's answer is marked by its own header as well; the client reads the prop.
+        if ('_conflict' in props) response.headers.set(CONFLICT_HEADER, '1');
+
+        return response;
+      };
+
+      const { navigator, visible } = boot(win, page('/a'));
+      const { events } = record(navigator);
+
+      await navigator.visit('/b', { method });
+      expect(events).toEqual([`start ${method} /b`, outcome, 'finish /b']);
+      expect(visible().url).toBe('/b');
+    });
+
+    it('shows the unmarked error page a redirect after a write led to, with success', async () => {
+      const win = new FakeWindow(`${ORIGIN}/a`);
+
+      win.handler = () => {
+        const response = answered(page('/forbidden', {}, 'system/errors/Error'), 403, false);
+
+        Object.defineProperty(response, 'redirected', { value: true });
+        Object.defineProperty(response, 'url', { value: `${ORIGIN}/forbidden` });
+
+        return response;
+      };
+
+      const { navigator, visible } = boot(win, page('/a'));
+      const { events } = record(navigator);
+
+      await navigator.visit('/b', { method: 'post' });
+      expect(events).toEqual(['start post /b', 'success /b', 'finish /b']);
+      expect(visible().url).toBe('/forbidden');
+    });
+
     it('hands plain HTML of a 5xx (a proxy, say) to the exception event instead of loading it', async () => {
       const win = new FakeWindow(`${ORIGIN}/a`);
 
@@ -2075,6 +2183,25 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
       await visiting;
       // Taken out in the render of the answer (quiet), then nothing left to roll back.
       expect(calls).toEqual(['add', 'settle 1 drop quiet', 'settle 1 drop']);
+    });
+
+    it('a write the server refused rolls its patches back', async () => {
+      const win = new FakeWindow(`${ORIGIN}/users/1`);
+
+      win.handler = () =>
+        new Response(JSON.stringify(page('/users/1', {}, 'system/errors/Error')), {
+          status: 403,
+          headers: { [PAGE_HEADER]: PROTOCOL_VERSION, [ERROR_HEADER]: '1' },
+        });
+      const { navigator } = boot(win, page('/users/1'), { features: [] });
+      const { calls, patchTarget } = target();
+
+      await navigator.visit('/users/1', {
+        method: 'put',
+        data: {},
+        optimistic: { target: patchTarget, patch: () => ({ name: 'Saving…' }) },
+      });
+      expect(calls).toEqual(['add', 'settle 1 drop']);
     });
 
     it('a visit that fails rolls its patches back', async () => {

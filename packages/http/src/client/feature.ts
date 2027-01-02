@@ -247,6 +247,8 @@ export interface FeatureHooks {
   // Events.
   /** A write (a non-GET visit or action) changed what the server shows. */
   write(): void;
+  /** A request failed with a page of the app: reported (`exception`), never placed as the page (it shows in the failure dialog). */
+  reported(page: PageObject): void;
   /** A request of a feature goes out (an action, a live validation): features add their headers (the live connection). */
   send(headers: Record<string, string>): void;
   /** A page keeping its state takes the place of the one on screen in another entry: what `from`'s entry kept goes along (islands). */

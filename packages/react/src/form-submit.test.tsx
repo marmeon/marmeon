@@ -2,16 +2,16 @@
 // @vitest-environment-options { "url": "https://app.test/users/1/edit" }
 import { loadHistoryFallback } from '@marmeon/http/client/adapter';
 import type { RouteManifest } from '@marmeon/http/page';
-import { PAGE_HEADER, type PageObject, PROTOCOL_VERSION, VALIDATE_HEADER } from '@marmeon/http/protocol';
+import { ERROR_HEADER, PAGE_HEADER, type PageObject, PROTOCOL_VERSION, VALIDATE_HEADER } from '@marmeon/http/protocol';
 import { act, createElement, useRef, useState } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MarmeonApp } from './app.tsx';
+import { MarmeonApp, usePage, useRouter } from './app.tsx';
 import { ConfirmDialog } from './confirm.tsx';
 import { Form } from './form.tsx';
 import { Link } from './link.tsx';
-import { resolveModulePages, type PageComponent } from './pages.ts';
+import { resolveModulePages, type Layout, type LayoutProps, type PageComponent } from './pages.ts';
 import { useBlocker, useGuard } from './state.ts';
 import { until } from './test-helpers/settle.ts';
 import { usePendingSubmissions } from './use-action.ts';
@@ -516,6 +516,57 @@ function Resettable({ name }: { name: string }) {
   );
 }
 
+/** Shows a prop its submit patches at once. */
+function Optimist({ name }: { name: string }) {
+  const router = useRouter();
+  const page = usePage<{ name: string }>();
+  const form = useForm('profile.update', { name });
+
+  return (
+    <>
+      <p data-testid="shown">{page.props.name}</p>
+      <button
+        type="button"
+        data-testid="save"
+        onClick={() => void form.submit({ ...callbacks, optimistic: router.optimistic(() => ({ name: 'Saving…' })) })}
+      />
+    </>
+  );
+}
+
+/** Posts to the page's own URL. */
+function OwnUrl({ name }: { name: string }) {
+  const form = useForm({ name }, { guard: 'Own unsaved changes.' });
+
+  return (
+    <form
+      data-testid="form"
+      data-dirty={form.isDirty() || undefined}
+      onSubmit={(event) => {
+        event.preventDefault();
+        void form.post('/users/1/edit', callbacks);
+      }}
+    >
+      <input data-testid="name" value={String(form.data.name)} onChange={(event) => form.set('name', event.target.value)} />
+      <button type="submit" data-testid="save" />
+    </form>
+  );
+}
+
+/** A form in a layout, which stays mounted whatever page is shown inside it. */
+const HookLayout = ({ children }: LayoutProps) => (
+  <>
+    <Hook name="Ada" />
+    {children}
+  </>
+);
+const TagsLayout = ({ children }: LayoutProps) => (
+  <>
+    <Tags name="Ada" />
+    {children}
+  </>
+);
+
 const People = () => <h1 data-testid="people">People</h1>;
 
 const pages: Record<string, PageComponent> = {
@@ -547,6 +598,8 @@ const pages: Record<string, PageComponent> = {
   ValidatedEmptied,
   ValidatedCreate,
   Validated,
+  Optimist,
+  OwnUrl,
   People,
 };
 const resolve = resolveModulePages(
@@ -593,7 +646,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-async function mount(initial: PageObject) {
+async function mount(initial: PageObject, layout?: Layout) {
   const Component = await resolve(initial.component);
 
   root = createRoot(container);
@@ -606,6 +659,7 @@ async function mount(initial: PageObject) {
         resolve={resolve}
         routes={routes}
         confirm={ConfirmDialog}
+        {...(layout ? { layout: () => layout } : {})}
       />,
     ),
   );
@@ -623,6 +677,20 @@ const input = (id: string, text: string) => {
 };
 const type = (id: string, text: string) => act(async () => input(id, text));
 const dirty = () => $('form').hasAttribute('data-dirty');
+
+/** The server's error page for a write it refused, with the header that marks it. */
+const refused = (status: number) =>
+  new Response(
+    JSON.stringify({
+      component: 'system/errors/Error',
+      props: { status, title: `Refused ${status}`, message: 'Refused.', exception: null },
+      url: '/users/1/edit',
+      version: null,
+    } satisfies PageObject),
+    { status, headers: { 'content-type': 'application/json', [PAGE_HEADER]: PROTOCOL_VERSION, [ERROR_HEADER]: '1' } },
+  );
+const failureDialog = () => container.querySelector('dialog[data-marmeon-failure="server"]');
+const closeFailure = () => act(async () => (failureDialog()!.querySelector('button[aria-label="Close"]') as HTMLElement).click());
 
 /** Whether closing the tab would get the browser's question. */
 const unloadAsks = () => {
@@ -736,6 +804,42 @@ describe.each([
     await stay();
   });
 
+  it.each([403, 404, 419, 429])(
+    'keeps the page and the input for a refusal with %i, shows it over the page, and saves on the next submit',
+    async (status) => {
+      await open();
+      await type('name', 'Mine');
+      await submit();
+      await answer(refused(status));
+      expect(log).toEqual(['finish']);
+      expect(value('name')).toBe('Mine');
+      expect(dirty()).toBe(true);
+      expect(unloadAsks()).toBe(true);
+      await until(() => expect(failureDialog()?.textContent).toContain(`Refused ${status}`));
+      expect(failureDialog()!.getAttribute('aria-label')).toBe(`Error ${status}`);
+
+      await closeFailure();
+      expect(failureDialog()).toBeNull();
+      log.length = 0;
+      await submit();
+      await answer(saved('Mine'));
+      expect(log).toEqual(['success', 'finish']);
+      expect(dirty()).toBe(false);
+    },
+  );
+
+  it('still calls onError for a 422 page of the app that carries errors and no mark', async () => {
+    await open();
+    await type('name', 'Mine');
+    await submit();
+    const own = page(view, { name: 'Ada', errors: { name: ['Taken.'] } });
+
+    await answer(new Response(JSON.stringify(own), { status: 422, headers: { [PAGE_HEADER]: PROTOCOL_VERSION } }));
+    expect(log).toEqual(['error', 'finish']);
+    expect($('errors').textContent).toBe('Taken.');
+    expect(failureDialog()).toBeNull();
+  });
+
   it('is listed by usePendingSubmissions under its route name while under way', async () => {
     await open();
     expect($('pending').textContent).toBe('none');
@@ -744,6 +848,50 @@ describe.each([
     expect($('pending').textContent).toBe('{"name":"Mine"}');
     await answer(saved('Mine'));
     await until(() => expect($('pending').textContent).toBe('none'));
+  });
+});
+
+describe.each([
+  ['useForm', HookLayout],
+  ['<Form>', TagsLayout],
+])('a refused submit of %s in a layout', (_style, layout) => {
+  it('leaves the form, which stays mounted, dirty', async () => {
+    await mount(page('People'), layout);
+    await type('name', 'Mine');
+    await submit();
+    await answer(refused(403));
+    expect(value('name')).toBe('Mine');
+    expect(dirty()).toBe(true);
+    expect(unloadAsks()).toBe(true);
+  });
+});
+
+describe('a refused submit', () => {
+  it('rolls back the optimistic update passed to useForm', async () => {
+    await mount(page('Optimist', { name: 'Ada' }));
+    await submit();
+    expect($('shown').textContent).toBe('Saving…');
+    await answer(refused(403));
+    expect(log).toEqual(['finish']);
+    expect($('shown').textContent).toBe('Ada');
+  });
+
+  it('to the page’s own URL (a throttled login) keeps the input and changes no history entry', async () => {
+    await mount(page('OwnUrl', { name: 'Ada' }));
+    await type('name', 'Mine');
+    await submit();
+    const before = { length: history.length, state: history.state as unknown, url: location.href };
+    const pushed = vi.spyOn(history, 'pushState');
+    const replaced = vi.spyOn(history, 'replaceState');
+
+    await answer(refused(429));
+    await until(() => expect(failureDialog()?.textContent).toContain('Refused 429'));
+    expect(log).toEqual(['finish']);
+    expect(value('name')).toBe('Mine');
+    expect(dirty()).toBe(true);
+    expect(pushed).not.toHaveBeenCalled();
+    expect(replaced).not.toHaveBeenCalled();
+    expect({ length: history.length, state: history.state as unknown, url: location.href }).toEqual(before);
   });
 });
 
