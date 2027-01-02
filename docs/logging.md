@@ -169,7 +169,8 @@ logger.info('Login failed', { email, password, headers: { authorization: 'Bearer
 - Each object or list counts all its own entries before it goes into the first one. So a large value does not drop the keys
   beside it, but a later object or list can be written as `[…]`.
 - In an object, errors go before the other keys. The first ten errors directly in the context always have their type,
-  message and stack.
+  message and stack, unless one cannot be read: when a getter of a value throws, the whole context of the call is written as
+  `"context":"[unserializable]"`. Inside what a `toJSON()` returns, such a getter costs that value alone.
 - The limit counts values, not size. A plain string or a buffer is not shortened, so a few large ones still make a long line.
 - A child logger's bindings pass the redaction as well.
 - A value with a `toJSON()` inside the context or the bindings is written as what it returns, redacted by the same rules. When
