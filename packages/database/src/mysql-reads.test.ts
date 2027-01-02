@@ -1,4 +1,7 @@
 import { sql, type Kysely } from 'kysely';
+import { jsonObjectFrom as mysqlObject } from 'kysely/helpers/mysql';
+import { jsonObjectFrom as pgObject } from 'kysely/helpers/postgres';
+import { jsonObjectFrom as sqliteObject } from 'kysely/helpers/sqlite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { drivers, freshConnections } from './__fixtures__/databases.ts';
 
@@ -183,6 +186,44 @@ describe.each(drivers)('the forms to write instead on %s', (driver) => {
       [3, 1],
       [4, 2],
     ]);
+  });
+
+  it('counts and takes the maximum for each row without a limit', async () => {
+    const jsonObjectFrom = { sqlite: sqliteObject, pgsql: pgObject, mysql: mysqlObject }[driver];
+    const own = (eb: any) => eb.selectFrom('posts').whereRef('posts.user_id', '=', 'users.id').where('posts.id', '<>', 9);
+    const highest = (eb: any) => own(eb).select((inner: any) => inner.fn.max('posts.id').as('highest'));
+    const users = () => db.selectFrom('users').select('users.id').orderBy('users.id');
+    const selected = await users()
+      .select((eb) => [
+        highest(eb).as('highest'),
+        own(eb)
+          .select((inner: any) => inner.fn.countAll().as('count'))
+          .as('count'),
+        jsonObjectFrom(highest(eb)).as('found'),
+      ])
+      .execute();
+    const filtered = await users()
+      .where((eb) => eb(highest(eb), '>', 3))
+      .execute();
+    const ordered = await users()
+      .clearOrderBy()
+      .where('users.id', '<', 3)
+      .orderBy((eb) => highest(eb), 'desc')
+      .execute();
+    const number = (value: unknown) => (value === null ? null : Number(value));
+
+    expect(selected.map((row: any) => [number(row.highest), Number(row.count)])).toEqual([
+      [3, 2],
+      [4, 2],
+      [null, 0],
+    ]);
+    expect(selected.map(({ found }: any) => number((typeof found === 'string' ? JSON.parse(found) : found).highest))).toEqual([
+      3,
+      4,
+      null,
+    ]);
+    expect(filtered.map(({ id }) => Number(id))).toEqual([2]);
+    expect(ordered.map(({ id }) => Number(id))).toEqual([2, 1]);
   });
 
   // One argument: SQLite takes two or more, and only MySQL needs the form.
