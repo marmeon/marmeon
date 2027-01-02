@@ -348,6 +348,7 @@ describe('ctx.input(): the limit on fields and groups', () => {
     ['escaped', 'boundary="a\\"b"', 'a"b'],
     ['latin1', 'boundary="\u00e9t\u00e9"', '\u00e9t\u00e9'],
     ['named in upper case', 'BOUNDARY=up', 'up'],
+    ['behind a parameter whose name ends the same', 'xboundary=a; boundary=up', 'up'],
   ])('counts the parts of the boundary the parser reads: %s', async (_name, parameter, boundary) => {
     const type = `multipart/form-data; ${parameter}`;
 
