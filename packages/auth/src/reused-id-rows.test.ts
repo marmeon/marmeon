@@ -7,7 +7,7 @@ import { createHttpKernel, ServerServiceProvider } from '@marmeon/server';
 import { CsrfProtection, SessionServiceProvider } from '@marmeon/session';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { APP_GUARD_NAMES, guardNames } from './guard-names.ts';
-import { takeGuardPasswordCheck } from './password-throttle.ts';
+import { takeGuardPasswordCheck, takePasswordCheck } from './password-throttle.ts';
 import { confirmKey } from './passkey-counters.ts';
 import { codeKey, recoveryKey, TOTP_WINDOWS } from './two-factor/counters.ts';
 import { defineGuard, type GuardAuth, type GuardPasskeys, type GuardTwoFactor } from './define-guard.ts';
@@ -530,6 +530,22 @@ describe('a delete that rolls back', () => {
       kind: 'throttled',
       account: true,
     });
+  });
+});
+
+describe("the count of an app's own secrets, of a deleted account", () => {
+  it('does not hold up the new account with the same id', async () => {
+    const booted = await boot();
+    const take = (session: string) => takePasswordCheck(booted.limiter, { session, typed: true }, 7);
+
+    await booted.accountOf('app', OLD, 'old password');
+    for (let session = 0; session < 100; session++) await take(`s${session}`);
+    expect(await take('probe'), 'the account is held up before').toMatchObject({ kind: 'throttled', account: true });
+    usersOf('app').rows.delete(7);
+    await booted.accounts('app').forget({ id: 7, email: OLD.email });
+    await booted.accountOf('app', NEW, 'new password');
+
+    expect(await take('after')).toBeUndefined();
   });
 });
 

@@ -1,4 +1,5 @@
 import { AccessTokenStore, Auth, authenticate, Hasher, PasswordHasher, TwoFactorState, type PasswordHash } from '@marmeon/auth';
+import { RateLimiter } from '@marmeon/cache';
 import { defineModule, Logger, type LogContext } from '@marmeon/core';
 import { Controller, defineRoutes, everyone } from '@marmeon/http';
 import { Connections } from '@marmeon/database';
@@ -811,6 +812,17 @@ describe('security settings', () => {
     await session
       .post('/confirm-password', { form: { password: 'password' } })
       .assertInvalid<ConfirmPasswordController>({ password: /^Too many attempts/ });
+  });
+
+  it('names the reset when the account used up its password checks of a day, also after a typed sign-in', async () => {
+    const ada = await app.factory(UserFactory).create();
+    const login = await app.post('/login', credentialsOf(ada));
+    const limiter = app.make(RateLimiter);
+    for (let attempt = 0; attempt < 100; attempt++) await limiter.hit(`password-check-day:account:${ada.id}`, 86_400);
+    await app
+      .withCookie(SESSION, login.cookie(SESSION)!)
+      .post('/confirm-password', { form: { password: 'password' } })
+      .assertInvalid<ConfirmPasswordController>({ password: /sign out and reset your password/ });
   });
 
   // Each form checks the password through `auth.checkPassword()`: the sixth try of a minute shows the wait, whatever the password.

@@ -169,7 +169,7 @@ describe('passkeys', () => {
     expect(held.json()).toEqual({
       field: 'password',
       error:
-        'Too many password checks for this account. Please try again in 3,600 seconds, or sign in again with your password if you signed in without it.',
+        'Too many password checks for this account. Please try again in 3,600 seconds, or sign out and reset your password. If you signed in without your password, signing in with it may be enough.',
     });
     await app.withCookie(SESSION, otherCookie).get('/users/me').assertAuthenticated(ada);
 

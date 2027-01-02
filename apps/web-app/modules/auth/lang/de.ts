@@ -285,7 +285,7 @@ export default {
     token_abilities: 'Wähle, was das Token darf.',
     throttled: 'Zu viele Versuche. Bitte in {seconds, plural, one {# Sekunde} other {# Sekunden}} noch einmal versuchen.',
     throttled_account:
-      'Zu viele Passwortprüfungen für dieses Konto. Bitte in {seconds, plural, one {# Sekunde} other {# Sekunden}} noch einmal versuchen, oder melde dich noch einmal mit deinem Passwort an, falls du dich ohne es angemeldet hast.',
+      'Zu viele Passwortprüfungen für dieses Konto. Bitte in {seconds, plural, one {# Sekunde} other {# Sekunden}} noch einmal versuchen, oder melde dich ab und setze dein Passwort zurück. Falls du dich ohne Passwort angemeldet hast, kann es reichen, dich mit ihm anzumelden.',
   },
   mail: {
     hello: 'Hallo {name},',

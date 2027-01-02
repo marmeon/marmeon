@@ -607,6 +607,13 @@ describe('SignInThrottle', () => {
     ).toBe(true);
   });
 
+  it('clears the hour and the day of password checks of an account, and no count of a sign-in', async () => {
+    const { keys, limiter } = fake();
+
+    await make(limiter).clearPasswordChecks(42);
+    expect(keys).toEqual(['password-check-hour:account:42', 'password-check-day:account:42']);
+  });
+
   it('does not fail a sign-in or a reset when the cache cannot clear a count, and says so', async () => {
     const { limiter } = fake(async () => {
       throw new Error('cache is down');
@@ -615,7 +622,8 @@ describe('SignInThrottle', () => {
 
     await expect(throttle.clearAccount(1)).resolves.toBeUndefined();
     await expect(throttle.clearClient('ada@example.com', '203.0.113.1')).resolves.toBeUndefined();
-    expect(logged.length).toBeGreaterThanOrEqual(2);
+    await expect(throttle.clearPasswordChecks(1)).resolves.toBeUndefined();
+    expect(logged.length).toBeGreaterThanOrEqual(3);
   });
 
   describe('device cookies', () => {

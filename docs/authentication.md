@@ -840,10 +840,11 @@ with a typed password, also for the account (twenty an hour across all such sign
 devices", e-mail change and new API token call it, and `TwoFactor` and `Passkeys` call it for their own password checks. A stolen session must not become a way to guess the password, and a passkey-only session
 that uses up the account's count must not lock out the owner, who typed the password to sign in: the account's hourly count never applies to a sign-in made by `attempt()`.
 On top of both, one generous cap holds for every sign-in of the account, typed or not: 100 checks a day. Stolen sessions cannot add up their own limits past it, whatever `AUTH_SESSION_MAX_HOURS` allows. It too answers `throttled` with `account: true`.
-When the account's count is what holds a check up, `checkPassword()` answers `throttled` with `account: true`, and the starter kit then says how long to wait and that signing in again with the password lifts the hourly part of the count, not the daily one. An empty password is `invalid-password` and counts nothing, since there is nothing to guess.
+A completed [password reset](passwords.md#resetting-the-password) starts both counts of the account over, the hourly and the daily one: the guesses were at the old password, and every session of the account ended. So choose a new password, not the old one again. The reset does not start the counts of second-factor codes over. A request already running when the reset completes can still make a check.
+When the account's count is what holds a check up, `checkPassword()` answers `throttled` with `account: true`, and the starter kit then says how long to wait, that you can sign out and reset your password instead, and that signing in with the password may be enough, since it passes the hourly count. An empty password is `invalid-password` and counts nothing, since there is nothing to guess.
 
 No method of `Auth` checks a password without counting. `checkPassword()` answers a `Result`, which is an object even for a wrong password: test `.ok`, never its truthiness. `auth.passwordCheckScope()` says whose checks these are (the sign-in's own random key, which a new session id within the sign-in keeps, and whether it began with a typed
-password); for a secret of your own that a signed-in user types, `takePasswordCheck(limiter, scope, userId)` counts one and returns the seconds to wait, and `clearPasswordCheck()` clears the minute after a right one.
+password); for a secret of your own that a signed-in user types, `takePasswordCheck(limiter, scope, userId)` counts one and returns the seconds to wait, and `clearPasswordCheck()` clears the minute after a right one. Such a secret also has a daily cap of its own, 100 checks per account, which a password reset leaves in place: a reset does not change your secret. `takePasswordCheck()` counts under the app guard's names, whichever guard the scope comes from, so use it for users of the app guard.
 
 The counts live in the app's `RateLimiter`, so signing in needs `@marmeon/cache` with its provider registered. An app that has a `UserProvider` and no limiter stops at boot with error A7.
 
@@ -892,10 +893,9 @@ export class UpdatePasswordController extends Controller {
 }
 ```
 
-`passwordCheckMessage()` in `modules/auth/password-errors.ts` turns the error into the text of the field: the wrong password, the wait, or the
-request to sign in again. The handler's
-`& Authenticated` types the context: `ctx.user` is there because the route sits behind `authenticate()`. The
-[hashing](hashing.md#the-password-rule) page explains the `password()` rule.
+`passwordCheckMessage()` in `modules/auth/password-errors.ts` turns the error into the text of the field: the wrong password, or the wait. When the account's cap holds the check up, the text also names signing out and
+resetting the password. The handler's `& Authenticated` types the context: `ctx.user` is there because the route sits behind `authenticate()`.
+The [hashing](hashing.md#the-password-rule) page explains the `password()` rule.
 
 To sign out every other device with the password, without changing the password or its hash, check it and then call
 [`updateSessionKey()`](#signing-out-other-devices-without-a-password), as the starter kit's controller does:

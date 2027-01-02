@@ -7,7 +7,7 @@ import type { SessionConfig } from '@marmeon/session';
 import type { AuthConfig } from './config.ts';
 import { APP_GUARD_NAMES, type GuardNames } from './guard-names.ts';
 import { confirmKey } from './passkey-counters.ts';
-import { accountCheckKeys } from './password-throttle.ts';
+import { accountCheckKeys, ownSecretDayKey } from './password-throttle.ts';
 import { twoFactorCounterKeys } from './two-factor/counters.ts';
 import { idOf, type AuthUserId, type Credentials } from './user.ts';
 
@@ -146,9 +146,15 @@ export class SignInThrottle {
       key,
       `${key}|notice`,
       ...accountCheckKeys(userId, this.#names),
+      ownSecretDayKey(userId, this.#names), // only the app guard's is ever counted, see `takePasswordCheck()`
       ...twoFactorCounterKeys(userId, this.#names),
       confirmKey(userId, this.#names),
     ]);
+  }
+
+  /** Starts the account's hourly and daily count of password checks over, as a password reset does. Best effort, as {@link clearAccount}. */
+  async clearPasswordChecks(userId: AuthUserId): Promise<void> {
+    await this.#clear(accountCheckKeys(userId, this.#names));
   }
 
   /** The name of the device cookie: `__Host-` over HTTPS, like the remember-me cookie. */
@@ -226,7 +232,7 @@ export class SignInThrottle {
     try {
       for (const key of keys) await this.#limiter.clear(key);
     } catch (error) {
-      logQuietly(this.#logger, 'error', 'The count of password sign-ins could not be cleared; it stays where it is.', { error });
+      logQuietly(this.#logger, 'error', 'A count of attempts could not be cleared; it stays where it is.', { error });
     }
   }
 

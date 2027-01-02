@@ -403,6 +403,25 @@ describe('a package guard next to the app guard, with the same id in both tables
     expect((await browser().send('office', 'login')).ok, 'office account 1 signs in').toBe(true);
   });
 
+  it("starts the office's count of password checks over with an office reset, and leaves the app's", async () => {
+    const { container } = await boot();
+    const limiter = container.make(RateLimiter);
+    const appKey = 'password-check-day:account:1';
+    const officeKey = names.limiterKey(appKey);
+
+    for (let i = 0; i < 100; i++) {
+      await limiter.hit(appKey, 86_400);
+      await limiter.hit(officeKey, 86_400);
+    }
+
+    const broker = container.make(OfficeGuard.PasswordBroker);
+    const created = await broker.createToken('ada@example.com');
+
+    expect((await broker.reset('ada@example.com', created.ok ? created.value.token : '', 'new password')).ok).toBe(true);
+    expect(await limiter.attempts(officeKey)).toBe(0);
+    expect(await limiter.attempts(appKey)).toBe(100);
+  });
+
   it("keeps a reset link of the app apart from the package guard's: the app's link sets no password of the office", async () => {
     const { container } = await boot();
     const appBroker = container.make(PasswordBroker);

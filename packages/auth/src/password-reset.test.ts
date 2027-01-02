@@ -102,6 +102,7 @@ describe.each(setCases)('password reset on %s, on the %s tables', (driver, setNa
   const events: object[] = [];
   const written: boolean[] = [];
   const cleared: (number | string)[] = [];
+  const clearedChecks: (number | string)[] = [];
   let accountGone = false;
   let refuseWrites = false;
   // The account that holds Ada's address now: tests delete it and register the address again by changing these.
@@ -187,7 +188,11 @@ describe.each(setCases)('password reset on %s, on the %s tables', (driver, setNa
             ...(endings === undefined ? {} : { endings: endings as never }),
           }),
         ),
-        signInThrottle: { ...NO_LOGIN_LIMITS, clearAccount: async (id: number | string) => void cleared.push(id) } as never,
+        signInThrottle: {
+          ...NO_LOGIN_LIMITS,
+          clearAccount: async (id: number | string) => void cleared.push(id),
+          clearPasswordChecks: async (id: number | string) => void clearedChecks.push(id),
+        } as never,
       }),
       hasher,
       { dispatch: async (event: object) => void events.push(event) } as never,
@@ -225,6 +230,7 @@ describe.each(setCases)('password reset on %s, on the %s tables', (driver, setNa
     events.length = 0;
     written.length = 0;
     cleared.length = 0;
+    clearedChecks.length = 0;
     logged.length = 0;
   });
   afterEach(async () => {
@@ -261,6 +267,34 @@ describe.each(setCases)('password reset on %s, on the %s tables', (driver, setNa
       err({ kind: 'invalid-token' }),
     );
     expect(await hasher.verify('new password', hash)).toBe(true);
+    expect([cleared, clearedChecks], 'a used token clears nothing').toEqual([[1], [1]]);
+  });
+
+  it('clears neither count for a reset inside a transaction that rolls back', async () => {
+    const created = must(await broker().createToken('ada@example.com'));
+    const marker = new Error('roll back');
+
+    await expect(
+      connections.transaction(async () => {
+        expect((await broker().reset('ada@example.com', created.token, 'new password')).ok).toBe(true);
+
+        throw marker;
+      }),
+    ).rejects.toBe(marker);
+    expect(cleared).toEqual([]);
+    expect(clearedChecks).toEqual([]);
+  });
+
+  it('clears both counts once for a reset inside a transaction, and only at its commit', async () => {
+    const created = must(await broker().createToken('ada@example.com'));
+
+    await connections.transaction(async () => {
+      expect((await broker().reset('ada@example.com', created.token, 'new password')).ok).toBe(true);
+      expect(cleared, 'not before the commit').toEqual([]);
+      expect(clearedChecks, 'not before the commit').toEqual([]);
+    });
+    expect(cleared).toEqual([1]);
+    expect(clearedChecks).toEqual([1]);
   });
 
   it('hands out value.seal: the store keeps the SHA-256 of the first part only', async () => {
@@ -762,6 +796,7 @@ describe.each(setCases)('password reset on %s, on the %s tables', (driver, setNa
     );
     expect(hash).toBe(before);
     expect(events.map((event) => event.constructor.name)).not.toContain('PasswordReset');
+    expect([cleared, clearedChecks], 'the old password stands: nothing is cleared').toEqual([[], []]);
   });
 
   it('keeps the API tokens when the provider writes nothing: the revocation rolls back with the refused write', async () => {
