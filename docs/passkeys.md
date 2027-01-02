@@ -143,7 +143,7 @@ account's user handle. The user is the passkey's own account. It returns the use
 
 | `kind` | Meaning |
 | --- | --- |
-| `no-challenge`, `expired` | No challenge is open in this session, or it is older than five minutes. |
+| `no-challenge`, `expired` | No challenge is open in this session, another request took it at the same time, other requests kept the stored session from being written, or it is older than five minutes. |
 | `invalid` | Anything else: an unknown passkey, a wrong signature or origin, a missing user verification. The client learns nothing more. |
 | `clone-suspected` | The passkey's sign count did not move forward ([below](#counter-and-cloned-keys)). |
 | `throttled` | Sixty failed tries a minute from one address. `retryAfterSeconds` is the wait. Only failures count, so many people may sign in from behind one address, and garbage sent from an address cannot lock the owner out. |
@@ -185,7 +185,7 @@ if (done.ok) return this.redirect().intended().route('auth.sensitive');
 ```
 
 The challenge has its own purpose, `step-up`: one issued for a waiting sign-in does not serve a step-up, and the reverse. It leaves the
-session before anything is checked and is used up atomically, so a response works once. The passkey is looked up at that moment, must
+**stored** session before anything is checked and is used up atomically, so a response works once. The passkey is looked up at that moment, must
 belong to the signed-in account and must not be suspended; user verification is required, and the sign count follows the rule above. Every
 failed check is `invalid-code`, whatever the reason, so the client learns nothing. `TwoFactorChallengeFailed` with `during: 'step-up'` fires only for a
 wrong answer (a bad signature, an unknown, foreign or suspended passkey), not for a challenge that is missing, used or expired. A wrong response does not end the session.
@@ -208,7 +208,7 @@ return this.json({ error: this.#translator.get('auth.passkeys.failed') }, { stat
 ```
 
 The challenge has its own purpose, `confirm`: one issued for a sign-in or a step-up does not serve here, and the reverse. It leaves the
-session before the response is looked at, so a response works once. The passkey must belong to the signed-in account and not be suspended, and
+**stored** session before the response is looked at, so a response works once. The passkey must belong to the signed-in account and not be suspended, and
 user verification is required. On success the session gets a new id, `confirmedPassword()` lets it through for `AUTH_PASSWORD_TIMEOUT_SECONDS`,
 15 minutes by default, and it counts as having proven a second factor. `confirm()` returns `err` for a response that fails, with the kinds of
 [a sign-in](#passwordless-sign-in) and `throttled` (ten a minute for the account, a success clears the count); a wrong answer to the open challenge fires `TwoFactorChallengeFailed` with `during: 'confirm'`. A challenge that is
@@ -238,7 +238,8 @@ away; put those routes behind `confirmedSecondFactor()` (see [Changing the facto
 
 `register()` checks the session against the account in the transaction that stores the passkey: when the session ended meanwhile (another
 device changed the password, `AccountSessions.end()` ran), nothing is stored and it returns `{ kind: 'signed-out' }`; send the user to the sign-in.
-It checks again after the commit (when the session ended by then, it takes out what it stored and returns `{ kind: 'signed-out' }`), and reads
+When the stored session is already gone as the challenge is taken, the answer is `no-challenge` instead.
+`register()` checks again after the commit (when the session ended by then, it takes out what it stored and returns `{ kind: 'signed-out' }`), and reads
 the account's factors: when either fails with an error, it takes out what it stored and you get that error. When taking it out fails as well, it can stay; you still get the error of the check, and an error is logged with the account's id.
 `register()` throws [inside a transaction of yours](authentication.md#inside-a-transaction-of-your-own).
 
@@ -288,8 +289,13 @@ a `UserProvider` that stores a session key, and ending the sessions runs after t
 A passkey is bound to your origin by the browser, so a copy of your login page cannot use it. Every challenge works once and only for its
 purpose, user verification is required (the device checks the user), your origin and RP ID are fixed in configuration, and a passkey
 signs in only its own account. The attestation is not trusted: it is reduced to `none` before anything looks at it, so its statement is never parsed and no certificate
-or revocation list is fetched for bytes the client chose. Only the key is kept, and no authenticator models are filtered. A challenge is also
-spent across processes at once, so parallel requests with one cookie cannot replay a response of a synchronised passkey.
+or revocation list is fetched for bytes the client chose. Only the key is kept, and no authenticator models are filtered.
+
+The challenge leaves the stored session in one conditional write before the response is checked. Of parallel requests with one cookie,
+only one therefore gets it, with every cache driver, so they cannot replay a response of a synchronised passkey. One case is left. A
+request of the same session that is already running, and gives the session a new id, keeps a copy of the challenge. The rate limiter
+refuses that copy in every process that shares the cache, so several servers need the `database` or `redis`
+[cache driver](cache.md#drivers). When the session store fails, you get its error, and nobody is signed in or confirmed.
 
 User verification is required everywhere. A security key without a PIN or a biometric therefore does not work, and neither does an
 authenticator that cannot verify the user. That keeps the passwordless sign-in a real second factor and the rule easy to check.

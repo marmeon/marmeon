@@ -415,8 +415,11 @@ describe('the challenge in the session', () => {
     const session = await startSession();
     const { challenge } = issueChallenge(session, 'sign-in', now, undefined, undefined, APP_GUARD_NAMES);
 
-    expect(takeChallenge(session, 'sign-in', now + 1, undefined, APP_GUARD_NAMES)).toEqual({ ok: true, value: { challenge } });
-    expect(takeChallenge(session, 'sign-in', now + 1, undefined, APP_GUARD_NAMES)).toEqual({
+    expect(await takeChallenge(session, 'sign-in', () => now + 1, undefined, APP_GUARD_NAMES)).toEqual({
+      ok: true,
+      value: { challenge },
+    });
+    expect(await takeChallenge(session, 'sign-in', () => now + 1, undefined, APP_GUARD_NAMES)).toEqual({
       ok: false,
       error: { kind: 'no-challenge' },
     });
@@ -426,11 +429,11 @@ describe('the challenge in the session', () => {
     const session = await startSession();
 
     issueChallenge(session, 'sign-in', now, undefined, undefined, APP_GUARD_NAMES);
-    expect(takeChallenge(session, 'register', now + 1, undefined, APP_GUARD_NAMES)).toEqual({
+    expect(await takeChallenge(session, 'register', () => now + 1, undefined, APP_GUARD_NAMES)).toEqual({
       ok: false,
       error: { kind: 'invalid' },
     });
-    expect(takeChallenge(session, 'sign-in', now + 1, undefined, APP_GUARD_NAMES)).toEqual({
+    expect(await takeChallenge(session, 'sign-in', () => now + 1, undefined, APP_GUARD_NAMES)).toEqual({
       ok: false,
       error: { kind: 'no-challenge' },
     });
@@ -440,7 +443,7 @@ describe('the challenge in the session', () => {
     const session = await startSession();
 
     issueChallenge(session, 'sign-in', now, undefined, undefined, APP_GUARD_NAMES);
-    expect(takeChallenge(session, 'sign-in', now + 300, undefined, APP_GUARD_NAMES)).toEqual({
+    expect(await takeChallenge(session, 'sign-in', () => now + 300, undefined, APP_GUARD_NAMES)).toEqual({
       ok: false,
       error: { kind: 'expired' },
     });
@@ -450,24 +453,27 @@ describe('the challenge in the session', () => {
     const session = await startSession();
 
     issueChallenge(session, 'second-factor', now, 7, undefined, APP_GUARD_NAMES);
-    expect(takeChallenge(session, 'second-factor', now + 1, 8, APP_GUARD_NAMES)).toEqual({
+    expect(await takeChallenge(session, 'second-factor', () => now + 1, 8, APP_GUARD_NAMES)).toEqual({
       ok: false,
       error: { kind: 'invalid' },
     });
     issueChallenge(session, 'second-factor', now, 7, undefined, APP_GUARD_NAMES);
-    expect(takeChallenge(session, 'second-factor', now + 1, 7, APP_GUARD_NAMES).ok).toBe(true);
+    expect((await takeChallenge(session, 'second-factor', () => now + 1, 7, APP_GUARD_NAMES)).ok).toBe(true);
   });
 
   it('refuses a challenge for an account when none is named, and the reverse', async () => {
     const session = await startSession();
 
     issueChallenge(session, 'second-factor', now, 7, undefined, APP_GUARD_NAMES);
-    expect(takeChallenge(session, 'second-factor', now + 1, undefined, APP_GUARD_NAMES)).toEqual({
+    expect(await takeChallenge(session, 'second-factor', () => now + 1, undefined, APP_GUARD_NAMES)).toEqual({
       ok: false,
       error: { kind: 'invalid' },
     });
     issueChallenge(session, 'sign-in', now, undefined, undefined, APP_GUARD_NAMES);
-    expect(takeChallenge(session, 'sign-in', now + 1, 7, APP_GUARD_NAMES)).toEqual({ ok: false, error: { kind: 'invalid' } });
+    expect(await takeChallenge(session, 'sign-in', () => now + 1, 7, APP_GUARD_NAMES)).toEqual({
+      ok: false,
+      error: { kind: 'invalid' },
+    });
   });
 
   it('is replaced by a newer one: a session holds one', async () => {
@@ -476,16 +482,38 @@ describe('the challenge in the session', () => {
     const second = issueChallenge(session, 'sign-in', now, undefined, undefined, APP_GUARD_NAMES);
 
     expect(second.challenge).not.toBe(first.challenge);
-    expect(takeChallenge(session, 'sign-in', now + 1, undefined, APP_GUARD_NAMES)).toEqual({
+    expect(await takeChallenge(session, 'sign-in', () => now + 1, undefined, APP_GUARD_NAMES)).toEqual({
       ok: true,
       value: { challenge: second.challenge },
     });
   });
 
-  it('is not there in a session that never started', () => {
+  it('is not there in a session that never started', async () => {
     const session = new Session(new MemorySessionStore(), config, plainSessionCodec);
 
-    expect(takeChallenge(session, 'sign-in', now, undefined, APP_GUARD_NAMES)).toEqual({
+    expect(await takeChallenge(session, 'sign-in', () => now, undefined, APP_GUARD_NAMES)).toEqual({
+      ok: false,
+      error: { kind: 'no-challenge' },
+    });
+  });
+
+  it('is taken out of the stored session: a refused take of one request leaves none for another that had loaded it', async () => {
+    const store = new MemorySessionStore();
+    const first = new Session(store, config, plainSessionCodec);
+
+    await first.start();
+    issueChallenge(first, 'sign-in', now, undefined, undefined, APP_GUARD_NAMES);
+    await first.save();
+    const [one, other] = [new Session(store, config, plainSessionCodec), new Session(store, config, plainSessionCodec)];
+
+    await one.start(first.id);
+    await other.start(first.id);
+    expect(other.has('_auth_webauthn'), 'both loaded it').toBe(true);
+    expect(await takeChallenge(one, 'register', () => now + 1, undefined, APP_GUARD_NAMES)).toEqual({
+      ok: false,
+      error: { kind: 'invalid' },
+    });
+    expect(await takeChallenge(other, 'sign-in', () => now + 1, undefined, APP_GUARD_NAMES)).toEqual({
       ok: false,
       error: { kind: 'no-challenge' },
     });

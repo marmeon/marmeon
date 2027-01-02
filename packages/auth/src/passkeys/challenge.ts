@@ -54,21 +54,28 @@ export function issueChallenge(
 }
 
 /**
- * Takes the open challenge out of the session — before anything is checked, so it works once even when the check fails.
- * It must be for `purpose` (and `userId`, where given) and not past its time.
+ * Takes the open challenge out of the **stored** session, before anything is checked: of the requests that loaded it at most one gets it,
+ * and it works once even when the check fails. It must be for `purpose` (and `userId`, where given) and not past its time, which `now`
+ * (seconds since the epoch) tells once the challenge is taken. A throw of the session store passes through. A parallel request that gives the session a new id keeps a copy, which the caller refuses with the rate
+ * limiter.
  */
-export function takeChallenge(
+export async function takeChallenge(
   session: Session,
   purpose: ChallengePurpose,
-  nowSeconds: number,
+  now: () => number,
   userId: string | number | undefined,
   names: Pick<GuardNames, 'session'>,
-): Result<{ challenge: string; userHandle?: string }, ChallengeError> {
-  // The key is a name, not a `SessionData` field: what came out of the store is checked below.
-  const open = (session.started ? session.pull(keyOf(names)) : undefined) as Partial<OpenChallenge> | undefined;
+): Promise<Result<{ challenge: string; userHandle?: string }, ChallengeError>> {
+  if (!session.started) return err({ kind: 'no-challenge' });
+  const claim = await session.claim(keyOf(names));
 
-  if (open === undefined || typeof open.challenge !== 'string') return err({ kind: 'no-challenge' });
-  if (typeof open.until !== 'number' || open.until <= nowSeconds) return err({ kind: 'expired' });
+  if (claim.outcome !== 'claimed' || typeof claim.value !== 'object' || claim.value === null)
+    return err({ kind: 'no-challenge' });
+  // What came out of the store is checked here, whatever the `SessionData` field says.
+  const open = claim.value as Partial<OpenChallenge>;
+
+  if (typeof open.challenge !== 'string') return err({ kind: 'no-challenge' });
+  if (typeof open.until !== 'number' || open.until <= now()) return err({ kind: 'expired' });
   if (open.purpose !== purpose) return err({ kind: 'invalid' });
   // Both sides name an account or neither does: a challenge for an account never serves a ceremony without one, nor the reverse.
   if ((userId === undefined) !== (open.userId === undefined)) return err({ kind: 'invalid' });
