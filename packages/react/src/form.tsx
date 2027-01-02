@@ -1,6 +1,4 @@
 import {
-  conflictOf,
-  submitHeaders,
   defaultFormEntries,
   errorRecord,
   fieldPath,
@@ -19,6 +17,7 @@ import {
   restoreFormEntries,
   sameEntries,
   sensitiveControl,
+  submitForm,
   type FormLiveValidation,
 } from '@marmeon/http/client/adapter';
 import {
@@ -478,9 +477,8 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
     setWasSuccessful(false);
     setConflict(undefined);
     try {
-      const answer = await visit(url, {
+      const visitOptions: VisitOptions = {
         method,
-        headers: submitHeaders(),
         ...(body !== undefined ? { data: body } : {}),
         preserveScroll,
         ...(preserveState !== undefined ? { preserveState } : {}),
@@ -489,32 +487,25 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
         ...(resetProps ? { reset: resetProps } : {}),
         ...(confirm !== undefined ? { confirm } : {}),
         name: route as string,
-        // Its own guard does not stop it — the others still ask.
-        ignoreGuards: [guard],
         onProgress: (next) => setProgress(next),
-      });
+      };
+      const answer = await submitForm(visit, url, visitOptions, guard);
 
       if (!answer) return;
-      const failed = firstErrors(answer);
-
-      setErrors(failed);
-      if (Object.keys(failed).length > 0) {
+      setErrors(answer.errors);
+      if (answer.kind === 'invalid') {
         if (focusFirstError) setFocusTurn((turn) => turn + 1);
-        onError?.(failed);
+        onError?.(answer.errors);
 
         return;
       }
 
-      const conflicted = conflictOf(answer);
-
-      if (conflicted) {
+      if (answer.kind === 'conflict') {
         // Not saved: the form keeps what was typed — no reset, no new baseline, no success.
-        const seen = { message: conflicted.message, current: conflicted.current };
-
         setRecentlySuccessful(false);
         clearTimeout(timer.current);
-        setConflict(seen);
-        (onConflict as ((conflict: FormConflict) => void) | undefined)?.(seen);
+        setConflict(answer.conflict);
+        (onConflict as ((conflict: FormConflict) => void) | undefined)?.(answer.conflict);
 
         return;
       }
