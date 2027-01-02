@@ -1734,3 +1734,368 @@ describe('Redactor.log: a value with toJSON', () => {
     expect(() => new Redactor().log({ unread })).toThrow('secret=s3cr3t');
   });
 });
+
+describe('Redactor.log: how many values one call writes', () => {
+  const CUT = '[…]';
+  const LIMIT = 20_000;
+
+  /** The values below `value`, and how many of them are the cut mark. */
+  function counted(value: unknown): { values: number; cuts: number } {
+    let values = 0;
+    let cuts = 0;
+    const walk = (item: unknown): void => {
+      if (item === null || typeof item !== 'object' || item instanceof Date) return;
+      for (const entry of Object.values(item)) {
+        if (entry === CUT) cuts++;
+        else values++;
+        walk(entry);
+      }
+    };
+
+    walk(value);
+
+    return { values, cuts };
+  }
+
+  /** 100 objects that each refer to all of them. */
+  function graph(toJSON?: () => void): Record<string, unknown>[] {
+    const all: Record<string, unknown>[] = [];
+
+    for (let id = 0; id < 100; id++) {
+      const node: Record<string, unknown> = { id };
+
+      if (toJSON)
+        node.toJSON = () => {
+          toJSON();
+
+          return { id, near: all };
+        };
+      else node.near = all;
+      all.push(node);
+    }
+
+    return all;
+  }
+
+  /** A `Set` that yields without end (bounded here, so a missing limit fails and does not hang). */
+  function endless<T extends object>(collection: T, item: (index: number) => unknown): { collection: T; read: () => number } {
+    let read = 0;
+
+    Object.defineProperty(collection, Symbol.iterator, {
+      *value() {
+        while (read < 100_000) yield item(read++);
+      },
+    });
+
+    return { collection, read: () => read };
+  }
+
+  it('bounds a graph of objects with a toJSON, and how often that runs', () => {
+    const toJSON = vi.fn();
+    const shown = new Redactor().log({ graph: graph(toJSON) });
+    const line = JSON.stringify(shown);
+
+    expect(counted(shown).values).toBeGreaterThan(10_000);
+    expect(counted(shown).values).toBeLessThanOrEqual(LIMIT);
+    expect(toJSON.mock.calls.length).toBeLessThanOrEqual(LIMIT);
+    expect(line.length).toBeLessThan(1024 * 1024);
+    expect(line).toContain(CUT);
+  });
+
+  it('bounds a graph of plain objects that refer to each other', () => {
+    const shown = new Redactor().log({ graph: graph() });
+    const line = JSON.stringify(shown);
+
+    expect(counted(shown).values).toBeGreaterThan(10_000);
+    expect(counted(shown).values).toBeLessThanOrEqual(LIMIT);
+    expect(line.length).toBeLessThan(1024 * 1024);
+    expect(line).toContain(CUT);
+  });
+
+  it('keeps the siblings of a graph that comes before them, and the error with its own fields', () => {
+    const shown = new Redactor().log({
+      graph: graph(),
+      userId: 7,
+      at: new Date(0),
+      id: { toJSON: () => 'u-7' },
+      error: Object.assign(new RangeError('refused'), { code: '23505' }),
+    });
+
+    expect(counted(shown).values).toBeLessThanOrEqual(LIMIT);
+    expect(Object.keys(shown)).toEqual(['graph', 'userId', 'at', 'id', 'error']);
+    expect(shown).toMatchObject({
+      userId: 7,
+      at: new Date(0),
+      id: 'u-7',
+      error: { type: 'RangeError', message: 'refused', stack: expect.stringContaining('RangeError: refused'), code: '23505' },
+    });
+  });
+
+  it('takes the places of a list and of the fields of an error before it walks into the first of them', () => {
+    const redactor = new Redactor();
+    const list = redactor.log({ list: [graph(), 'after'] });
+    const error = redactor.log({ error: Object.assign(new Error('refused'), { graph: graph(), code: '23505' }) });
+
+    expect(list).toMatchObject({ list: [expect.anything(), 'after'] });
+    expect(error).toMatchObject({ error: { code: '23505' } });
+  });
+
+  it('keeps the keys beside an error with a large field of its own', () => {
+    const shown = new Redactor().log({
+      error: Object.assign(new RangeError('refused'), { graph: graph(), code: '23505' }),
+      userId: 7,
+      order: { id: 3 },
+    });
+
+    expect(shown).toMatchObject({
+      error: { type: 'RangeError', message: 'refused', stack: expect.stringContaining('refused'), code: '23505' },
+      userId: 7,
+      order: CUT,
+    });
+  });
+
+  it('writes an error that is the last of 30,000 keys, and keeps the order of the others', () => {
+    const context: Record<string, unknown> = {};
+
+    for (let index = 0; index < 30_000; index++) context[`k${index}`] = index;
+    context.error = Object.assign(new RangeError('refused'), { code: '23505' });
+    const shown = new Redactor().log(context);
+    const keys = Object.keys(shown);
+
+    // The head only: the other keys took every place, so none is left for the error's own fields.
+    expect(shown.error).toMatchObject({ type: 'RangeError', message: 'refused', stack: expect.stringContaining('refused') });
+    expect(shown[CUT]).toBe(CUT);
+    expect(keys.length).toBeLessThanOrEqual(LIMIT + 1);
+    expect(keys.slice(0, 3)).toEqual(['k0', 'k1', 'k2']);
+    expect(keys.slice(-2)).toEqual(['error', CUT]);
+  });
+
+  it('gives a second error its type, message and stack when the first used up everything', () => {
+    const shown = new Redactor().log({
+      first: Object.assign(new Error('one'), { graph: graph() }),
+      second: Object.assign(new TypeError('two'), { detailOfIt: 1 }),
+    });
+
+    expect(shown.second).toMatchObject({ type: 'TypeError', message: 'two', stack: expect.stringContaining('TypeError: two') });
+  });
+
+  it('writes 1,000 rows of 18 fields and 19,000 ids whole', () => {
+    const row = (id: number) => Object.fromEntries(Array.from({ length: 18 }, (_, field) => [`f${field}`, id]));
+    const redactor = new Redactor();
+    const rows = redactor.log({ rows: Array.from({ length: 1000 }, (_, id) => row(id)) });
+    const ids = redactor.log({ ids: Array.from({ length: 19_000 }, (_, id) => id) });
+
+    expect(counted(rows)).toEqual({ values: 1 + 1000 + 18_000, cuts: 0 });
+    expect(counted(ids)).toEqual({ values: 1 + 19_000, cuts: 0 });
+  });
+
+  it.each([
+    ['a list', (ids: number[]) => ids],
+    ['a set', (ids: number[]) => new Set(ids)],
+  ])('ends %s of 30,000 ids with one mark', (_, make) => {
+    const shown = new Redactor().log({ ids: make(Array.from({ length: 30_000 }, (_unused, id) => id)) }) as { ids: unknown[] };
+
+    // One value of the 20,000 is the list itself.
+    expect(shown.ids).toHaveLength(LIMIT);
+    expect(shown.ids.slice(-2)).toEqual([LIMIT - 2, CUT]);
+  });
+
+  it('ends a map of 30,000 entries with one mark', () => {
+    const map = new Map(Array.from({ length: 30_000 }, (_, id) => [`k${id}`, id]));
+    const shown = new Redactor().log({ map }) as { map: Record<string, unknown> };
+
+    expect(Object.keys(shown.map)).toHaveLength(LIMIT);
+    expect(shown.map[CUT]).toBe(CUT);
+    expect(shown.map[`k${LIMIT - 2}`]).toBe(LIMIT - 2);
+  });
+
+  it('counts the entries of a map whose keys become the same text', () => {
+    let read = 0;
+
+    class Counted extends Map<object, number> {
+      override *[Symbol.iterator](): MapIterator<[object, number]> {
+        for (const entry of super[Symbol.iterator]()) {
+          read++;
+          yield entry;
+        }
+      }
+    }
+
+    const shared = new Counted(Array.from({ length: 5_000 }, (_, index) => [{}, index]));
+    const shown = new Redactor().log({ rows: Array.from({ length: 100 }, () => ({ shared })) });
+
+    // Read four times, then there is no room left.
+    expect(read).toBe(20_000);
+    expect(shown.rows).toHaveLength(100);
+    expect(JSON.stringify(shown)).toContain('{"shared":{"[object Object]":4999}}');
+  });
+
+  it('reads an endless set only as far as it writes it', () => {
+    const set = endless(new Set<unknown>(), (index) => index);
+    const shown = new Redactor().log({ set: set.collection }) as { set: unknown[] };
+
+    expect(set.read()).toBeLessThanOrEqual(LIMIT);
+    expect(shown.set.at(-1)).toBe(CUT);
+  });
+
+  it('hides the row of a Postgres error copied into a map, wherever the limit cuts the map', () => {
+    const redactor = new Redactor();
+    const row = new Map([
+      ['severity', 'ERROR'],
+      ['code', '23505'],
+      ['detail', 'S3CRET-MARK'],
+      ['routine', '_bt_check_unique'],
+    ]);
+
+    // From room for all four fields down to room for none.
+    for (let pad = 19_990; pad <= 19_999; pad++) {
+      const shown = redactor.log({ pad: Array<number>(pad).fill(0), row });
+
+      expect(JSON.stringify(shown)).not.toContain('S3CRET-MARK');
+      if (pad <= 19_994) expect(shown.row).toHaveProperty('detail', REDACTED);
+    }
+  });
+
+  it('does not look at a value it hides', () => {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+
+    revoke();
+
+    expect(new Redactor().log({ password: proxy, a: 1 })).toEqual({ password: REDACTED, a: 1 });
+  });
+
+  it('writes no more than ten of 20,000 errors directly in the context once nothing is left', () => {
+    const context = Object.fromEntries(
+      Array.from({ length: 20_000 }, (_, id) => [`e${id}`, new Error(`row ${id}`, { cause: new Error('refused') })]),
+    );
+    const shown = new Redactor().log(context);
+
+    expect(Object.values(shown).filter((value) => value !== CUT)).toHaveLength(10);
+    expect(JSON.stringify(shown).length).toBeLessThan(4 * 1024 * 1024);
+  });
+
+  it('keeps the errors of an aggregate beside a field of its own with their name', () => {
+    const error = Object.assign(new AggregateError([new Error('a')], 'm'), { aggregateErrors: 'own' });
+
+    expect(new Redactor().log({ error })).toMatchObject({ error: { aggregateErrors: [{ message: 'a' }] } });
+  });
+
+  it('counts an error as many values: an aggregate of 5,000 keeps its head and about 750 of them', () => {
+    const errors = Array.from({ length: 5000 }, (_, index) => new Error(`row ${index} refused`));
+    const shown = new Redactor().log({ error: Object.assign(new AggregateError(errors, 'all failed'), { code: 'EBULK' }) });
+    const error = shown.error as { message: string; code: string; aggregateErrors: unknown[] };
+    const written = error.aggregateErrors.filter((item) => item !== CUT);
+
+    expect(error).toMatchObject({ type: 'AggregateError', message: 'all failed', code: 'EBULK' });
+    // 19,999 places: 20 for the aggregate, 1 for its code, 5,000 for the list; the other 14,978 are room for 749 errors.
+    expect(written).toHaveLength(749);
+    expect(error.aggregateErrors.at(-1)).toBe(CUT);
+    expect(JSON.stringify(shown).length).toBeLessThan(4 * 1024 * 1024);
+  });
+
+  it('counts the causes an error names', () => {
+    const chain = (name: number) =>
+      new Error(`a${name}`, { cause: new Error('b', { cause: new Error('c', { cause: new Error('d') }) }) });
+    const shown = new Redactor().log({ list: Array.from({ length: 1000 }, (_, index) => chain(index)) });
+
+    // 1,000 places are taken by the list; each error then costs 80 of the other 18,999.
+    expect((shown.list as unknown[]).filter((item) => item !== CUT)).toHaveLength(238);
+  });
+
+  it('never writes a secret, before, at or after the limit', () => {
+    const secret = 'S3CRET-MARK';
+    const row = () => ({
+      password: secret,
+      url: `postgres://app:${secret}@db/shop`,
+      pg: { severity: 'ERROR', code: '23505', routine: 'x', detail: secret },
+    });
+    // Every offset of the limit within a row: the rows are walked one after another, so one of them is cut in the middle.
+    const rows = Array.from({ length: 6000 }, row);
+    const redactor = new Redactor();
+
+    for (let pad = 0; pad < 10; pad++) {
+      const error = Object.assign(new Error('refused'), row().pg, { password: secret });
+      const shown = redactor.log({
+        pad: Array.from({ length: pad }, () => 1),
+        rows,
+        set: new Set(rows),
+        map: new Map([['a', row()]]),
+        deep: { list: [row()], again: row() },
+        error,
+      });
+      const line = JSON.stringify(shown);
+
+      expect(line).toContain(CUT);
+      expect(line).toContain('app:***@db/shop');
+      expect(line).not.toContain(secret);
+    }
+  });
+
+  it('returns no object, list, map or error as it is once the limit is reached', () => {
+    const secret = { password: 'S3CRET-MARK' };
+    const late = {
+      object: secret,
+      list: [secret],
+      set: new Set([secret]),
+      map: new Map([['a', secret]]),
+      error: Object.assign(new Error('late'), secret),
+    };
+    const shown = new Redactor().log({
+      // The places of the list are all taken before the graph is walked: what comes after it is reached with nothing left.
+      holder: [graph(), ...Object.values(late)],
+      second: Object.assign(new AggregateError([secret], 'two', { cause: secret }), late),
+    });
+
+    expect(JSON.stringify(shown)).not.toContain('S3CRET-MARK');
+    expect((shown.holder as unknown[]).slice(1)).toEqual([CUT, CUT, CUT, CUT, CUT]);
+    expect(shown.second).toMatchObject({ message: 'two' });
+  });
+
+  it('writes a second error with its containers as marks once nothing is left', () => {
+    const secret = { password: 'S3CRET-MARK' };
+    const shown = new Redactor().log({
+      first: Object.assign(new Error('one'), { graph: graph() }),
+      second: Object.assign(new AggregateError([secret], 'two', { cause: secret }), { object: secret }),
+    });
+
+    expect(shown.second).toMatchObject({ message: 'two', aggregateErrors: CUT, cause: CUT, [CUT]: CUT });
+    expect(JSON.stringify(shown)).not.toContain('S3CRET-MARK');
+  });
+
+  it('gives each call its own limit, also a call made by a toJSON during the walk', () => {
+    const redactor = new Redactor();
+    const ids = Array.from({ length: 19_000 }, (_, id) => id);
+    let inner: Record<string, unknown> = {};
+    const shown = redactor.log({
+      logs: {
+        toJSON: () => {
+          inner = redactor.log({ ids });
+
+          return 'done';
+        },
+      },
+      ids,
+    });
+
+    expect(counted(shown).cuts).toBe(0);
+    expect(counted(inner).cuts).toBe(0);
+    expect(counted(redactor.log({ ids })).cuts).toBe(0);
+  });
+
+  it('describeError keeps message and stack of an error with a graph as its field', () => {
+    const text = describeError(Object.assign(new RangeError('refused'), { graph: graph(), code: '23505' }), new Redactor());
+
+    expect(text).toContain('RangeError: refused\n    at ');
+    expect(text.length).toBeLessThan(1024 * 1024);
+  });
+
+  it('describeError keeps the code of an error behind a field that reaches the limit', () => {
+    // Short enough as text to stay below the 64 KiB a stored error is cut at.
+    const many = Array.from({ length: 30_000 }, () => 0);
+    const text = describeError(Object.assign(new RangeError('refused'), { many, code: '23505' }), new Redactor());
+
+    expect(text).toContain('RangeError: refused\n    at ');
+    expect(text).toContain('"code":"23505"');
+    expect(text).toContain(CUT);
+  });
+});
