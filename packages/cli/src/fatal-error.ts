@@ -140,15 +140,18 @@ function described(thrown: unknown, redactor: Redactor): string {
   return parts.join('\n');
 }
 
+/** `terminalText` keeps colours, as its callers set them. Here all text is the error's, and a colour could hide the rest of it. */
+const withoutColours = (text: string): string => terminalText(text.replaceAll('\u001b', '\\u001b'));
+
 /**
  * Anything thrown as the text a process prints when it ends through it: stack, type, message, fields and causes, masked with
  * `redactor`, without control characters. Bounded, and never throws.
  */
 export function fatalErrorText(thrown: unknown, redactor: Redactor): string {
   try {
-    return terminalText(described(thrown, redactor));
+    return withoutColours(described(thrown, redactor));
   } catch {
-    return terminalText(shortText(thrown, redactor));
+    return withoutColours(shortText(thrown, redactor));
   }
 }
 
@@ -217,8 +220,15 @@ export function maskFatalErrors(): void {
   // Taken before app code can wrap it: Node's own end does not go through a wrapper.
   const exit = native.reallyExit;
 
-  if (installed || typeof original !== 'function') return;
+  if (installed) return;
   installed = true;
+
+  // The function is not documented: a Node without it prints as it does, and nobody should rely on a mask that is not there.
+  if (typeof original !== 'function') {
+    writeStderr(`marmeon: Node.js ${process.version} prints an error that nobody handles itself, with its fields unmasked.\n`);
+
+    return;
+  }
 
   // No part may end this early: a `false` that reaches Node would print the error raw.
   const end = (error: unknown, fromPromise: boolean, code: unknown): never => {

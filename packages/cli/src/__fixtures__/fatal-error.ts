@@ -13,6 +13,18 @@ setTimeout(() => process.exit(99), 10_000).unref();
 
 // A handler that is there before the guard.
 if (scenario === 'handler-before') process.on('uncaughtException', () => event('handler'));
+
+if (scenario === 'no-hook') {
+  const native = process as unknown as { _fatalException?: unknown };
+  const hook = native._fatalException;
+
+  // Only while the guard looks for it: Node needs it to end the process.
+  delete native._fatalException;
+  maskFatalErrors();
+  native._fatalException = hook;
+  process.exit(0);
+}
+
 if (variant === 'guard') maskFatalErrors();
 
 function postgresError(message = 'duplicate key'): Error {

@@ -210,6 +210,12 @@ describe('the text of a fatal error', () => {
     expect(text('a\u001b]0;title\u0007b')).toBe('a\\u001b]0;title\\u0007b');
   });
 
+  it('writes a colour of a message as text, so that it cannot hide what follows', () => {
+    const esc = String.fromCharCode(27);
+
+    expect(text(`a${esc}[30;40mb`)).toBe('a\\u001b[30;40mb');
+  });
+
   it('bounds an object graph that refers to itself', () => {
     const nodes: Record<string, unknown>[] = Array.from({ length: 30 }, () => ({}));
 

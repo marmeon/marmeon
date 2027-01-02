@@ -103,6 +103,15 @@ describe('the guard around the error that ends a process, beside Node', { timeou
     },
   );
 
+  it('says so when Node has no function to ask, and goes on', () => {
+    const { status, stderr } = run('guard', 'no-hook');
+
+    expect(stderr).toBe(
+      `marmeon: Node.js ${process.version} prints an error that nobody handles itself, with its fields unmasked.\n`,
+    );
+    expect(status).toBe(0);
+  });
+
   it('hands a stack overflow back to a catch of the app, as Node does', () => {
     const { guard } = same('overflow-caught');
 
