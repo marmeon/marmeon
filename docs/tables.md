@@ -326,8 +326,10 @@ authorize: can(MemberPolicy, 'viewAny'),
 
 Only `true` lets the user in. Any other value, a truthy one such as `1` or an object included, is a 403.
 
-The table's endpoints hang on the page's route, so they carry everything the page checks: its middleware, the registrar's
-`authorize`, and the `authorize` of the page controller's request. A user the page refuses is refused on every endpoint, too. This
+The table's endpoints hang on the page's route, so they carry the checks of that route: its middleware, the registrar's
+`authorize`, and the `authorize` of the page controller's request. Each runs again for the endpoint's own request, so a check of
+the user or of a bound record refuses on every endpoint, too. A check that reads `ctx.query` or the request's method sees the
+endpoint's, not the page's, and a check inside the controller's `handle()` guards the page alone. The table's own
 `authorize` is for what the table itself requires, on every page that shows it.
 
 ### More than one table on a page
@@ -395,11 +397,11 @@ export default defineRoutes((Route) => {
 | `GET /members/_tables/members/export/:tableExport` | none: the table's state in the query | a CSV file |
 
 The endpoints are ordinary routes under the page's path, with its middleware, its route bindings, its checks and the `authorize` of
-its request, the session and CSRF protection for the posts. A guest or an unconfirmed account never reaches them, and a user the
-page's request refuses does not either. A page whose route lacks what the base query needs, such as `ctx.user` without
-`authenticate()`, is a compile error. The routes have no names, because the props carry their URLs, and a table has routes only for
-the kinds it has: a table without an export has no export route, and a request to its export URL is a 404 for every user, before
-the page's middleware and checks.
+its request, the session and CSRF protection for the posts. A guest or an unconfirmed account never reaches them. The `authorize`
+of the page's request runs on them too, for [their own request](#who-may-see-the-table). A page whose route lacks what the base query
+needs, such as `ctx.user` without `authenticate()`, is a compile error. The routes have no names, because the props carry their
+URLs, and a table has routes only for the kinds it has: a table without an export has no export route, and a request to its export
+URL is a 404 for every user, before the page's middleware and checks.
 
 Every table is attached to the page that shows it, also one without actions and exports: `endpoints()` is how `resolve()` finds
 the table's URLs, and a page that resolves a table nobody attached to it fails with an error that names the table and the page.

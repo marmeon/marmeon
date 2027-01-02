@@ -545,8 +545,11 @@ and what stops each:
 - **No bulk IDOR.** A bulk action acts on the keys sent, within the base query, and only on rows the policy allows. Another
   tenant's key or a made-up one is left out as missing, and a row the policy refuses is skipped. "All matching" sends the filter,
   never keys, and the server refuses more rows than the action's `max` with 422. Put the tenant into the base query: every endpoint
-  starts from it. The endpoints take the middleware of the page's route registrar, not the page controller's `authorize`, so a
-  table that needs one declares it.
+  starts from it. The endpoints hang on the page's route and carry its middleware, its route bindings, the registrar's `authorize`
+  and the `authorize` of the page controller's request. Each runs again for the endpoint's own request: a check that reads
+  `ctx.query` or the request's method sees the endpoint's, not the page's. A check inside the controller's
+  `handle()` guards the page alone, so decide access in an `authorize`, by the user and the route's records. Give the table an
+  `authorize` of its own for what it requires on every page that shows it ([who may see the table](tables.md#who-may-see-the-table)).
 - **No CSV injection.** Exported text cells that start with `=`, `+`, `-`, `@`, a tab or a line break get a `'` in front, and every
   field is quoted. An export has its own `authorize` and a row limit, 10 000 by default, beyond which it answers 422 before the
   first byte. Rate-limit it as well: it reads the whole filtered table. A download is not recorded by itself: add

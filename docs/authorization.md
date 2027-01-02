@@ -225,8 +225,8 @@ A route that answers with a closure has no request, so it takes its decision fro
 Route.authorize(everyone).get('/ping', () => 'pong');
 ```
 
-Routes a package attaches to a page with `attach()` carry the page's checks and its request's `authorize` too, so a page's
-exports and actions answer nobody the page refuses (a table's [endpoints](tables.md#the-controller-and-the-routes) are such routes). See [routes under a page](routing.md#routes-under-a-page).
+Routes a package attaches to a page with `attach()` carry the page's checks and its request's `authorize` too, so the same
+checks decide about a page's exports and actions (a table's [endpoints](tables.md#the-controller-and-the-routes) are such routes). See [routes under a page](routing.md#routes-under-a-page).
 
 ### Open routes and bindings
 

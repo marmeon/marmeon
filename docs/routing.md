@@ -590,7 +590,7 @@ not compile.
 
 `attach()` hangs the routes a package makes for a page under the page's path, such as an export
 of the page's data. An attached route is registered through a registrar derived
-from the page's, so it carries everything a request to the page passes:
+from the page's, so it carries these parts of the page:
 
 - the page's middleware, group and bindings, so its parameters resolve to the same records and a record of another parent is
   the same 404;
@@ -598,7 +598,11 @@ from the page's, so it carries everything a request to the page passes:
 - the `/:locale` of a [localized](#routes-under-a-locale) page.
 
 An attachment can add checks and middleware to its routes, never take one away: `authorize(everyone)` inside it leaves the
-page's checks where they are. That is why a page whose request refuses a caller refuses it on every route attached to it.
+page's checks where they are.
+
+The checks run again for the attached route's own request. A check of the user or of a bound record therefore refuses there, too. A
+check that reads `ctx.query` or the request's method sees those of the attached route, not the page's. A check inside the page
+controller's `handle()` guards the page alone, so decide access in an `authorize`.
 
 ```ts title="modules/audit/routes.ts"
 import type { RouteAttachment } from '@marmeon/http';
@@ -610,7 +614,7 @@ const exportCsv: RouteAttachment = {
 };
 
 export default defineRoutes((Route) => {
-  // GET /audit/_csv is refused for everyone the page refuses.
+  // GET /audit/_csv passes the same middleware and checks as the page.
   Route.middleware(authenticate()).authorize(everyone).get('/audit', ListAuditController).attach(exportCsv);
 });
 ```
