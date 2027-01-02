@@ -8,6 +8,7 @@ import { DatabaseEmailChanges, EMAIL_CHANGES_TABLE } from './email-changes.ts';
 import { ACCOUNT_STILL_CLAIMED, CLAIM_ACCOUNT, VERIFIED_SESSION_KEY } from './auth.ts';
 import { EmailChange } from './email-change.ts';
 import { claimTransaction, mysqlTransaction } from './mysql.ts';
+import { failingCount } from './test-helpers/failing-count.ts';
 import { TwoFactorDisabled } from './events.ts';
 import { NewPassword } from './new-password.ts';
 import type { PasswordHash } from './hashing.ts';
@@ -1109,47 +1110,11 @@ describe.runIf(MYSQL_URL !== undefined)('the auth stores on MySQL', () => {
       );
     });
 
-    /** `connections`, except that the first read of the recovery codes after an update of them throws `error`. */
-    const failingCount = (error: Error) => {
-      const state = { updated: false, thrown: 0 };
-      const proxied: Connections = new Proxy(connections, {
-        get(object, key) {
-          const value = Reflect.get(object, key);
-
-          if (typeof value !== 'function') return value;
-          if (key !== 'get') return value.bind(object);
-
-          return (...args: unknown[]) =>
-            new Proxy(value.apply(object, args), {
-              get(handle, name) {
-                const member = Reflect.get(handle, name);
-
-                if (typeof member !== 'function') return member;
-
-                return (...rest: unknown[]) => {
-                  if (rest[0] === RECOVERY_CODES_TABLE) {
-                    if (name === 'updateTable') state.updated = true;
-                    if (name === 'selectFrom' && state.updated && state.thrown === 0) {
-                      state.thrown++;
-                      throw error;
-                    }
-                  }
-
-                  return member.apply(handle, rest);
-                };
-              },
-            });
-        },
-      });
-
-      return { proxied, state };
-    };
-
     it('leaves the code unspent when the count after it fails, and accepts it on the next call', async () => {
       await seeded('replaceRecoveryCodes');
       const store = new TwoFactorStore(connections, clock);
       const failure = new Error('The connection was lost.');
-      const { proxied, state } = failingCount(failure);
+      const { proxied, state } = failingCount(connections, RECOVERY_CODES_TABLE, failure);
 
       await expect(new TwoFactorStore(proxied, clock).consumeRecoveryCode(1, hash(5))).rejects.toBe(failure);
       expect(state.thrown).toBe(1);
@@ -1160,6 +1125,8 @@ describe.runIf(MYSQL_URL !== undefined)('the auth stores on MySQL', () => {
     it('spends the code once when the count fails with the deadlock error of InnoDB and the transaction runs again', async () => {
       await seeded('replaceRecoveryCodes');
       const { proxied, state } = failingCount(
+        connections,
+        RECOVERY_CODES_TABLE,
         Object.assign(new Error('Deadlock found when trying to get lock; try restarting transaction'), {
           errno: 1213,
           sqlState: '40001',

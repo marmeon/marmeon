@@ -93,6 +93,27 @@ function holdingFirstInsert(
   });
 }
 
+/** `connections`, except that its transactions run `hold` between their work and their commit. */
+function holdingBeforeCommit(connections: Connections, hold: () => Promise<unknown>): Connections {
+  return new Proxy(connections, {
+    get(object, key) {
+      const value = Reflect.get(object, key);
+
+      if (typeof value !== 'function') return value;
+      if (key !== 'transaction') return value.bind(object);
+
+      return (work: (trx: unknown) => unknown, options?: object) =>
+        object.transaction(async (trx) => {
+          const result = await work(trx);
+
+          await hold();
+
+          return result;
+        }, options);
+    },
+  });
+}
+
 for (const [driver, url] of [
   ['pgsql', PGSQL_URL],
   ['mysql', MYSQL_URL],
@@ -236,6 +257,169 @@ for (const [driver, url] of [
 
       expect([FIRST, SECOND]).toContainEqual(await stored(2));
     }, 30_000);
+
+    it('counts a code that another call spends at once', async () => {
+      await store.replaceRecoveryCodes(6, OLD);
+      const held = gate();
+      const release = gate();
+      const running: Promise<number | undefined>[] = [];
+      let holding = false;
+      const hold = async () => {
+        holding = true;
+        held.open();
+        await within(release.opened, 'The release of the first call');
+      };
+
+      try {
+        const first = new TwoFactorStore(holdingBeforeCommit(connections, hold), clock).consumeRecoveryCode(6, OLD[0]!);
+
+        running.push(first);
+        await within(Promise.race([held.opened, first]), 'The first call counting its codes');
+        expect(holding, 'the first call is held between its count and the commit of a transaction of the store').toBe(true);
+        let ended = false;
+        const second = new TwoFactorStore(other, clock).consumeRecoveryCode(6, OLD[1]!);
+
+        running.push(second);
+        void second.then(
+          () => (ended = true),
+          () => (ended = true),
+        );
+        await untilLockWaitOr(() => ended);
+        // The second call waits before it spends: its code's row is still free. The statement commits by itself, so the row is released at once.
+        if (driver === 'pgsql')
+          await sql`select id from two_factor_recovery_codes where user_id = 6 and code_hash = ${OLD[1]!} for update nowait`.execute(
+            other.get<any>(),
+          );
+        release.open();
+
+        expect((await within(Promise.all([first, second]), 'The end of both calls')).sort()).toEqual([1, 2]);
+      } finally {
+        release.open();
+        await Promise.allSettled(running);
+      }
+    }, 30_000);
+
+    it('refuses an old code that is spent while new codes are being stored, and leaves all the new ones unspent', async () => {
+      await store.replaceRecoveryCodes(9, OLD);
+      const held = gate();
+      const release = gate();
+      const running: Promise<unknown>[] = [];
+      let holding = false;
+      const hold = async () => {
+        holding = true;
+        held.open();
+        await within(release.opened, 'The release of the replacement');
+      };
+
+      try {
+        const replacement = new TwoFactorStore(holdingBeforeCommit(connections, hold), clock).replaceRecoveryCodes(9, SECOND);
+
+        running.push(replacement);
+        await within(Promise.race([held.opened, replacement]), 'The replacement storing its codes');
+        expect(holding, 'the replacement is held before its commit').toBe(true);
+        let ended = false;
+        const spend = new TwoFactorStore(other, clock).consumeRecoveryCode(9, OLD[0]!);
+
+        running.push(spend);
+        void spend.then(
+          () => (ended = true),
+          () => (ended = true),
+        );
+        await untilLockWaitOr(() => ended);
+        expect(ended, 'the spend waits for the replacement').toBe(false);
+        release.open();
+        await within(replacement, 'The end of the replacement');
+
+        expect(await within(spend, 'The end of the spend')).toBeUndefined();
+        expect(await stored(9)).toEqual(SECOND);
+        expect(await store.remainingRecoveryCodes(9)).toBe(3);
+      } finally {
+        release.open();
+        await Promise.allSettled(running);
+      }
+    }, 30_000);
+
+    it.runIf(driver === 'pgsql')(
+      'refuses a code that another transaction spent meanwhile, also when the database defaults to repeatable read',
+      async () => {
+        await store.replaceRecoveryCodes(7, OLD);
+        // The level is a setting of this pool's sessions only.
+        const strictUrl = new URL((connections.options() as { url: string }).url);
+
+        strictUrl.searchParams.set('options', '-c default_transaction_isolation=repeatable\\ read');
+        const strict = new Connections({
+          connections: { default: { driver: 'pgsql', url: strictUrl.href, poolMax: 2 } },
+          root: '/',
+          logger: silent,
+        });
+        const spent = gate();
+        const release = gate();
+        const running: Promise<unknown>[] = [];
+
+        try {
+          const { rows } = await sql<{ transaction_isolation: string }>`show transaction_isolation`.execute(strict.get<any>());
+
+          expect(rows[0]?.transaction_isolation).toBe('repeatable read');
+          const holding = connections.transaction(async () => {
+            expect(await store.consumeRecoveryCode(7, OLD[0]!)).toBe(2);
+            spent.open();
+            await within(release.opened, 'The release of the transaction');
+          });
+
+          running.push(holding);
+          await within(Promise.race([spent.opened, holding]), 'The transaction spending the code');
+          let ended = false;
+          const second = new TwoFactorStore(strict, clock).consumeRecoveryCode(7, OLD[0]!);
+
+          running.push(second);
+          void second.then(
+            () => (ended = true),
+            () => (ended = true),
+          );
+          await untilLockWaitOr(() => ended);
+          expect(ended, 'the second call waits for the transaction').toBe(false);
+          release.open();
+          await within(holding, 'The commit of the transaction');
+          expect(await within(second, 'The end of the second call')).toBeUndefined();
+        } finally {
+          release.open();
+          await Promise.allSettled(running);
+          await strict.destroy();
+        }
+      },
+      30_000,
+    );
+
+    // A call of the store's own holds the account's lock while it waits for the row: taking that lock here too would deadlock.
+    it.runIf(driver === 'pgsql')(
+      "takes no lock on the account's codes in a transaction of the app, which may hold a code's row already",
+      async () => {
+        await store.replaceRecoveryCodes(8, OLD);
+        let second: Promise<number | undefined> | undefined;
+        let ended = false;
+
+        try {
+          await connections.transaction(async () => {
+            await sql`select id from two_factor_recovery_codes where user_id = 8 and code_hash = ${OLD[0]!} for update`.execute(
+              connections.get<any>(),
+            );
+            second = new TwoFactorStore(other, clock).consumeRecoveryCode(8, OLD[0]!);
+            void second.then(
+              () => (ended = true),
+              () => (ended = true),
+            );
+            await untilLockWaitOr(() => ended);
+            expect(ended, 'the other call waits for the row').toBe(false);
+            expect(await within(store.consumeRecoveryCode(8, OLD[1]!), 'The spend in the transaction of the app')).toBe(2);
+          });
+
+          expect(await within(second!, 'The end of the other call')).toBe(1);
+        } finally {
+          await Promise.allSettled([second]);
+        }
+      },
+      30_000,
+    );
 
     // Advisory lock first and the row second would deadlock with `confirm()`, which updates the row and then replaces the codes.
     it.runIf(driver === 'pgsql')(

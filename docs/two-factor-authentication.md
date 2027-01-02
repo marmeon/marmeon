@@ -193,7 +193,9 @@ a code from the app, for a user whose phone is gone. They are shown in the respo
 API tokens: the codes then never sit in the session, they are gone from the tab's memory when the layer closes, and Forward
 asks the URL with a `GET` that must not show them. Do not redirect with them in a flash message. The database keeps only their hashes.
 
-`challenge({ recoveryCode })` accepts a code typed in lower case or with spaces. A spent code is refused. `status()` returns
+`challenge({ recoveryCode })` accepts a code typed in lower case or with spaces. A spent code is refused. Marking a code as spent and counting the ones left is one
+transaction, so when a failed count makes the call throw, the code still works. Inside a transaction of yours, let that error
+roll it back: if you catch it and commit, the code can be spent. `status()` returns
 `recoveryCodesLeft`, and the example app asks for new ones when three or fewer remain. `regenerateRecoveryCodes(password)` makes ten new
 codes in place of all the old ones, spent or not; it needs a recent confirmation (password or passkey, `confirmedPassword()`) within 15 minutes by default, like `begin()`, and the password typed now, since a passkey alone can confirm sudo mode and must not void the owner's codes. An empty password counts as none and uses up no try. It returns a `Result`: `invalid-password` and `throttled` (counted per sign-in and account, [see](authentication.md#sudo-mode)) change nothing. It throws when the session ends while the codes are stored (see `begin()` above). When two requests make new codes at once, only the codes of one of them stay valid. It throws [inside a transaction of yours](authentication.md#inside-a-transaction-of-your-own).
 

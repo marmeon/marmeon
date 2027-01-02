@@ -3,6 +3,7 @@ import { secret, type Connections } from '@marmeon/database';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { drivers, migratedConnections } from '../__fixtures__/databases.ts';
 import { expectUnchanged, optionsFor, setCases, setsOf, snapshot } from '../__fixtures__/table-sets.ts';
+import { failingCount } from '../test-helpers/failing-count.ts';
 import { RECOVERY_CODES_TABLE, TWO_FACTOR_TABLE, TwoFactorStore, type RecoveryCodeTable, type TwoFactorTable } from './store.ts';
 
 // Also runs on MySQL when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`).
@@ -188,6 +189,28 @@ describe.each(setCases)('TwoFactorStore on %s, on the %s tables', (driver, setNa
       expect(await store.consumeRecoveryCode(1, 'nope')).toBeUndefined();
       expect(await store.consumeRecoveryCode(2, 'h0')).toBeUndefined();
       expect(await store.remainingRecoveryCodes(1)).toBe(2);
+    });
+
+    it('leaves the code unspent when the count after it fails, and accepts it on the next call', async () => {
+      await confirmed(1, hashes(3));
+      const failure = new Error('The connection was lost.');
+      const { proxied, state } = failingCount(connections, own.recoveryCodes, failure);
+      const failing = new TwoFactorStore(proxied, new SystemClock(), optionsFor(own).twoFactor);
+
+      await expect(failing.consumeRecoveryCode(1, 'h1')).rejects.toBe(failure);
+      expect(state.thrown).toBe(1);
+      expect(await store.remainingRecoveryCodes(1)).toBe(3);
+      expect(await store.consumeRecoveryCode(1, 'h1')).toBe(2);
+    });
+
+    it('spends two codes beside each other in one transaction of the app', async () => {
+      await confirmed(1, hashes(3));
+      const results = await connections.transaction(() =>
+        Promise.all([store.consumeRecoveryCode(1, 'h0'), store.consumeRecoveryCode(1, 'h1')]),
+      );
+
+      expect(results).not.toContain(undefined);
+      expect(await store.remainingRecoveryCodes(1)).toBe(1);
     });
 
     it('replaces all codes, spent ones included', async () => {

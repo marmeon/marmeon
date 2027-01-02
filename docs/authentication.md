@@ -2487,7 +2487,7 @@ What can still deadlock with a deletion:
 
 One side fails with the deadlock error, and its transaction rolls back whole. A reset that loses has used up its link, so the owner asks for a new one. `auth:prune-tokens`, `auth:prune-unverified` and `auth:end-all-sessions` are safe to run again.
 
-Storing new recovery codes takes `pg_advisory_xact_lock` in its two-key form, with the first key 1380142934 (`RCOV` in ASCII), and holds it until the transaction ends. `TwoFactor.confirm()`, `TwoFactor.regenerateRecoveryCodes()` and `Passkeys.register()` store the codes in a transaction of their own at `READ COMMITTED`, so the call that waited for the lock sees the codes of the other one and replaces them.
+Storing new recovery codes takes `pg_advisory_xact_lock` in its two-key form, with the first key 1380142934 (`RCOV` in ASCII), and holds it until the transaction ends. `TwoFactor.confirm()`, `TwoFactor.regenerateRecoveryCodes()` and `Passkeys.register()` store the codes in a transaction of their own at `READ COMMITTED`, so the call that waited for the lock sees the codes of the other one and replaces them. Outside a transaction of yours, `challenge()` and `stepUp()` with a recovery code take the same lock, so two codes of one account spent at once are counted one after the other. Inside yours they take no such lock and lock only the row of the code they spend, so the number left can be too high when another transaction spends a code of the account at the same time.
 
 ## Signed-in pages are never cached
 
