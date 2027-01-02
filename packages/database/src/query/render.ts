@@ -507,6 +507,10 @@ class Rendering {
   #once = false;
   /** What is written belongs to a value or a `having` with an aggregate, of a select that gives a row where it finds none. */
   #rowless = false;
+  /** Above 0 while the query of a list of UUIDs is written a second time: how many selects stand around that `in()`. */
+  #aroundList = 0;
+  /** That query has an outer join: no select written for it may be hash-joined. */
+  #outerList = false;
   /** How many selects were written: one inside a part shows by it. */
   #selects = 0;
   #appText = false;
@@ -1443,7 +1447,7 @@ class Rendering {
       scope.visible = 1;
       // SECURITY: without this hint MySQL may give other rows than the query asks for. It stands in every select that MySQL may join
       // once for each row outside, one of a single table too. Held by optimizer.test.ts, "tells MySQL not to hash …".
-      const unhashed = this.#rejoins || this.#listed || this.#copied ? [NO_HASH_JOIN] : [];
+      const unhashed = this.#rejoins || this.#listed || this.#copied || this.#outerList ? [NO_HASH_JOIN] : [];
       // SECURITY: needed for the right rows where an outer join stands in a query that MySQL computes on its own. Held by
       // optimizer.test.ts, "keeps a condition outside … with an outer join inside".
       const unpushed = this.#metadata.driver === 'mysql' && readsHoles(node) ? [NO_PUSHDOWN] : [];
@@ -2880,9 +2884,11 @@ class Rendering {
     return part.kind === 'column' && outers ? `if(true, ${piece.text}, null)` : piece.text;
   }
 
-  /** What `write` gives, and whether it wrote a grouped column of a query around this one as the smallest of its group. */
-  #watched<Written>(write: () => Written): { written: Written; outers: boolean } {
-    const outside = this.#scopes.slice(0, -1);
+  /**
+   * What `write` gives, and whether it wrote a grouped column of one of the `outside` selects as the smallest of its group: by
+   * default those around this one.
+   */
+  #watched<Written>(write: () => Written, outside = this.#scopes.slice(0, -1)): { written: Written; outers: boolean } {
     const leasts = outside.map((scope) => scope.leasts);
     const written = write();
 
@@ -3033,7 +3039,10 @@ class Rendering {
     const nulled = this.#metadata.driver === 'mysql' && (holdsQuery(of) || (of.kind === 'column' && outers));
     const kept = (piece: Piece): Piece => (nulled ? { ...piece, text: `if(true, ${piece.text}, null)` } : piece);
     let left = kept(written);
-    let inner = this.#oneColumn(query, position);
+    const [between, bared, named] = [this.#parameters.length, this.#bared, this.#frame?.named.size];
+    // Seen from the query of the list, the select with this `in()` is outside too.
+    const listed = this.#watched(() => this.#oneColumn(query, position), [...this.#scopes]);
+    let inner = listed.written;
     const { quote, instant, limitInList, uuidAsText } = this.#dialect;
     const [type, other] = alike(left.type, inner.piece.type);
 
@@ -3056,6 +3065,24 @@ class Rendering {
 
     // The forms a list looks for, made of what the query gives: it is written once, and the left side stays bare for its index.
     if (uuidAsText && type.class === 'uuid') {
+      // SECURITY: over such a list of UUIDs, MySQL finds no row by the bare `min()` of a group outside that is grouped by two
+      // columns or more. So each `min()` of a group around this `in()` stands in `if()` inside the query of the list, and not the `in`
+      // itself, which would then read its table for each group without the index of the column. Held by groups.test.ts and random-queries.test.ts.
+      if (listed.outers) {
+        const [around, outerList] = [this.#aroundList, this.#outerList];
+
+        this.#parameters.length = between;
+        // The first writing took the one comparison that stays as written, and the second is the one that is sent. A query with a
+        // name that the first one wrote is kept, and that comparison may stand in it.
+        if (this.#frame?.named.size === named) this.#bared = bared;
+        this.#aroundList = this.#scopes.length;
+        // SECURITY: MySQL 8.4 hash-joins an outer join of such a list again for each row outside and misses rows: groups.test.ts.
+        this.#outerList ||= hasOuterJoin(query);
+        inner = this.#oneColumn(query, position);
+        this.#aroundList = around;
+        this.#outerList = outerList;
+      }
+
       const form = `${quote(FORMS)}.${quote('n')}`;
       const forms = `case ${form} when 0 then ${column} when 1 then lower(${column}) else upper(${column}) end`;
       const numbers = `(select 0 as ${quote('n')} union all select 1 union all select 2) as ${quote(FORMS)}`;
@@ -3271,7 +3298,7 @@ class Rendering {
 
       for (const counted of within ? this.#scopes.slice(0, level + 1) : [scope]) counted.leasts++;
 
-      return smallest(text);
+      return level < this.#aroundList ? `if(true, ${smallest(text)}, null)` : smallest(text);
     }
 
     return this.#scopes.slice(level + 1).some((inner) => inner.having) ? `(select ${text})` : text;

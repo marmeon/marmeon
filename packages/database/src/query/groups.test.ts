@@ -1,10 +1,12 @@
-import { sql as kyselySql } from 'kysely';
+import { CompiledQuery, sql as kyselySql } from 'kysely';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { drivers, freshConnections } from '../__fixtures__/databases.ts';
 import type { Connections, QueryEvent } from '../connections.ts';
 import { authors } from './__fixtures__/authors.ts';
+import { seed } from './__fixtures__/random-run.ts';
 import { databaseOf } from './database.ts';
 import type { TwinTables } from './__fixtures__/twins.ts';
+import { migrated } from './__fixtures__/written.ts';
 import { and, coalesce, exists, not, or, readsOn, selecting, sql } from './builder.ts';
 import { constant } from './constant.ts';
 import { render } from './render.ts';
@@ -266,6 +268,307 @@ describe.each(drivers)('groups and what is computed from many rows, on %s', (dri
         .select((_, fn) => ({ n: fn.count() }));
 
       expect(render(selecting(query as never, 'test'), connections.metadata()).sql).toContain('min(`p`.`user_id`)');
+    });
+  });
+
+  describe('in() of a UUID column whose query reads a group outside', () => {
+    let own: Awaited<ReturnType<typeof migrated>>;
+    let random: any;
+    let sent: CompiledQuery;
+
+    beforeAll(async () => {
+      own = await migrated(driver, 'random', 'groups-uuid');
+      random = databaseOf(own.connections);
+      await seed(random);
+      own.connections.onQuery(({ sql: text, parameters }) => void (sent = CompiledQuery.raw(text, [...parameters])));
+    });
+    afterAll(() => own.close());
+
+    const notes = (alias: string) => random.from({ [alias]: 'random_notes' });
+    /** The UUIDs of the notes below the note with the number of the team. */
+    const below = (id: unknown, more: (y: any) => unknown = (y) => y.id.isNotNull()) =>
+      notes('y')
+        .where(({ y }: any) => and(y.parent_id.eq(id), more(y) as any))
+        .select(({ y }: any) => ({ v: y.u }));
+    /** The notes whose UUID is among them. */
+    const alike = (list: unknown, more: (x: any) => unknown = (x) => x.id.isNotNull()) =>
+      notes('x')
+        .where(({ x }: any) => and(x.u.in(list as any), more(x) as any))
+        .select(({ x }: any) => ({ id: x.id }));
+    const counted = (id: unknown) =>
+      notes('x')
+        .where(({ x }: any) => x.u.in(below(id)))
+        .select((_: any, fn: any) => ({ k: fn.count() }))
+        .asValue();
+
+    /** As `below`, of every note from that number on, beside a left join that adds no row. */
+    const outerJoined = (id: unknown) =>
+      notes('y')
+        .leftJoin(
+          {
+            q: notes('z')
+              .where(({ z }: any) => z.m.gte(2))
+              .select(({ z }: any) => ({ n: z.n }))
+              .distinct(),
+          },
+          ({ y, q }: any) => and(q.n.eq(y.parent_id), y.parent_id.eq(3)),
+        )
+        .where(({ y }: any) => and(y.parent_id.gte(1), y.parent_id.gte(id)))
+        .select(({ y }: any) => ({ v: y.u }));
+
+    /** The numbers of the groups of teams that meet the condition. */
+    async function teams(having: (o: any) => unknown): Promise<number[]> {
+      const rows = await random
+        .from({ o: 'random_teams' })
+        .groupBy(({ o }: any) => [o.id, o.n, o.u])
+        .having(({ o }: any) => having(o))
+        .orderBy(({ o }: any) => o.id)
+        .select(({ o }: any) => ({ id: o.id }))
+        .rows();
+
+      return rows.map(({ id }: any) => Number(id));
+    }
+
+    it.each<[string, (o: any) => unknown, number[]]>([
+      ['exists()', (o) => exists(alike(below(o.id))), [1, 2, 4]],
+      ['not(exists())', (o) => not(exists(alike(below(o.id)))), [3, 5]],
+      ['a count', (o) => counted(o.id).gt(2), [1, 2]],
+      [
+        'two queries deep',
+        (o) =>
+          exists(
+            notes('w')
+              .where(({ w }: any) => exists(alike(below(o.id), (x) => x.id.eq(w.id))))
+              .select(({ w }: any) => ({ id: w.id })),
+          ),
+        [1, 2, 4],
+      ],
+      [
+        'with values before, in and behind the list',
+        (o) =>
+          exists(
+            notes('x')
+              .where(({ x }: any) => and(x.id.gt(3), x.u.in(below(o.id, (y) => y.m.lt(3))), x.m.lt(2)))
+              .select(({ x }: any) => ({ id: x.id })),
+          ),
+        [1, 2],
+      ],
+      [
+        'a group of a query in it',
+        (o) =>
+          o.id.in(
+            random
+              .from({ t: 'random_teams' })
+              .groupBy(({ t }: any) => [t.id, t.n])
+              .having(({ t }: any) => exists(alike(below(t.id))))
+              .select(({ t }: any) => ({ v: t.id })),
+          ),
+        [1, 2, 4],
+      ],
+      [
+        'in() over in(), both of which read the group',
+        (o) =>
+          exists(
+            notes('w')
+              .where(({ w }: any) =>
+                w.u.in(
+                  notes('y')
+                    .where(({ y }: any) =>
+                      and(
+                        y.u.in(
+                          notes('z')
+                            .where(({ z }: any) => z.parent_id.eq(o.id))
+                            .select(({ z }: any) => ({ v: z.u })),
+                        ),
+                        y.parent_id.eq(o.id),
+                      ),
+                    )
+                    .select(({ y }: any) => ({ v: y.u })),
+                ),
+              )
+              .select(({ w }: any) => ({ id: w.id })),
+          ),
+        [1, 2, 4],
+      ],
+      ['a list with an outer join', (o) => exists(alike(outerJoined(o.id))), [1, 2, 3, 4]],
+      [
+        'a list that reads an outer join in from()',
+        (o) => exists(alike(random.from({ d: outerJoined(o.id) }).select(({ d }: any) => ({ v: d.v })))),
+        [1, 2, 3, 4],
+      ],
+      [
+        'not() of in() of the group itself, over such a list',
+        (o) =>
+          not(
+            o.u.in(
+              random
+                .from({ d: outerJoined(o.n) })
+                .where(({ d }: any) => d.v.isNotNull())
+                .select(({ d }: any) => ({ v: d.v })),
+            ),
+          ),
+        [2, 5],
+      ],
+    ])('finds the groups by %s', async (_, having, expected) => {
+      expect(await teams(having)).toEqual(expected);
+    });
+
+    // The group of the list's query stands in that query, so nothing is wrapped for it.
+    it('stays right for a list with a group and a having() of its own', async () => {
+      const list = (id: unknown) =>
+        notes('y')
+          .where(({ y }: any) => y.parent_id.eq(id))
+          .groupBy(({ y }: any) => y.u)
+          .having(({ y }: any, fn: any) => and(y.u.isNotNull(), fn.count().lte(id as any)))
+          .select(({ y }: any) => ({ v: y.u }));
+
+      expect(await teams((o) => exists(alike(list(o.id))))).toEqual([2, 4]);
+    });
+
+    it('writes no if() where the query of the list reads no group, or the column holds no UUID', async () => {
+      const conditions = [
+        exists(alike(below(1))),
+        exists(
+          notes('x')
+            .where(({ x }: any) => x.n.in(notes('y').select(({ y }: any) => ({ v: y.n }))))
+            .select(({ x }: any) => ({ id: x.id })),
+        ),
+      ];
+
+      for (const condition of conditions) {
+        await teams(() => condition);
+        expect(sent.sql).not.toContain('if(true');
+      }
+
+      await teams((o) => o.u.in(below(1)));
+      expect(sent.sql).not.toContain('if(true');
+
+      await teams((o) =>
+        exists(
+          notes('x')
+            .where(({ x }: any) =>
+              x.n.in(
+                notes('y')
+                  .where(({ y }: any) => y.parent_id.eq(o.id))
+                  .select(({ y }: any) => ({ v: y.n })),
+              ),
+            )
+            .select(({ x }: any) => ({ id: x.id })),
+        ),
+      );
+      expect(sent.sql).not.toContain('if(true');
+      await random
+        .from({ o: 'random_teams' })
+        .where(({ o }: any) => exists(alike(below(o.id))))
+        .select(({ o }: any) => ({ id: o.id }))
+        .rows();
+      expect(sent.sql).not.toContain('if(true');
+    });
+
+    /** Reads groups found by a list in an outer join, beside what else the `having` asks. */
+    const joined = async (before?: any) => {
+      const grouped = random
+        .from({ o: 'random_teams' })
+        .groupBy(({ o }: any) => [o.id, o.n])
+        .having(({ o }: any) => {
+          const found = exists(
+            alike(
+              notes('y')
+                .where(({ y }: any) => and(y.n.eq(1), y.m.gte(o.id)))
+                .select(({ y }: any) => ({ v: y.u })),
+            ),
+          );
+
+          return before ? and(before, found) : found;
+        })
+        .select(({ o }: any) => ({ id: o.id }));
+      const rows = await random
+        .from({ a: 'random_teams' })
+        .leftJoin({ s: grouped }, ({ a, s }: any) => s.id.eq(a.id))
+        .orderBy(({ a }: any) => a.id)
+        .select(({ s }: any) => ({ s: s.id }))
+        .rows();
+
+      expect(rows.map(({ s }: any) => s)).toEqual([1, 2, 3, null, null]);
+    };
+
+    it.runIf(driver === 'mysql')('leaves no second comparison bare, where one before the list is', async () => {
+      const first = exists(
+        notes('w')
+          .where(({ w }: any) => w.n.eq(1))
+          .select(({ w }: any) => ({ id: w.id })),
+      );
+
+      await joined(first);
+      expect(sent.sql).toContain('where `w`.`n` = ?');
+      expect(sent.sql).toContain('if(rand() < 0, null, `y`.`n` = ?)');
+    });
+
+    describe.runIf(driver === 'mysql')('the plan', () => {
+      const run = async (statement: CompiledQuery) => (await (own.connections.get() as any).executeQuery(statement)).rows;
+      const plan = () => run(CompiledQuery.raw(`explain format=traditional ${sent.sql}`, [...sent.parameters]));
+
+      beforeAll(async () => {
+        await run(CompiledQuery.raw('create index random_notes_n on random_notes (n)'));
+        await run(CompiledQuery.raw('create index random_notes_u on random_notes (u)'));
+        await run(
+          CompiledQuery.raw(
+            `insert into random_notes (m, n, u) with recursive k (i) as (select 1 union all select i + 1 from k where i < 900) select 9, 100 + i, concat('00000000-0000-4000-8000-', lpad(i, 12, '0')) from k`,
+          ),
+        );
+        await run(CompiledQuery.raw('analyze table random_notes, random_teams'));
+      });
+
+      // `if()` around the `in` instead would read every note for each group.
+      it('still reads the notes by the index of their UUID', async () => {
+        await teams((o) => exists(alike(below(o.id))));
+
+        expect((await plan()).filter(({ table }: any) => table === 'x')).toEqual([
+          expect.objectContaining({ type: 'ref', key: 'random_notes_u' }),
+        ]);
+      });
+
+      it('keeps the one comparison bare that an index serves, in a having() an outer join reads', async () => {
+        await joined();
+
+        expect((await plan()).filter(({ table }: any) => table === 'x' || table === 'y')).toEqual([
+          expect.objectContaining({ table: 'x', type: 'ref', key: 'random_notes_u' }),
+          expect.objectContaining({ table: 'y', type: 'ref', key: 'random_notes_n' }),
+        ]);
+      });
+
+      it('leaves no second comparison bare, where a query with a name that the list reads first took it', async () => {
+        const named = random.cte('q', (d: any) =>
+          d
+            .from({ z: 'random_notes' })
+            .where(({ z }: any) => z.m.eq(1))
+            .select(({ z }: any) => ({ id: z.id })),
+        );
+        const grouped = random
+          .from({ o: 'random_teams' })
+          .groupBy(({ o }: any) => [o.id, o.n])
+          .having(({ o }: any) =>
+            exists(
+              alike(
+                named
+                  .from({ y: 'random_notes' })
+                  .innerJoin({ q: 'q' }, ({ y, q }: any) => q.id.eq(y.id))
+                  .where(({ y }: any) => and(y.n.eq(1), y.parent_id.eq(o.id)))
+                  .select(({ y }: any) => ({ v: y.u })),
+              ),
+            ),
+          )
+          .select(({ o }: any) => ({ id: o.id }));
+
+        await random
+          .from({ a: 'random_teams' })
+          .leftJoin({ s: grouped }, ({ a, s }: any) => s.id.eq(a.id))
+          .select(({ s }: any) => ({ s: s.id }))
+          .rows();
+
+        expect(sent.sql).toContain('where `z`.`m` = ?');
+        expect(sent.sql).toContain('if(rand() < 0, null, `y`.`n` = ?)');
+      });
     });
   });
 
