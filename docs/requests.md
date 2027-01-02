@@ -30,6 +30,8 @@ A plain HTML form can only send `GET` and `POST`. A `POST` whose form body has a
 reaches the router as that method. The field counts only in a form's body, never in the query, so a link cannot change a
 request's method. It also counts only within the first 16 KB of the body, before the first file of a multipart form. `<Form>`
 writes the field first, so this matters only for a form you write by hand: put `_method` before any file field.
+A client that builds multipart bodies itself needs a boundary of at most 70 characters, the maximum of the format: the field does
+not count behind a longer one.
 
 `ctx.route` is the route that matched, and `ctx.params` holds the path's parameters: strings, or records where the route binds
 them. The [routing](routing.md#route-parameters) page covers parameters.

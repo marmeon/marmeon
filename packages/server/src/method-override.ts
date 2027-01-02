@@ -13,6 +13,9 @@ export const METHOD_FIELD = '_method';
  */
 export const METHOD_FIELD_WINDOW = 16 * 1024;
 
+/** The longest boundary RFC 2046 allows. The time to search for one grows with its length times the window. */
+const MAX_BOUNDARY_LENGTH = 70;
+
 /**
  * Method spoofing: a plain HTML form — `<Form>` without JavaScript — can only POST, so a PUT, PATCH
  * or DELETE route gets a POST with `_method=PUT` in its body. The request becomes that method before it is routed.
@@ -109,13 +112,14 @@ function fromUrlEncoded(text: string, whole: boolean): string | undefined {
 
 /**
  * `_method` among the complete fields at the start of a multipart body — up to the first file (whatever comes after it is not
- * read here).
+ * read here). Nothing is read behind a boundary over {@link MAX_BOUNDARY_LENGTH}: the request stays a POST.
  */
 function fromMultipart(text: string, contentType: string): string | undefined {
-  const boundary = /boundary=(?:"([^"]+)"|([^;]+))/i.exec(contentType);
-  const delimiter = `--${(boundary?.[1] ?? boundary?.[2] ?? '').trim()}`;
+  const parameter = /boundary=(?:"([^"]+)"|([^;]+))/i.exec(contentType);
+  const boundary = (parameter?.[1] ?? parameter?.[2] ?? '').trim();
 
-  if (delimiter === '--') return undefined;
+  if (boundary === '' || boundary.length > MAX_BOUNDARY_LENGTH) return undefined;
+  const delimiter = `--${boundary}`;
   let at = text.indexOf(delimiter);
 
   while (at !== -1) {
