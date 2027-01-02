@@ -254,8 +254,11 @@ describe('tab sync — navigator.use(tabSync)', () => {
     expect([sessionQuestions(c.win).length, c.win.loads]).toEqual([1, ['reload']]);
   });
 
-  /** Tab `b` on `/users/2`, with unsaved input, whose next write is answered by an error page of `epoch`. */
-  async function failedWrite(status: 403 | 500, epoch: string) {
+  /**
+   * Tab `b` on `/users/2` with unsaved input, and another tab. `fail()` sends a write that an error page of `pageEpoch` answers,
+   * while the server's session is of `server`; `session` answers the question about it in the server's place.
+   */
+  async function keptTab(status: 403 | 500 = 403) {
     const app = browser();
     const b = app.tab('/users/1');
     const c = app.tab('/users/9');
@@ -272,36 +275,81 @@ describe('tab sync — navigator.use(tabSync)', () => {
     b.navigator.on('exception', (exception) => reported.push(exception.type));
     await quiet();
     const answerOfServer = b.win.handler;
-    const posted = app.channels.posted.length;
-
-    app.server.epoch = epoch;
-    b.win.handler = () =>
-      new Response(JSON.stringify({ ...page('/users/2', {}, 'system/errors/Error'), epoch }), {
-        status,
-        headers: { [PAGE_HEADER]: PROTOCOL_VERSION, ...(status === 403 ? { [ERROR_HEADER]: '1' } : {}) },
-      });
+    let posted = app.channels.posted.length;
     const screen = b.navigator.page;
 
-    await b.navigator.visit('/users/2', { method: 'post', ignoreGuards: true });
-    await quiet();
-    b.win.handler = answerOfServer;
-    expect(reported).toEqual(['server']);
-    expect(b.navigator.page).toBe(screen);
+    const fail = async (
+      pageEpoch: string | undefined,
+      server: string,
+      session?: () => Response | Promise<Response>,
+    ): Promise<void> => {
+      app.server.epoch = server;
+      b.win.handler = (url, init) => {
+        if (new URL(url).pathname === SESSION_PATH) return session ? session() : answerOfServer(url, init);
 
-    return { ...app, b, c, stale, changes, posted: () => app.channels.posted.slice(posted), save: () => void (unsaved = false) };
+        return new Response(JSON.stringify({ ...page('/users/2', {}, 'system/errors/Error'), epoch: pageEpoch }), {
+          status,
+          headers: { [PAGE_HEADER]: PROTOCOL_VERSION, ...(status === 403 ? { [ERROR_HEADER]: '1' } : {}) },
+        });
+      };
+
+      await b.navigator.visit('/users/2', { method: 'post', ignoreGuards: true });
+      await quiet();
+      b.win.handler = answerOfServer;
+      expect(reported).toEqual(['server']);
+    };
+
+    return {
+      ...app,
+      b,
+      c,
+      stale,
+      changes,
+      screen,
+      fail,
+      posted: () => app.channels.posted.slice(posted),
+      /** Forgets what was heard so far. */
+      clear: () => {
+        stale.length = changes.length = 0;
+        posted = app.channels.posted.length;
+      },
+      save: () => void (unsaved = false),
+    };
   }
 
-  it.each([403, 500] as const)(
-    'a write answered by an error page (%i) of a new epoch: the other pages go, the tabs hear it — the page and its input stay',
-    async (status) => {
-      const { b, c, stale, changes, posted, save } = await failedWrite(status, 'e2');
+  /** Nothing of the tab's session changed, and coming back to the tab neither reloads nor asks. */
+  async function expectAsBefore(tab: Awaited<ReturnType<typeof keptTab>>, epoch = 'e1') {
+    const { b, stale, changes, posted } = tab;
 
+    expect([changes, stale, posted()]).toEqual([[], [], []]);
+    expect(b.navigator.use(tabSync).epoch).toBe(epoch);
+    tab.server.epoch = epoch;
+    await b.navigator.reload({ only: ['secret'] });
+    b.win.hide();
+    b.win.show();
+    await quiet();
+    expect([stale, b.win.loads, b.win.asked]).toEqual([[], [], []]);
+  }
+
+  it.each([
+    [403, 'e2'],
+    [403, 'guest'],
+    [500, 'e2'],
+    [500, 'guest'],
+  ] as const)(
+    'a write answered by an error page (%i) of epoch %s, the server at e2: the other pages go, the tabs hear it — page and input stay',
+    async (status, pageEpoch) => {
+      const { b, c, stale, changes, posted, screen, fail, save } = await keptTab(status);
+
+      await fail(pageEpoch, 'e2');
+      expect(sessionQuestions(b.win)).toHaveLength(1);
       expect(changes).toEqual([{ previous: 'e1', next: 'e2', origin: 'self' }]);
       expect(b.navigator.use(tabSync).epoch).toBe('e2');
       expect(posted()).toEqual([{ name: 'marmeon', data: { v: 1, epoch: 'e2' } }]);
       expect(b.navigator.cachedPages).toBe(1);
       expect(stale).toEqual([true]);
       expect([b.win.loads, b.win.asked]).toEqual([[], []]);
+      expect(b.navigator.page).toBe(screen);
       // The entry on screen is still of the session its page came from.
       expect(JSON.parse(b.win.current.state).epoch).toBe('e1');
       expect(c.win.loads).toEqual(['reload']);
@@ -313,8 +361,9 @@ describe('tab sync — navigator.use(tabSync)', () => {
   );
 
   it('after an error page of a new epoch, a page of that epoch lands: nothing waits any more', async () => {
-    const { b, stale, changes } = await failedWrite(403, 'e2');
+    const { b, stale, changes, fail } = await keptTab();
 
+    await fail('e2', 'e2');
     await b.navigator.reload({ only: ['secret'] });
     await quiet();
     expect(stale).toEqual([true, false]);
@@ -323,16 +372,82 @@ describe('tab sync — navigator.use(tabSync)', () => {
     expect([b.win.loads, b.win.asked]).toEqual([[], []]);
   });
 
+  it.each([403, 500] as const)(
+    'an error page (%i) of an epoch the server does not have for this tab (a guest’s) changes nothing',
+    async (status) => {
+      const tab = await keptTab(status);
+
+      await tab.fail('guest', 'e1');
+      expect(sessionQuestions(tab.b.win)).toHaveLength(1);
+      expect(tab.b.navigator.cachedPages).toBe(2);
+      await expectAsBefore(tab);
+    },
+  );
+
+  it('a late error page of an older epoch, after the tab moved on, changes nothing', async () => {
+    const tab = await keptTab();
+
+    tab.server.epoch = 'e2';
+    await tab.b.navigator.reload({ only: ['secret'] });
+    await quiet();
+    tab.clear();
+    await tab.fail('e1', 'e2');
+    await expectAsBefore(tab, 'e2');
+  });
+
+  it.each([
+    ['offline', () => Promise.reject(new TypeError('offline'))],
+    ['with a 500', () => new Response('Server Error', { status: 500 })],
+    ['without an epoch', () => Response.json({})],
+  ])('the question about the epoch fails (%s): nothing changes', async (_case, session) => {
+    const tab = await keptTab();
+
+    await tab.fail('e2', 'e2', session);
+    expect(tab.b.navigator.cachedPages).toBe(2);
+    await expectAsBefore(tab);
+  });
+
   it.each([
     ['the epoch it has', 'e1'],
-    ['no epoch at all', 'not an epoch!'],
-  ])('an error page with %s changes nothing', async (_case, epoch) => {
-    const { b, stale, changes, posted } = await failedWrite(403, epoch);
+    ['an invalid epoch', 'not an epoch!'],
+    ['no epoch', undefined],
+  ])('an error page with %s asks nothing and changes nothing', async (_case, pageEpoch) => {
+    const tab = await keptTab();
 
-    expect([changes, stale, posted()]).toEqual([[], [], []]);
-    expect(b.navigator.cachedPages).toBe(2);
-    expect(b.navigator.use(tabSync).epoch).toBe('e1');
+    await tab.fail(pageEpoch, 'e1');
+    expect(sessionQuestions(tab.b.win)).toHaveLength(0);
+    await expectAsBefore(tab);
   });
+
+  it.each(['the failed write first', 'the other tab first'])(
+    'another tab’s news while the question is under way (%s): one question, and the user is asked as for any other tab’s change',
+    async (first) => {
+      const { b, channels, stale, changes, fail } = await keptTab();
+      let answer!: () => void;
+      const held = new Promise<void>((done) => (answer = done));
+      const session = async () => (await held, Response.json({ epoch: 'e2' }));
+
+      if (first === 'the failed write first') {
+        await fail('e2', 'e2', session);
+        channels.inject({ v: 1, epoch: 'e2' });
+        await quiet();
+      } else {
+        const answerOfServer = b.win.handler;
+
+        b.win.handler = (url, init) => (new URL(url).pathname === SESSION_PATH ? session() : answerOfServer(url, init));
+        channels.inject({ v: 1, epoch: 'e2' });
+        await quiet();
+        await fail('e2', 'e2', session);
+      }
+
+      answer();
+      await quiet();
+      expect(sessionQuestions(b.win)).toHaveLength(1);
+      expect(b.win.asked).toEqual([`confirm ${DEFAULT_SESSION_CHANGED_MESSAGE}`]);
+      expect(changes).toEqual([{ previous: 'e1', next: 'e2', origin: 'tab' }]);
+      expect(stale).toEqual([true]);
+    },
+  );
 
   it('the epoch event says what changed and why — before the tab lets go of anything', async () => {
     const { server, tab } = browser();

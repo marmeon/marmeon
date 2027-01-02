@@ -334,8 +334,8 @@ there is reported like any other. Look for the failures that are not reported in
 
 `ExceptionHandler` does not report. It is a token with one method, `render(error, request, { debug, translator })`, which returns what
 a controller returns: a view, a redirect, a `Response`. To change how errors look, extend `DefaultExceptionHandler` (it has no
-constructor parameters) and bind your class to the token. A view your handler returns for a failed write shows in the
-[failure dialog](#errors-in-the-browser) too. Your handler sees the request as the client sent it. When it
+constructor parameters) and bind your class to the token. A view your handler returns with a status of 400 or more for a
+failed write shows in the [failure dialog](#errors-in-the-browser) too; with a lower status it counts as a success. Your handler sees the request as the client sent it. When it
 answers invalid input with a `redirect()` that keeps data (`withErrors()`, `with()`, `flash()`) and the request has no session, it
 is asked again with `Accept: application/json`: the redirect could not keep that data.
 

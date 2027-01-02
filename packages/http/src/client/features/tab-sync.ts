@@ -49,6 +49,8 @@ interface TabSyncState {
   asking?: boolean | undefined;
   /** A question to the server under way. */
   checking?: Promise<void> | undefined;
+  /** Why it was asked — `self`: a failed request's page hinted at another epoch, and the page on screen is kept. */
+  why?: EpochOrigin | undefined;
 }
 
 const STATE = /* @__PURE__ */ slot<TabSyncState>(
@@ -165,16 +167,37 @@ export const tabSync = /* @__PURE__ */ defineFeature(
       ask();
     };
 
+    /** A failed request's session is gone or new: the screen and what was typed stay under their own epoch, everything else goes. */
+    const keep = (next: string): void => {
+      const current = state();
+      const previous = current.known;
+
+      current.known = next;
+      notify(listeners, { previous, next, origin: 'self' });
+      if (host.left) return;
+      forgetHidden();
+      host.fire('stale', true);
+      post(next);
+    };
+
     /** What the server says — another epoch than the tab's changes it (`origin`: why it asked). Offline: nothing. */
     const check = (origin: EpochOrigin): Promise<void> => {
       const current = state();
+
+      // One question at a time. Another tab's news or coming back wins over a failed request's hint: the tab reloads or asks
+      // as it does for those.
+      if (!current.checking || current.why === 'self') current.why = origin;
 
       return (current.checking ??= (async () => {
         try {
           const response = await win.fetch(SESSION_PATH, { headers: { accept: 'application/json' }, cache: 'no-store' });
           const next: unknown = response.ok ? ((await response.json()) as { epoch?: unknown }).epoch : undefined;
 
-          if (typeof next === 'string' && EPOCH.test(next) && next !== state().known && !host.left) change(next, origin);
+          if (typeof next !== 'string' || !EPOCH.test(next) || next === state().known || host.left) return;
+          const why = state().why!;
+
+          if (why === 'self') keep(next);
+          else change(next, why);
         } catch {
           // Offline, or the server is away: the tab asks again when it becomes visible next.
         } finally {
@@ -197,19 +220,10 @@ export const tabSync = /* @__PURE__ */ defineFeature(
       } else change(next, 'self');
     });
 
-    // A failed request's page can be of another session, and it is not shown: the screen and what was typed stay under their
-    // own epoch, everything else goes.
-    host.on('reported', ({ epoch: next }) => {
-      const current = state();
-      const previous = current.known;
-
-      if (next === undefined || !EPOCH.test(next) || next === previous || host.left) return;
-      current.known = next;
-      notify(listeners, { previous, next, origin: 'self' });
-      if (host.left) return;
-      forgetHidden();
-      host.fire('stale', true);
-      post(next);
+    // A failed request's page can be of another session, and it is not shown. Its epoch is a hint only — a page rendered without
+    // the session carries a guest's, a late one an older — so the server is asked.
+    host.on('reported', ({ epoch }) => {
+      if (epoch !== undefined && EPOCH.test(epoch) && epoch !== state().known && !host.left) void check('self');
     });
 
     // Back/Forward to an entry of another epoch: from the server, never from memory — the whole document, as it is now.
