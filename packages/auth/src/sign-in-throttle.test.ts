@@ -1,24 +1,28 @@
 import { createHash, createHmac, hkdfSync } from 'node:crypto';
 import { createApplication, defineModule, listen, type Container } from '@marmeon/core';
 import { CacheServiceProvider, type RateLimiter } from '@marmeon/cache';
-import { DatabaseServiceProvider, Migrator } from '@marmeon/database';
+import { Connections, DatabaseServiceProvider, Migrator } from '@marmeon/database';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { Controller, HttpServiceProvider, type HttpContext } from '@marmeon/http';
 import { createHttpKernel, ServerServiceProvider } from '@marmeon/server';
 import { CsrfProtection, SessionServiceProvider } from '@marmeon/session';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
+  AccountSessions,
   Auth,
   AuthConfig,
   AuthServiceProvider,
   authenticate,
   Hasher,
+  PasswordBroker,
+  PasswordReset,
   SignInLockedOut,
   TwoFactorState,
   UserProvider,
   type AuthUser,
   type PasswordHash,
 } from './index.ts';
+import { COMPLETE_PENDING, SIGN_IN_VERIFIED } from './auth.ts';
 import { APP_GUARD_NAMES, guardNames } from './guard-names.ts';
 import { SignInThrottle } from './sign-in-throttle.ts';
 import type { Clock, Logger } from '@marmeon/core';
@@ -40,11 +44,45 @@ class RecordLockout {
 
 class SpyUsers extends MemoryUsers<AuthUser> {
   lookups = 0;
+  /** Hands out the stored user object itself, as a provider with an identity map does. */
+  shares = false;
   override async findForSignIn(identifier: string) {
     this.lookups++;
+    const found = await super.findForSignIn(identifier);
 
-    return super.findForSignIn(identifier);
+    if (this.shares) return found;
+
+    // A copy, as a repository hands out: two reads never share one user object.
+    return found && { ...found, user: { ...found.user } };
   }
+}
+
+/** What happens between the next successful `attempt()` and its device cookie. */
+let meanwhile: (() => Promise<unknown>) | undefined;
+
+/** What a listener of `PasswordReset` does while `reset()` waits for it. */
+let whenReset: ((user: AuthUser) => Promise<void>) | undefined;
+
+class ResetListener {
+  async handle(event: PasswordReset) {
+    await whenReset?.(event.user);
+  }
+}
+
+afterEach(() => {
+  meanwhile = undefined;
+  whenReset = undefined;
+});
+
+async function resetPassword(broker: PasswordBroker, password: string): Promise<AuthUser> {
+  const token = await broker.createToken(ada.email!);
+
+  if (!token.ok) throw new Error('no token');
+  const done = await broker.reset(ada.email!, token.value.token, password);
+
+  if (!done.ok) throw new Error('the reset failed');
+
+  return done.value;
 }
 
 class AttemptController extends Controller {
@@ -64,6 +102,10 @@ class AttemptController extends Controller {
     const result = await this.#auth.attempt(email, password, { ip, remember });
 
     if (!result.ok) return { ok: false, error: result.error };
+    const between = meanwhile;
+
+    meanwhile = undefined;
+    await between?.();
     // As the starter kit does: the package names the cookie, the controller sets it.
     const device = await this.#auth.deviceCookie();
 
@@ -87,13 +129,62 @@ class LoginController extends Controller {
   }
 }
 
+type Flow = 'attempt()' | 'signIn()' | 'updatePassword()' | 'updateSessionKey()' | 'a second factor' | 'a passkey' | 'a request';
+
+/** Runs one of the ways to be signed in and sets the device cookie for it. */
+class CookieController extends Controller {
+  readonly #auth: Auth;
+  constructor(auth: Auth) {
+    super();
+    this.#auth = auth;
+  }
+
+  async handle(ctx: HttpContext) {
+    const { how } = (await ctx.input()) as { how: Flow };
+    const auth = this.#auth;
+
+    if (how === 'attempt()' || how === 'updatePassword()' || how === 'updateSessionKey()') {
+      if (!(await auth.attempt(ada.email!, 'secret', { ip: '10.1.0.1' })).ok) return { ok: false };
+    }
+
+    if (how === 'signIn()') await auth.signIn(ada);
+    if (how === 'updatePassword()') await auth.updatePassword('another password');
+
+    if (how === 'updateSessionKey()') {
+      await meanwhile?.();
+      if (!(await auth.updateSessionKey())) return { ok: false, device: (await auth.deviceCookie()) ?? null };
+    }
+
+    if (how === 'a second factor' && !(await auth[COMPLETE_PENDING](1)).ok) return { ok: false };
+    if (how === 'a passkey' && !(await auth[SIGN_IN_VERIFIED](1)).ok) return { ok: false };
+    const device = await auth.deviceCookie();
+
+    if (device) ctx.cookies.set(device.name, device.value, device.options);
+
+    return { ok: true };
+  }
+}
+
+/** Sets a cookie a broker named, as a reset controller does: the response carries it encrypted, as the browser sends it back. */
+class HandOutController extends Controller {
+  async handle(ctx: HttpContext) {
+    const { name, value } = (await ctx.input()) as { name: string; value: string };
+
+    ctx.cookies.set(name, value);
+
+    return { ok: true };
+  }
+}
+
 const routes = openRoutes((Route) => {
+  Route.post('/hand-out', HandOutController);
   Route.post('/attempt', AttemptController);
+  Route.post('/cookie', CookieController);
   Route.post('/login', LoginController);
   Route.middleware(authenticate()).get('/me', () => ({ me: true }));
 });
 
-async function boot(env: Record<string, string> = {}, options: { factors?: boolean; floor?: number } = {}) {
+async function boot(env: Record<string, string> = {}, options: { factors?: boolean; floor?: number; rehash?: boolean } = {}) {
   lockouts.length = 0;
   const users = new SpyUsers();
   const verified: string[] = [];
@@ -115,7 +206,7 @@ async function boot(env: Record<string, string> = {}, options: { factors?: boole
           name: 'sign-in-throttle-test',
           routes,
           migrations: new URL('./__fixtures__/migrations/', import.meta.url),
-          listeners: [listen(SignInLockedOut, RecordLockout)],
+          listeners: [listen(SignInLockedOut, RecordLockout), listen(PasswordReset, ResetListener)],
         }),
       ],
     },
@@ -141,7 +232,7 @@ async function boot(env: Record<string, string> = {}, options: { factors?: boole
 
         container.instance(Hasher, {
           make: hasher.make.bind(hasher),
-          needsRehash: hasher.needsRehash.bind(hasher),
+          needsRehash: options.rehash ? () => true : hasher.needsRehash.bind(hasher),
           dummyVerify: hasher.dummyVerify.bind(hasher),
           failureFloorMs: () => options.floor ?? 0,
           verify: (password: string, hash: PasswordHash) => {
@@ -190,6 +281,13 @@ async function boot(env: Record<string, string> = {}, options: { factors?: boole
   const spread = async (email: string, count: number, from = 100) => {
     for (let i = 0; i < count; i++) await attempt(email, 'wrong', from + i);
   };
+  /** Fills the account's ceiling, which then stops the right password, and answers what the device cookie gets from another client. */
+  const pastTheCeiling = async (cookie: string, password: string) => {
+    await spread(ada.email!, CEILING);
+    expect(await attempt(ada.email!, password, 200)).toMatchObject({ ok: false, error: { kind: 'throttled', account: true } });
+
+    return (await signIn(ada.email!, password, 201, { marmeon_device: cookie })).json;
+  };
 
   return {
     application,
@@ -199,6 +297,9 @@ async function boot(env: Record<string, string> = {}, options: { factors?: boole
     attempt,
     signIn,
     spread,
+    pastTheCeiling,
+    broker: () => application.container.make(PasswordBroker),
+    sessions: () => application.container.make(AccountSessions),
     post,
     header,
     hash: () => application.container.make(Hasher).make('secret'),
@@ -417,6 +518,201 @@ describe("the device cookie of the owner's browser", () => {
     expect(me.status).toBe(200);
     // … and the next password attempt is still held up.
     expect((await signIn(ada.email, 'secret', 600)).json).toMatchObject({ error: { kind: 'throttled', account: true } });
+  });
+
+  it.each(['a password reset', 'AccountSessions.end()'])('is worthless for a sign-in that %s overtook', async (how) => {
+    const { signIn, pastTheCeiling, broker, sessions } = await boot(env);
+    const password = how === 'a password reset' ? 'a new password' : 'secret';
+
+    meanwhile = async () => {
+      if (how === 'a password reset') await resetPassword(broker(), password);
+      else expect((await sessions().end(1)).ok).toBe(true);
+    };
+
+    const overtaken = await signIn(ada.email!, 'secret', 1);
+
+    expect(overtaken.json).toEqual({ ok: true });
+    expect(overtaken.cookies[DEVICE], 'a cookie came: the refusal below is not that of a missing one').toBeTruthy();
+    expect(await pastTheCeiling(overtaken.cookies[DEVICE]!, password)).toMatchObject({
+      ok: false,
+      error: { kind: 'throttled', account: true },
+    });
+  });
+
+  it('answers a sign-in whose account was deleted before its cookie was made', async () => {
+    const { signIn, users } = await boot(env);
+
+    meanwhile = async () => void users.rows.delete(1);
+
+    expect((await signIn(ada.email!, 'secret', 1)).json).toEqual({ ok: true });
+  });
+
+  it('is not made in a request that a lost updateSessionKey() signed out', async () => {
+    const { post, users } = await boot(env);
+
+    meanwhile = async () => void (users.rows.get(1)!.key = 'a-key-written-elsewhere-0123456789abcdef');
+    const answer = await post('/cookie', { how: 'updateSessionKey()' });
+
+    expect(answer.json).toEqual({ ok: false, device: null });
+    expect(answer.cookies[DEVICE]).toBeUndefined();
+  });
+
+  it.each([
+    'attempt() that rehashes',
+    'signIn()',
+    'updatePassword() after attempt()',
+    'updateSessionKey() after attempt()',
+    'a second factor',
+    'a passkey',
+    'a later request of the same session',
+    'a remember-me restore',
+  ])('works after %s', async (how) => {
+    const factors = how === 'a second factor';
+    const { signIn, post, header, pastTheCeiling, users, hash } = await boot(env, {
+      factors,
+      rehash: how === 'attempt() that rehashes',
+    });
+    let flow: Flow;
+    let browser: Record<string, string> = {};
+    let password = 'secret';
+
+    if (how === 'attempt() that rehashes') {
+      flow = 'attempt()';
+      users.rows.get(1)!.hash = await hash();
+    } else if (how === 'signIn()' || how === 'a passkey') flow = how;
+    else if (how === 'updatePassword() after attempt()') {
+      flow = 'updatePassword()';
+      password = 'another password';
+    } else if (how === 'updateSessionKey() after attempt()') flow = 'updateSessionKey()';
+    else {
+      const earlier = await signIn(ada.email!, 'secret', 1, {}, { remember: how === 'a remember-me restore' });
+
+      expect(earlier.json).toMatchObject(factors ? { error: { kind: 'two-factor-required' } } : { ok: true });
+      flow = factors ? 'a second factor' : 'a request';
+      browser = earlier.cookies;
+
+      if (how === 'a remember-me restore') {
+        expect(earlier.cookies.marmeon_remember, 'the remember cookie came').toBeTruthy();
+        browser = { marmeon_remember: earlier.cookies.marmeon_remember! };
+      }
+    }
+
+    const before = users.rows.get(1)!.hash;
+    const answer = await post('/cookie', { how: flow }, header(browser));
+
+    expect(answer.json).toEqual({ ok: true });
+    if (how === 'attempt() that rehashes') expect(users.rows.get(1)!.hash, 'the hash was written again').not.toBe(before);
+    expect(answer.cookies[DEVICE]).toBeTruthy();
+    // With a second factor the right password gets that far only when the cookie lets it past the ceiling.
+    expect(await pastTheCeiling(answer.cookies[DEVICE]!, password)).toMatchObject(
+      factors ? { error: { kind: 'two-factor-required' } } : { ok: true },
+    );
+  });
+});
+
+describe('the device cookie of a completed reset', () => {
+  const env = { AUTH_ACCOUNT_SIGN_INS_PER_DAY: String(CEILING) };
+
+  it('works for the browser that completed the reset, also from another broker', async () => {
+    const { broker, post, pastTheCeiling } = await boot(env);
+    const first = broker();
+    const second = broker();
+
+    expect(second).not.toBe(first);
+    const user = await resetPassword(first, 'a new password');
+    const cookie = await second.deviceCookie(user);
+    const browser = (await post('/hand-out', { name: cookie!.name, value: cookie!.value })).cookies;
+
+    expect(await pastTheCeiling(browser[cookie!.name]!, 'a new password')).toEqual({ ok: true });
+  });
+
+  it.each(['AccountSessions.end()', 'a second reset through a later link'])(
+    'is not handed out once %s replaced the key',
+    async (how) => {
+      const { broker, sessions } = await boot(env);
+      const first = await resetPassword(broker(), 'a new password');
+      let second: AuthUser | undefined;
+
+      if (how === 'AccountSessions.end()') {
+        expect(await broker().deviceCookie(first), 'before the ending').toBeDefined();
+        expect((await sessions().end(1)).ok).toBe(true);
+      } else second = await resetPassword(broker(), 'yet another password');
+
+      expect(await broker().deviceCookie(first)).toBeUndefined();
+      if (second) expect(await broker().deviceCookie(second), 'the later reset gets one').toBeDefined();
+    },
+  );
+
+  it('is not handed out for a user object that two resets answered', async () => {
+    const { broker, users, signIn } = await boot(env);
+
+    users.shares = true;
+    const first = await resetPassword(broker(), 'a new password');
+    const second = await resetPassword(broker(), 'yet another password');
+
+    expect(second, 'one object for both').toBe(first);
+    expect(await broker().deviceCookie(first)).toBeUndefined();
+    await resetPassword(broker(), 'a third password');
+    expect(await broker().deviceCookie(first), 'and after a third').toBeUndefined();
+    expect((await signIn(ada.email!, 'a third password', 1)).cookies.marmeon_device, 'a sign-in still gets one').toBeTruthy();
+  });
+
+  it('is not handed out to a listener that asks after it ended the sessions', async () => {
+    const { broker, sessions } = await boot(env);
+    let answer: unknown = 'not asked';
+
+    whenReset = async (user) => {
+      expect((await sessions().end(1)).ok).toBe(true);
+      answer = await broker().deviceCookie(user);
+    };
+
+    await resetPassword(broker(), 'a new password');
+
+    expect(answer).toBeUndefined();
+  });
+
+  it('is not handed out after the transaction around the reset rolled back', async () => {
+    const { application, broker, users } = await boot(env);
+    const token = await broker().createToken(ada.email!);
+
+    if (!token.ok) throw new Error('no token');
+    const { hash, key } = users.rows.get(1)!;
+    const rollback = new Error('roll back');
+    let answered: AuthUser | undefined;
+
+    await expect(
+      application.container.make(Connections).transaction(async () => {
+        const done = await broker().reset(ada.email!, token.value.token, 'a new password');
+
+        if (done.ok) answered = done.value;
+
+        throw rollback;
+      }),
+    ).rejects.toBe(rollback);
+    // `MemoryUsers` does not roll back: the row goes back as a table's would.
+    Object.assign(users.rows.get(1)!, { hash, key });
+
+    expect(answered, 'the reset answered before the rollback').toBeDefined();
+    expect(await broker().deviceCookie(answered!)).toBeUndefined();
+  });
+
+  it('is undefined once the account is gone', async () => {
+    const { broker, users } = await boot(env);
+    const user = await resetPassword(broker(), 'a new password');
+
+    users.rows.delete(1);
+
+    expect(await broker().deviceCookie(user)).toBeUndefined();
+    expect(await broker().deviceCookie({ ...user })).toBeUndefined();
+  });
+
+  it('goes by the account as it is now for a user reset() did not answer', async () => {
+    const { broker, sessions } = await boot(env);
+    const user = await resetPassword(broker(), 'a new password');
+
+    expect((await sessions().end(1)).ok).toBe(true);
+
+    expect(await broker().deviceCookie({ ...user })).toBeDefined();
   });
 });
 

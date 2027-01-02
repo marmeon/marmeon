@@ -219,6 +219,13 @@ export class DatabasePasswordResetTokens extends PasswordResetTokenStore {
 }
 
 /**
+ * The session key `reset()` stored, by the user object it answered. The link led to this key and no later one, so a device cookie
+ * for this object is handed out over no other. The object is the identity: a reset and its cookie may run on two brokers. `null`: two
+ * resets answered one object, so the two browsers cannot be told apart and neither gets a cookie.
+ */
+const RESET_KEYS = new WeakMap<object, string | null>();
+
+/**
  * "Forgot password": a token for a known e-mail — sent by mail, never shown — and the reset with it. After a reset every
  * remember-me token of the user is gone and every session ends; with `AUTH_REVOKE_TOKENS_ON_PASSWORD_CHANGE=true` every API
  * token too. Make the token in a job, so the request answers the same, in the same time, whether the e-mail has an account
@@ -333,14 +340,19 @@ export class PasswordBroker {
 
   /**
    * The device cookie for the browser that just completed a reset (`user` is what `reset()` answered), signed over the account's new
-   * session key — or `undefined` when `AUTH_DEVICE_COOKIE_DAYS` is `0` or the account is gone. Set it with
+   * session key — or `undefined` when `AUTH_DEVICE_COOKIE_DAYS` is `0`, the account is gone, or the key that reset stored was replaced
+   * since or rolled back, or two resets answered the same object. Pass the very object `reset()` answered: a cookie for another one is
+   * not tied to the reset, it is for the key of the account as it is now. Set it with
    * `ctx.cookies.set(cookie.name, cookie.value, cookie.options)`: it keeps this browser past the account's daily ceiling of password
    * sign-ins. See `docs/authentication.md#limits-on-password-sign-ins`.
    */
   async deviceCookie(user: AuthUser): Promise<DeviceCookie | undefined> {
     const credentials = await this.#guard.users().findById(idOf(user) as never);
+    const proven = RESET_KEYS.get(user);
 
-    return credentials && this.#guard.signInThrottle.issueDevice(credentials);
+    if (!credentials || (proven !== undefined && (proven === null || credentials.sessionKey !== proven))) return undefined;
+
+    return this.#guard.signInThrottle.issueDevice(credentials);
   }
 
   /**
@@ -383,6 +395,9 @@ export class PasswordBroker {
     }
 
     const { revoked, failure } = stored;
+
+    // Before the event, so that a listener asking for the device cookie gets the same answer.
+    RESET_KEYS.set(found.user, RESET_KEYS.has(found.user) ? null : stored.sessionKey);
 
     // The owner is back in: the account takes passwords again, if guesses had shut it (best effort: the reset already stands).
     // The password checks counted so far were guesses at the replaced password, from sessions this reset ended (a request already

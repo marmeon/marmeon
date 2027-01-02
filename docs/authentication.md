@@ -362,8 +362,17 @@ it, the cookie counts as none until the hour is over. The limit per client alway
 expired, of another account, from before a new key) and an unknown account take the same path, and the answer does not tell which it
 was. Set the cookie from your own login and reset controllers: `auth.deviceCookie()` after a successful `attempt()` and
 `broker.deviceCookie(user)` after a successful `reset()` give the name, value and options (`ctx.cookies.set(device.name, device.value,
-device.options)`); the starter kit's controllers do. A stolen cookie gives its thief ten guesses an hour on that one account, no
-more than the thief of a session has.
+device.options)`); the starter kit's controllers do.
+
+The cookie is for the session key of this browser's sign-in, also for the new one after `auth.updatePassword()` or
+`auth.updateSessionKey()`. After a reset, it is for the key that the reset stored. Sometimes another request replaces the key while
+yours runs. Then `auth.deviceCookie()` gives you no cookie or one that no longer counts, and `broker.deviceCookie(user)` gives
+`undefined`.
+Pass the user object that `reset()` answered. A cookie for a user that you loaded yourself is not tied to the reset: the broker signs
+for the key that the account has at that moment. If your provider hands out the same user object for two resets, you get `undefined`
+for it.
+
+A stolen cookie gives its thief ten guesses an hour on that one account, no more than the thief of a session has.
 
 Each refused attempt of the first kind dispatches a [`SignInLockedOut`](#events) with `scope: 'client'`; the account's ceiling dispatches
 one with `scope: 'account'`, once per window. The starter kit's `QueueLockoutMail` listens for the second and queues the mail to
