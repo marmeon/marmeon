@@ -11,6 +11,7 @@ import {
   type SelectNode,
   type SetOperator,
   type Source,
+  type SqlNode,
 } from './nodes.ts';
 import { NOT_SENT } from './guard.ts';
 import { checkSql, mayNameColumn } from './sql.ts';
@@ -254,14 +255,51 @@ export function mayHoldWindow(node: ExpressionNode | ParamNode | null | undefine
   return codeHas(node, /\bover\b/i) || below(node).some(mayHoldWindow);
 }
 
-const AGGREGATES =
-  /\b(?:count|sum|avg|min|max|group_concat|json_arrayagg|json_objectagg|bit_and|bit_or|bit_xor|std|stddev|stddev_pop|stddev_samp|var_pop|var_samp|variance|st_collect)\s*\(/i;
+const AGGREGATE_WORDS =
+  'count|sum|avg|min|max|group_concat|json_arrayagg|json_objectagg|bit_and|bit_or|bit_xor|std|stddev|stddev_pop|stddev_samp|var_pop|var_samp|variance|st_collect';
+const AGGREGATES = new RegExp(`\\b(?:${AGGREGATE_WORDS})\\s*\\(`, 'i');
+/** The name of an aggregate and its bracket as MySQL takes them: nothing between the two. */
+const CALL = new RegExp(`^\\s*(?:${AGGREGATE_WORDS})\\(`, 'i');
 
 /** Whether the part may hold an aggregate, in `sql` of the app too. One that the server loaded itself is not known. */
 export function mayAggregate(node: ExpressionNode | ParamNode | null | undefined): boolean {
   if (!node || node.kind === 'param') return false;
 
   return holdsAggregate(node) || codeHas(node, AGGREGATES) || below(node).some(mayAggregate);
+}
+
+/** Whether the text of `sql` is one call of an aggregate, over the rows of the select that has `own` as its sources. */
+function isCall({ texts, parts }: SqlNode, own: ReadonlySet<Source>): boolean {
+  // `_` stands for each part, so that one behind the call is seen.
+  const code = checkSql(
+    texts.map((text, index) => (index < parts.length ? `${text} _ ` : text)),
+    'mysql',
+  );
+  const call = CALL.exec(code);
+
+  if (!call) return false;
+  let end = call[0].length;
+
+  for (let depth = 1; depth && end < code.length; end++) depth += code[end] === '(' ? 1 : code[end] === ')' ? -1 : 0;
+  const inner = code.slice(call[0].length, end - 1);
+
+  if (code.slice(end).trim() || /\b(?:select|with|values|over)\b/i.test(inner)) return false;
+  // Only `count` takes `*`.
+  if (inner.trim() === '*') return true;
+
+  return parts.some((part) => part?.kind === 'column' && own.has(part.source));
+}
+
+/**
+ * Whether the part makes the select that has `own` as its sources aggregate, by proof: `sql` that is as a whole one call of an
+ * aggregate, without `over`, that is `count(*)` or has a column of `own` as a value. Whatever else `sql` holds proves nothing,
+ * the parts inside it neither: they may stand in a query or a window of its text. Unlike {@link mayAggregate}, no guess.
+ */
+export function surelyAggregates(node: ExpressionNode | ParamNode | null | undefined, own: ReadonlySet<Source>): boolean {
+  if (!node || node.kind === 'param') return false;
+  if (node.kind === 'sql') return isCall(node, own);
+
+  return below(node).some((part) => surelyAggregates(part, own));
 }
 
 /**

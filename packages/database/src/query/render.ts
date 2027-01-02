@@ -111,6 +111,7 @@ import {
   asksOutside,
   asksRow,
   mayAggregate,
+  surelyAggregates,
   mayHoldWindow,
   joinedTexts,
   eachQuery,
@@ -1561,7 +1562,7 @@ class Rendering {
       // Where each row says its place, the order is only for what a limit leaves.
       else if (node.order.length && (!placed || node.limit !== undefined || node.offset !== undefined))
         parts.push(`order by ${sorted()}${asksGroup && !placed ? `, ${EACH_ROW}` : ''}`);
-      const page = this.#page(node);
+      const page = this.#limitsOneRow(node, scope) ? '' : this.#page(node);
 
       if (page) parts.push(page);
       if (node.lock && this.#dialect.locks) parts.push(`${word(LOCKS, node.lock.strength)}${word(WAITS, node.lock.wait)}`);
@@ -2409,6 +2410,22 @@ class Rendering {
         (node.columns !== 'all' && node.columns.some(({ of }) => mayAggregate(of))) ||
         node.order.some(({ by }) => mayAggregate(by)))
     );
+  }
+
+  /**
+   * Whether the select, on MySQL in another one, has a limit of 1 beside an aggregate without groups: such a select has one row,
+   * so the limit decides nothing.
+   */
+  #limitsOneRow({ limit, offset, group, columns, order, from, joins }: SelectNode, { grouped }: Scope): boolean {
+    // SECURITY: with the limit, MySQL keeps the aggregate empty for every row outside that comes after one that finds nothing, and
+    // an update would write that. Without an aggregate for sure the limit stays, or the select gives all its rows. Held by
+    // optimizer.test.ts, "gives each row its own aggregate beside a condition on a key …", and random-queries.test.ts.
+    if (this.#metadata.driver !== 'mysql' || this.#scopes.length < 2 || group.length || limit !== 1 || offset) return false;
+    if (grouped) return true;
+    const own = new Set([from, ...joins.map((joined) => joined.source)]);
+    const parts = [...(columns === 'all' ? [] : columns.map(({ of }) => of)), ...order.map(({ by }) => by)];
+
+    return parts.some((part) => surelyAggregates(part, own));
   }
 
   #part(node: ExpressionNode, position: Position): Piece {
