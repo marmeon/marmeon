@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { Clock, commitAnyway, ContainerError, err, EventDispatcher, ok, type Result } from '@marmeon/core';
+import { afterCommit, Clock, commitAnyway, ContainerError, err, EventDispatcher, ok, type Result } from '@marmeon/core';
 import { Connections, secret, secretEquals, type Secret } from '@marmeon/database';
 import { mysqlTransaction, onMysql, textKey } from './mysql.ts';
 import { CUSTOM_TABLE_MIGRATION, KIT_MIGRATION, StoreTableCheck, storeDatabase } from './store-drivers.ts';
@@ -347,7 +347,8 @@ export class PasswordBroker {
    * Sets `password` if `token` (`<value>.<seal>`) belongs to `email`, to the account it was made for (its id and session key still the same), and is unused and fresh: `ok` with the user. One answer — an `err` of
    * kind `invalid-token` — for an unknown e-mail and a wrong, used or expired token, or a link not sealed to this account (malformed, made for an account that is gone, has a new session key or has none now), so the answer never tells whether an account exists. With
    * `AUTH_REVOKE_TOKENS_ON_PASSWORD_CHANGE=true`, or when the address is not confirmed (`email_verified_at` is `null`), every API token
-   * of the user is revoked in the transaction of the new hash.
+   * of the user is revoked in the transaction of the new hash. A completed reset starts the account's count of password sign-ins and
+   * password checks over, not that of second-factor codes; inside a transaction of yours it does so at the commit.
    */
   async reset(email: string, value: string, password: string): Promise<Result<AuthUser, { readonly kind: 'invalid-token' }>> {
     const users = this.#guard.users();
@@ -384,7 +385,12 @@ export class PasswordBroker {
     const { revoked, failure } = stored;
 
     // The owner is back in: the account takes passwords again, if guesses had shut it (best effort: the reset already stands).
-    await this.#guard.signInThrottle.clearAccount(idOf(found.user));
+    // The password checks counted so far were guesses at the password this reset replaced, and every session that made them ended.
+    // Only once the new password is committed: a transaction of the caller that rolls back keeps the old one, and its counts.
+    await afterCommit(async () => {
+      await this.#guard.signInThrottle.clearAccount(idOf(found.user));
+      await this.#guard.signInThrottle.clearPasswordChecks(idOf(found.user));
+    });
     if (failure !== undefined) throw failure.error; // a listener of the factors' removal threw: the reset stands, the caller is told
     await dispatchForGuard(this.#guard, this.#events, new PasswordReset(found.user, revoked));
 

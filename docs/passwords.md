@@ -294,6 +294,7 @@ A successful reset:
 
 - stores a new hash together with a new session key, so every session of the user ends at its next request (the provider's `updatePasswordHash()` answers whether it wrote and has to store the key, which `findById()` hands back; a provider that answers with something else, or ignores the key, is refused with error A5),
 - ends every sign-in of the user, remember-me tokens with them,
+- once the new password is committed, starts the account's counts of password sign-ins and [password checks](authentication.md#how-password-checks-are-counted) over,
 - with `AUTH_REVOKE_TOKENS_ON_PASSWORD_CHANGE=true`, revokes every API token of the user, in the same transaction as the new hash,
 - when the address of the user was never confirmed (`email_verified_at` and `first_verified_at` are both `null`), also removes every
   passkey, the authenticator and the recovery codes, and revokes every API token whatever that setting says, in the same transaction.

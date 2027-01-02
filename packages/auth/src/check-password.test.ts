@@ -7,7 +7,16 @@ import { Controller, HttpServiceProvider, type HttpContext } from '@marmeon/http
 import { createHttpKernel, ServerServiceProvider } from '@marmeon/server';
 import { CsrfProtection, SessionServiceProvider } from '@marmeon/session';
 import { describe, expect, it } from 'vitest';
-import { Auth, AuthServiceProvider, Hasher, PasswordBroker, UserProvider, type AuthUser, type PasswordHash } from './index.ts';
+import {
+  Auth,
+  AuthServiceProvider,
+  Hasher,
+  PasswordBroker,
+  takePasswordCheck,
+  UserProvider,
+  type AuthUser,
+  type PasswordHash,
+} from './index.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
 import { MemoryUsers } from './test-helpers/users.ts';
 import { workspaceTempDir } from '../../../scripts/test/temp-dir.js';
@@ -156,7 +165,12 @@ async function boot(clock?: TestClock) {
     return { check, send };
   };
 
-  return { browser, verified, limiter: () => application.container.make(RateLimiter), broker: () => application.container.make(PasswordBroker) };
+  return {
+    browser,
+    verified,
+    limiter: () => application.container.make(RateLimiter),
+    broker: () => application.container.make(PasswordBroker),
+  };
 }
 
 describe('Auth.checkPassword()', () => {
@@ -221,36 +235,100 @@ describe('Auth.checkPassword()', () => {
     }
   });
 
-  it('proof: one sign-in uses up the day of the account, and a reset leaves it used up', async () => {
+  /** The account's hour and day, both used up by one stolen passkey-only sign-in: twenty wrong checks an hour, five hours long. */
+  async function usedUpByOneSignIn() {
     const clock = new TestClock();
-    const { browser, broker } = await boot(clock);
-    const thief = await browser('typed');
-    const owner = await browser('typed');
-    const seen: unknown[] = [];
+    const booted = await boot(clock);
+    const thief = await booted.browser(true);
+    const owner = await booted.browser('typed');
     let wrong = 0;
 
     for (let hour = 0; hour < 5; hour++) {
+      // The windows are fixed ones: travel first, so that the fifth hour is still running afterwards.
+      if (hour > 0) clock.travel({ seconds: 3600 - 3 * 61 + 1 });
+
       for (let minute = 0; minute < 4; minute++) {
-        for (let i = 0; i < 5; i++)
-          if (((await thief.check('wrong')).checked as { kind?: string }).kind === 'invalid-password') wrong++;
-        clock.travel({ seconds: 61 });
+        if (minute > 0) clock.travel({ seconds: 61 });
         await owner.send('/check', { password: '' }); // keeps the owner's session in use
+
+        for (let i = 0; i < 5; i++) {
+          const { checked } = await thief.check('wrong');
+
+          if ((checked as { kind: string }).kind === 'invalid-password') wrong++;
+        }
       }
-      clock.travel({ seconds: 3600 - 4 * 61 + 1 });
     }
-    seen.push(['wrong checks by the thief', wrong]);
-    seen.push(['owner, other sign-in', (await owner.check('secret')).checked]);
-    seen.push(['owner, new sign-in', (await (await browser('typed')).check('secret')).checked]);
-    const token = await broker().createToken('ada@example.com');
+
+    expect(wrong, 'every guess reached the hash check').toBe(100);
+
+    return { ...booted, thief, owner };
+  }
+
+  async function resetPassword(broker: PasswordBroker) {
+    const token = await broker.createToken('ada@example.com');
 
     if (!token.ok) throw new Error('no token');
-    seen.push(['reset', (await broker().reset('ada@example.com', token.value.token, 'a new password')).ok]);
-    seen.push(['thief after the reset', (await thief.send('/check', { password: 'x' })).status]);
+    expect((await broker.reset('ada@example.com', token.value.token, 'a new password')).ok).toBe(true);
+  }
+
+  const heldByTheAccount = { checked: { kind: 'throttled', account: true } };
+
+  it('a completed reset opens the password checks again that one stolen sign-in used up', async () => {
+    const { browser, broker, limiter, owner } = await usedUpByOneSignIn();
+
+    expect(await limiter().attempts('password-check-hour:account:1'), 'the hour is used up').toBe(20);
+    expect(await owner.check('secret'), "the owner's other sign-in").toMatchObject(heldByTheAccount);
+    expect(await (await browser('typed')).check('secret'), 'a new sign-in with the password').toMatchObject(heldByTheAccount);
+    expect(await (await browser(true)).check('secret'), 'a new sign-in without it').toMatchObject(heldByTheAccount);
+
+    await resetPassword(broker());
+
+    const typed = await browser(false);
+
+    await typed.send('/attempt', { password: 'a new password' });
+    expect(await typed.check('a new password'), 'signed in with the password').toMatchObject({ checked: 'ok' });
+    expect(await (await browser(true)).check('a new password'), 'signed in without it').toMatchObject({ checked: 'ok' });
+  });
+
+  it('a session from before the reset makes no more checks', async () => {
+    const { browser, broker, limiter, verified } = await boot();
+    const thief = await browser('typed');
+
+    expect(await thief.check('wrong')).toMatchObject({ checked: { kind: 'invalid-password' } });
+    await resetPassword(broker());
+    const hashed = [...verified];
+
+    expect((await thief.send('/check', { password: 'a new password' })).status, 'a guest').toBe(500);
+    expect(verified, 'nothing was hashed for it').toEqual(hashed);
+    expect(await limiter().attempts('password-check-day:account:1')).toBe(0);
+  });
+
+  it("a reset gives no fresh tries at an app's own secret", async () => {
+    const { browser, broker, limiter } = await boot();
+
+    for (let i = 0; i < 100; i++)
+      expect(await takePasswordCheck(limiter(), { session: `s${i}`, typed: true }, 1)).toBeUndefined();
+    await resetPassword(broker());
+    expect(await takePasswordCheck(limiter(), { session: 'after', typed: true }, 1)).toMatchObject({
+      kind: 'throttled',
+      account: true,
+    });
     const fresh = await browser(false);
 
-    seen.push(['sign-in with the new password', await (await fresh.send('/attempt', { password: 'a new password' })).json()]);
-    seen.push(['check with the new password', (await fresh.check('a new password')).checked]);
-    expect(seen).toEqual('proof');
+    await fresh.send('/attempt', { password: 'a new password' });
+    expect(await fresh.check('a new password'), 'the password checks are open').toMatchObject({ checked: 'ok' });
+  });
+
+  it('a reset leaves the two-factor and passkey counts', async () => {
+    const { broker, limiter } = await boot();
+
+    for (let i = 0; i < 50; i++) await limiter().hit('two-factor-day:1', 86_400);
+    for (let i = 0; i < 10; i++) await limiter().hit('passkey-confirm:1', 60);
+    for (let i = 0; i < 100; i++) await limiter().hit('password-check-day:account:1', 86_400);
+    await resetPassword(broker());
+    expect(await limiter().attempts('two-factor-day:1')).toBe(50);
+    expect(await limiter().attempts('passkey-confirm:1')).toBe(10);
+    expect(await limiter().attempts('password-check-day:account:1')).toBe(0);
   });
 
   it('counts an empty password as nothing', async () => {

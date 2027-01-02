@@ -1046,7 +1046,7 @@ describe('the events of a guard with passkeys, from every place the services rai
     expect(heard).toEqual(['office PasskeyRemoved', 'office TwoFactorDisabled', 'office PasswordReset']);
   });
 
-  it('a reset whose listener throws still closes the streams of the account and frees it from the count of its sign-ins', async () => {
+  it('a reset whose listener throws still closes the streams of the account and frees it from the counts of its sign-ins and password checks', async () => {
     const { booted, broker, token } = await unconfirmedWithPasskey();
     const container = booted.application.container;
     const scopes: string[] = [];
@@ -1058,7 +1058,12 @@ describe('the events of a guard with passkeys, from every place the services rai
     container.make(EventRegistry).listen(OfficeGuard.events.PasskeyRemoved, () => {
       throw new Error('listener failed');
     });
+    const limiter = container.make(RateLimiter);
+    const day = guardNames('office').limiterKey('password-check-day:account:1');
+
+    await limiter.hit(day, 86_400);
     await expect(broker.reset('ada@example.com', token, 'new password')).rejects.toThrow('listener failed');
+    expect(await limiter.attempts(day), 'the checks of the day start over').toBe(0);
     expect(scopes).toEqual([guardNames('office').accountScope(1)]);
     expect(cleared).toHaveBeenCalledExactlyOnceWith(1);
   });

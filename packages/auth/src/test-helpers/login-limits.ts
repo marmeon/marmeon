@@ -6,6 +6,7 @@ export const NO_LOGIN_LIMITS = {
   takeAccount: async () => undefined,
   clearClient: async () => {},
   clearAccount: async () => {},
+  clearPasswordChecks: async () => {},
   takeDevice: async () => false,
   deviceNonce: () => undefined,
   deviceCookieName: 'marmeon_device',

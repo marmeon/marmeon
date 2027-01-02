@@ -29,6 +29,11 @@ const sessionKey = (window: string, scope: PasswordCheckScope, names: Names) =>
 const accountKey = (userId: number | string, names: Names) => names.limiterKey(`password-check-hour:account:${userId}`);
 const accountDayKey = (userId: number | string, names: Names) => names.limiterKey(`password-check-day:account:${userId}`);
 
+// The day of an app's own secrets, counted apart: a password reset, which whoever controls the mailbox can ask for, replaces
+// the password and not that secret, so it must not hand out fresh attempts at it.
+export const ownSecretDayKey = (userId: number | string, names: Names): string =>
+  names.limiterKey(`own-secret-check-day:account:${userId}`);
+
 /** A password check that is held up: the seconds to wait, and `account: true` when it is the account's cap and not the sign-in's own windows. */
 export interface PasswordThrottled {
   readonly kind: 'throttled';
@@ -45,16 +50,25 @@ export type PasswordCheckError = { readonly kind: 'invalid-password' } | Passwor
  * another's; the account's cap is shared by the sign-ins that did not begin with a typed password — a stolen passkey-only session
  * cannot lock the owner (who typed the password to sign in) out of the check, but cannot guess across sessions either.
  * One generous cap of a day holds for the account across all its sign-ins, typed or not.
- * `account: true` says the account's cap held the check up: the way out is to sign in again with the password (`attempt()`), which the
- * cap does not apply to — show that, not a wait.
+ * `account: true` says the account's cap held the check up. The hourly cap is passed by signing in again with the password
+ * (`attempt()`), the hourly and daily count of password checks start over with a completed password reset, and the daily cap of
+ * an app's own secret only by waiting: it is counted apart and a reset leaves it.
  * For a password, `Auth.checkPassword()` is the way: it counts, checks and clears. This is for the app's own secrets of a signed-in user.
  */
-export function takePasswordCheck(
+export async function takePasswordCheck(
   limiter: RateLimiter,
   scope: PasswordCheckScope,
   userId: number | string,
 ): Promise<PasswordThrottled | undefined> {
-  return takeGuardPasswordCheck(limiter, scope, userId, APP_GUARD_NAMES);
+  const held = await takeGuardPasswordCheck(limiter, scope, userId, APP_GUARD_NAMES);
+
+  if (held !== undefined) return held;
+  const key = ownSecretDayKey(userId, APP_GUARD_NAMES);
+
+  if (await limiter.attempt(key, { maxAttempts: ACCOUNT_DAY_WINDOW.attempts, decay: ACCOUNT_DAY_WINDOW.seconds }))
+    return undefined;
+
+  return { kind: 'throttled', retryAfterSeconds: Math.max(1, await limiter.availableInSeconds(key)), account: true };
 }
 
 /** {@link takePasswordCheck} for the guard of `names`: its counters carry the guard's name. @internal */

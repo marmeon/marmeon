@@ -367,7 +367,7 @@ The lock also lives as long as the request does, and that includes the time it w
 
 - Signing out does not wait for the lock in the starter kit. With the `file`, `database`, `redis` and `memory` drivers, it ends the session for the user and for whoever holds the cookie. The remember-me cookie of this sign-in stops working as well ([signing out](authentication.md#signing-out)).
 - The next sign-in has a session and a lock of its own, and so has another device. "Sign out other devices" and the password change do not wait for the old lock there.
-- Both ask for the password, and whoever held the cookie may have used up the account's [password checks](authentication.md#how-password-checks-are-counted) for the day. Then sign out and [reset the password](passwords.md#resetting-the-password) by email: the reset asks for no current password and ends every session of the account.
+- Both ask for the password, and whoever held the cookie may have used up the account's [password checks](authentication.md#how-password-checks-are-counted) for the day. Then sign out and [reset the password](passwords.md#resetting-the-password) by email: the reset asks for no current password, ends every session of the account and starts the day's count over.
 
 A request that is already running when the session ends can still finish as the signed-in user, as the [next section](#signing-out-while-requests-run) says. Whoever sends its body slowly decides when that is, on any route, up to the server's request timeout (about 300 seconds).
 
