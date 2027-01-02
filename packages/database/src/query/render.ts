@@ -2854,12 +2854,22 @@ class Rendering {
       })`;
     }
 
-    const piece = this.#operand(part, position);
+    const { written: piece, outers } = this.#watched(() => this.#operand(part, position));
 
     // The form they travel in is ours, and may be another tomorrow.
     if (piece.type.class === 'rows') assertComparable(piece.type, piece.label);
 
-    return piece.text;
+    // SECURITY: the app's text may put it left of `in`, where MySQL finds nothing by the bare `min()`. Held by groups.test.ts.
+    return part.kind === 'column' && outers ? `if(true, ${piece.text}, null)` : piece.text;
+  }
+
+  /** What `write` gives, and whether it wrote a grouped column of a query around this one as the smallest of its group. */
+  #watched<Written>(write: () => Written): { written: Written; outers: boolean } {
+    const outside = this.#scopes.slice(0, -1);
+    const leasts = outside.map((scope) => scope.leasts);
+    const written = write();
+
+    return { written, outers: outside.some((scope, index) => scope.leasts !== leasts[index]) };
   }
 
   #aggregate({ name: given, of }: AggregateNode, position: Position): Piece {
@@ -3000,15 +3010,10 @@ class Rendering {
 
   #inQuery({ left: of, query }: InQueryNode, position: Position): Piece {
     const mark = this.#parameters.length;
-    const outside = this.#scopes.slice(0, -1);
-    const leasts = outside.map((scope) => scope.leasts);
-    const written = this.#operand(of, position);
+    const { written, outers } = this.#watched(() => this.#operand(of, position));
     // SECURITY: a query left of `in` stands in `if()` for the right rows, also where MySQL makes no join of the `in`. So does a
     // grouped column of a query around this one: MySQL finds nothing by its bare `min()`. Held by groups.test.ts.
-    const nulled =
-      this.#metadata.driver === 'mysql' &&
-      (holdsQuery(of) ||
-        ((of.kind === 'column' || of.kind === 'sql') && outside.some((scope, index) => scope.leasts !== leasts[index])));
+    const nulled = this.#metadata.driver === 'mysql' && (holdsQuery(of) || (of.kind === 'column' && outers));
     const kept = (piece: Piece): Piece => (nulled ? { ...piece, text: `if(true, ${piece.text}, null)` } : piece);
     let left = kept(written);
     let inner = this.#oneColumn(query, position);

@@ -290,21 +290,25 @@ describe.each(drivers)('groups and what is computed from many rows, on %s', (dri
     });
     afterAll(() => own.close());
 
-    /** Whether a row of `listed_x` beyond the first finds the group's `n`, by `in()` of a query or by `notIn()` of a list. */
-    const found = (left: unknown, negated = false) => {
-      const values = () =>
-        summed
-          .from({ t: 'listed_t' })
-          .where(({ t }: any) => t.n.isNotNull())
-          .select(({ t }: any) => ({ n: t.n }));
+    /** The numbers in `listed_t`. */
+    const listed = () =>
+      summed
+        .from({ t: 'listed_t' })
+        .where(({ t }: any) => t.n.isNotNull())
+        .select(({ t }: any) => ({ n: t.n }));
 
-      return exists(
+    /** Whether a row of `listed_x` beyond the first meets the condition. */
+    const foundBy = (condition: unknown) =>
+      exists(
         summed
           .from({ x: 'listed_x' })
-          .where(({ x }: any) => and(x.id.gt(1), negated ? (left as any).notIn([1, 2, 7]) : (left as any).in(values())))
+          .where(({ x }: any) => and(x.id.gt(1), condition as any))
           .select(({ x }: any) => ({ id: x.id })),
       );
-    };
+
+    /** The same for `in()` of a query or `notIn()` of a list over the group's `n`. */
+    const found = (left: unknown, negated = false) =>
+      foundBy(negated ? (left as any).notIn([1, 2, 7]) : (left as any).in(listed()));
 
     // MySQL finds nothing by the bare smallest value of a group on the left of `in` of a query.
     it.each<[string, (o: any) => unknown, (number | null)[]]>([
@@ -313,6 +317,10 @@ describe.each(drivers)('groups and what is computed from many rows, on %s', (dri
       ['not(exists()) over notIn()', (o) => not(found(o.n, true)), [1, 2, null]],
       ['exists() over in() of sql of the app', (o) => found(sql`${o.n}`), [1, 2]],
       ['not(exists()) over in() of sql of the app', (o) => not(found(sql`${o.n}`)), [0, 3, 5, null]],
+      ['exists() over in written in sql', (o) => foundBy(sql`${o.n} in ${listed()}`), [1, 2]],
+      ['not(exists()) over in written in sql', (o) => not(foundBy(sql`${o.n} in ${listed()}`)), [0, 3, 5, null]],
+      ['exists() over not in written in sql', (o) => foundBy(sql`${o.n} not in ${listed()}`), [0, 3, 5]],
+      ['not(exists()) over not in written in sql', (o) => not(foundBy(sql`${o.n} not in ${listed()}`)), [1, 2, null]],
     ])('in having(), a grouped column is found in a query: %s', async (_, having, expected) => {
       const rows = await summed
         .from({ o: 'listed_o' })
@@ -351,6 +359,7 @@ describe.each(drivers)('groups and what is computed from many rows, on %s', (dri
 
       for (const [having, expected] of [
         [(o: any) => o.n.in(values()), [1, 2]],
+        [(o: any) => sql`${o.n} in ${values()}`, [1, 2]],
         [nested, [null, 0, 1, 2, 3, 5]],
       ] as const) {
         const rows = await kept(having);
