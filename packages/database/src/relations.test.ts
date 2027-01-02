@@ -1002,6 +1002,219 @@ describe.each(drivers)('relations on %s', (driver) => {
         expect(compiled).not.toContain('coalesce(users');
       },
     );
+
+    // On MySQL a query inside a group can read the row before, unless the groups are kept.
+    describe('in a grouped callback', () => {
+      const grouped = (q: any) => q.select('articles.title').groupBy('articles.id');
+      const byKey = (eb: any) => eb.selectFrom('articles as same').whereRef('same.id', '=', 'articles.id');
+      const again = (eb: any) => byKey(eb).select('same.title').as('again');
+      // 2 for the title `a1`, 1 for every other one.
+      const rank = (eb: any) => byKey(eb).select(sql`case when same.title = 'a1' then 2 else 1 end`.as('rank'));
+      // Several rows per article, so the group has something to hold together.
+      const joined = (q: any) => q.innerJoin('users as j', (on: any) => on.on('j.id', 'in', owners));
+      const repeated = () => lists((title) => ({ title, again: title }));
+      // Without an order the rows of a list come as the database likes.
+      const sorted = (loaded: any[]) => loaded.map((rows) => rows.toSorted((a: any, b: any) => a.title.localeCompare(b.title)));
+
+      it('gives a query the row it stands in', async () => {
+        const loaded = await load((q) => grouped(q).select(again).orderBy('articles.id'));
+
+        expect(loaded).toEqual(repeated());
+      });
+
+      it('gives a query the group it stands in where the column is no key', async () => {
+        const loaded = await load((q) =>
+          q
+            .select((eb: any) => [
+              'articles.title',
+              eb
+                .selectFrom('articles as same')
+                .whereRef('same.title', '=', 'articles.title')
+                .select((e: any) => e.fn.min('same.title').as('again'))
+                .as('again'),
+            ])
+            .groupBy('articles.title')
+            .orderBy('articles.title'),
+        );
+
+        expect(loaded).toEqual(repeated());
+      });
+
+      it('gives a query the row it stands in over a join of several rows, without an order', async () => {
+        const loaded = await load((q) => grouped(joined(q)).select(again));
+
+        expect(sorted(loaded)).toEqual(repeated());
+      });
+
+      it('gives a nested relation the rows of the row it stands in', async () => {
+        const loaded = await load((q) =>
+          grouped(joined(q)).withRelation('self', { table: 'articles', foreignKey: 'id', localKey: 'id' }, (s: any) =>
+            s.select('articles.title'),
+          ),
+        );
+
+        expect(sorted(loaded)).toEqual(lists((title) => ({ title, self: [{ title }] })));
+      });
+
+      it('keeps the rows its own having() lets pass beside a query', async () => {
+        const loaded = await load((q) => grouped(q).select(again).having('articles.title', '!=', 'a1').orderBy('articles.id'));
+
+        expect(loaded).toEqual(repeated().map((rows) => rows.filter((row: any) => row.title !== 'a1')));
+      });
+
+      it('gives a query only in having() the row it filters', async () => {
+        const loaded = await load((q) =>
+          grouped(q)
+            .having((eb: any) => eb(rank(eb), '=', 2))
+            .orderBy('articles.id'),
+        );
+
+        expect(loaded).toEqual([[{ title: 'a1' }], [], []]);
+      });
+
+      it('gives a query only in orderBy() the row it sorts', async () => {
+        const id = await insert('articles', { user_id: owners[1]!, title: 'a1' });
+
+        try {
+          const loaded = await load((q) =>
+            grouped(q)
+              .orderBy((eb: any) => rank(eb), 'desc')
+              .orderBy('articles.id'),
+          );
+
+          expect(loaded.map((rows: any) => rows.map((row: any) => row.title))).toEqual([['a1', 'a2'], ['a1', 'b1'], ['c1']]);
+        } finally {
+          await db.deleteFrom('articles').where('id', '=', id).execute();
+        }
+      });
+
+      it('gives a query the row it stands in for a single row', async () => {
+        const loaded = await (db as Kysely<any>)
+          .selectFrom('users')
+          .select('users.id')
+          .where('users.id', 'in', owners)
+          .orderBy('users.id')
+          .withRelation('article', { ...relation, one: true }, (q: any) =>
+            grouped(joined(q)).select(again).orderBy('articles.id', 'desc'),
+          )
+          .execute();
+
+        expect(loaded.map((user: any) => user.article)).toEqual(['a2', 'b1', 'c1'].map((title) => ({ title, again: title })));
+      });
+
+      it.runIf(driver === 'mysql')(
+        'adds a having() beside a having(), a query or raw SQL, none to an order by columns, and keeps its own in parentheses',
+        () => {
+          const compiled = (callback: (q: any) => any) => query(callback).compile().sql;
+
+          expect(compiled((q) => grouped(q).orderBy('articles.id'))).not.toContain('having');
+          // The direction is raw SQL to Kysely, in the order and in the position's window.
+          expect(compiled((q) => grouped(q).orderBy('articles.id', 'desc'))).not.toContain('having');
+          expect(compiled((q) => grouped(q).having('articles.id', '>', 0))).toMatch(
+            /having \(`articles`\.`id` > \?\) and count\(\*\) >= 0/,
+          );
+          expect(compiled((q) => grouped(q).select(again))).toContain('group by `articles`.`id` having count(*) >= 0');
+          expect(
+            compiled((q) =>
+              grouped(q)
+                .select(again)
+                .having((eb: any) => eb.or([eb('articles.id', '=', 1), eb('articles.id', '=', 2)])),
+            ),
+          ).toMatch(/having \(\(`articles`\.`id` = \? or `articles`\.`id` = \?\)\) and count\(\*\) >= 0/);
+        },
+      );
+
+      const single = (callback: (q: any) => any) =>
+        (db as Kysely<any>)
+          .selectFrom('users')
+          .select('users.id')
+          .where('users.id', 'in', owners)
+          .orderBy('users.id')
+          .withRelation('article', { ...relation, one: true }, callback);
+      const picked = async (callback: (q: any) => any) => (await single(callback).execute()).map((user: any) => user.article);
+
+      it('keeps the rows its own having() lets pass without any query', async () => {
+        const loaded = await load((q) => grouped(q).having('articles.title', '=', 'a2').orderBy('articles.id'));
+
+        expect(loaded).toEqual([[{ title: 'a2' }], [], []]);
+      });
+
+      it('gives raw SQL the row it stands in', async () => {
+        const key = sql`(select same.title from articles as same where same.id = articles.id)`;
+        const loaded = await load((q) => grouped(q).select(key.as('again')).orderBy('articles.id'));
+
+        expect(loaded).toEqual(repeated());
+      });
+
+      it('gives raw SQL only in having() the row it filters', async () => {
+        const loaded = await load((q) =>
+          grouped(q)
+            .having(sql`(select count(*) from articles as same where same.id = articles.id and same.title = 'a1') = 1`)
+            .orderBy('articles.id'),
+        );
+
+        expect(loaded).toEqual([[{ title: 'a1' }], [], []]);
+      });
+
+      it('reads raw SQL after the direction of an order item', async () => {
+        const id = await insert('articles', { user_id: owners[1]!, title: 'a1' });
+        const after = sql.raw(
+          "desc, (select case when same.title = 'a1' then 2 else 1 end from articles as same where same.id = articles.id) desc, articles.id",
+        );
+
+        try {
+          const loaded = await load((q) => grouped(q).orderBy('articles.user_id', after));
+
+          expect(loaded.map((rows: any) => rows.map((row: any) => row.title))).toEqual([['a1', 'a2'], ['a1', 'b1'], ['c1']]);
+        } finally {
+          await db.deleteFrom('articles').where('id', '=', id).execute();
+        }
+      });
+
+      const newest = ['a2', 'b1', 'c1'].map((title) => ({ title, again: title }));
+
+      it.each([
+        ['under distinct', (q: any) => q.distinct().orderBy('articles.title', 'desc'), newest],
+        [
+          'by the alias of a selection',
+          (q: any) => q.select('articles.title as heading').orderBy('heading', 'desc'),
+          newest.map((row) => ({ ...row, heading: row.title })),
+        ],
+        ['by an outer column first', (q: any) => q.orderBy('users.name').orderBy('articles.title', 'desc'), newest],
+      ])('gives a single row ordered %s its own queries', async (_label, ordered, expected) => {
+        expect(await picked((q) => ordered(grouped(joined(q)).select(again)))).toEqual(expected);
+      });
+
+      // MySQL takes no window in the order of a combined result.
+      it.each([
+        ['intersect', undefined, ['a2', 'b1', 'c1']],
+        ['except', 'a2', ['a1', 'b1', 'c1']],
+      ] as const)('orders a single row made of an %s()', async (operation, without, titles) => {
+        const loaded = await picked((q) =>
+          grouped(q)
+            .select(again)
+            [operation]((eb: any) => {
+              const pairs = eb.selectFrom('articles').select(['articles.title', 'articles.title as again']);
+
+              return without ? pairs.where('articles.title', '=', without) : pairs;
+            })
+            .orderBy('title', 'desc'),
+        );
+
+        expect(loaded).toEqual(titles.map((title) => ({ title, again: title })));
+      });
+
+      it.runIf(driver === 'mysql')(
+        'ends the order of a single row in a window where a query is beside it, and that of no list',
+        () => {
+          const byQuery = (q: any) => grouped(q).orderBy((eb: any) => rank(eb));
+
+          expect(single(byQuery).compile().sql).toMatch(/order by \(select .*, row_number\(\) over\(\) limit 1/);
+          expect(query(byQuery).compile().sql).not.toContain('over()');
+          expect(single((q) => grouped(q).orderBy('articles.id')).compile().sql).not.toContain('over()');
+        },
+      );
+    });
   });
 
   describe('ordered', () => {
@@ -1702,6 +1915,76 @@ describe.runIf(drivers.includes('mysql' as never))('the keys a relation joins on
         .execute(),
     ).rejects.toThrow(/^\[marmeon:D29\] withRelation\('items'\) joins ci_items.id to ci_owners.name on MySQL/);
     expect(queries).toHaveLength(0);
+  });
+});
+
+// The order of a single row is sorted above the aggregate once the groups are kept. On a key without an index the server does so; the
+// rows are in tables no migration made.
+describe.runIf(drivers.includes('mysql' as never))('a grouped single row over a key without an index on MySQL', () => {
+  let close: () => Promise<void>;
+  let db: Kysely<any>;
+
+  beforeAll(async () => {
+    const fresh = await freshConnections('mysql', { managed: false });
+
+    close = fresh.close;
+    db = fresh.connections.get<any>();
+    await sql`create table loose_owners (id bigint primary key, name varchar(20))`.execute(db);
+    await sql`create table loose_children (id bigint primary key, owner_id bigint not null, n int, title varchar(20))`.execute(
+      db,
+    );
+    await sql`insert into loose_owners values (1, 'u1'), (2, 'u2'), (3, 'u3'), (4, 'u4')`.execute(db);
+    await sql`insert into loose_children values (1, 1, 5, 'a'), (2, 1, null, 'b'), (3, 2, 7, 'a'), (4, 3, 5, 'c'), (5, 3, 8, 'a'), (6, 2, 7, 'b'), (7, 1, 9, 'c'), (8, 2, 1, 'a')`.execute(
+      db,
+    );
+    await sql`analyze table loose_owners, loose_children`.execute(db);
+  });
+  afterAll(() => close());
+
+  const own = async (callback: (q: any) => any) => {
+    const owners = await db
+      .selectFrom('loose_owners')
+      .select('loose_owners.id')
+      .orderBy('loose_owners.id')
+      .withRelation('child', { table: 'loose_children', foreignKey: 'owner_id', localKey: 'id', one: true }, (q: any) =>
+        callback(q.select(['loose_children.id', 'loose_children.title']).groupBy('loose_children.id'))
+          .orderBy('loose_children.n', 'desc')
+          .orderBy('loose_children.id'),
+      )
+      .execute();
+
+    return owners.map((owner: any) => owner.child);
+  };
+  // The child of the highest `n` of each owner; the last one has none.
+  const highest = (extra: (id: number, title: string) => object) => [
+    ...(
+      [
+        [7, 'c'],
+        [3, 'a'],
+        [5, 'a'],
+      ] as const
+    ).map(([id, title]) => ({ id, title, ...extra(id, title) })),
+    null,
+  ];
+
+  it('gives the row it picks its own query', async () => {
+    const loaded = await own((q) =>
+      q.select((eb: any) =>
+        eb.selectFrom('loose_children as same').whereRef('same.id', '=', 'loose_children.id').select('same.title').as('again'),
+      ),
+    );
+
+    expect(loaded).toEqual(highest((_id, title) => ({ again: title })));
+  });
+
+  it('gives the row it picks its own nested relation', async () => {
+    const loaded = await own((q) =>
+      q.withRelation('self', { table: 'loose_children', foreignKey: 'id', localKey: 'id' }, (s: any) =>
+        s.select('loose_children.id'),
+      ),
+    );
+
+    expect(loaded).toEqual(highest((id) => ({ self: [{ id }] })));
   });
 });
 

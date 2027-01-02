@@ -15,10 +15,12 @@ import {
   BinaryOperationNode,
   ColumnNode,
   FunctionNode,
+  HavingNode,
   IdentifierNode,
   JoinNode,
   LimitNode,
   OperationNodeTransformer,
+  OrderByItemNode,
   type FromNode,
   type OrderByNode,
   OperatorNode,
@@ -1108,7 +1110,10 @@ class RelationTransformer extends OperationNodeTransformer {
         break;
       case 'mysql': {
         // The JSON aggregate of MySQL knows no order: the rows get their place in the order as a column, and the connection sorts by it.
-        const rows = ownColumns(positioned(subquery, many, this.#shaped.has(node)), this.#around, this.#turned, this.#kinds);
+        const rows = keepGroups(
+          ownColumns(positioned(subquery, many, this.#shaped.has(node)), this.#around, this.#turned, this.#kinds),
+          many,
+        );
         const mysqlExpression = { toOperationNode: () => rows } as never;
 
         json = many ? mysqlArray(mysqlExpression) : mysqlObject(mysqlExpression);
@@ -1382,7 +1387,7 @@ function namesColumn(node: unknown, of: NamedColumn): boolean {
   return Object.values(node).some((value) => namesColumn(value, of));
 }
 
-/** Whether `node` is or holds a query or raw SQL. */
+/** Whether `node` is or holds a query or raw SQL. An item of an order counts by what it sorts by and by a direction other than `asc` or `desc`. */
 function holdsSql(node: unknown): boolean {
   if (node === null || typeof node !== 'object') return false;
   if (Array.isArray(node)) return node.some(holdsSql);
@@ -1390,6 +1395,13 @@ function holdsSql(node: unknown): boolean {
   const operation = node as OperationNode;
 
   if (ValueNode.is(operation)) return false;
+  if (OrderByItemNode.is(operation)) {
+    // Kysely writes `asc` and `desc` as raw SQL; any other raw text after the column can hold a query.
+    const { direction } = operation;
+    const plain = direction !== undefined && RawNode.is(direction) && /^(?:asc|desc)$/.test(direction.sqlFragments.join('?'));
+
+    return holdsSql(operation.orderBy) || (!plain && holdsSql(direction));
+  }
 
   return RawNode.is(operation) || SelectQueryNode.is(operation) || Object.values(node).some(holdsSql);
 }
@@ -1470,6 +1482,32 @@ function ownColumns(
   });
 
   return changed ? ({ ...query, selections } as SelectQueryNode) : query;
+}
+
+/**
+ * Security invariant, MySQL only, do not remove: in a grouped select without an aggregate, whatever it is grouped by, a query, raw SQL or
+ * the `having()` can read the row before — another owner's rows. `having count(*) >= 0` keeps the groups. It holds for every
+ * row, the total of `with rollup` over none included. It is added only to a grouped select: beside a `having()`, and beside a query or
+ * raw SQL in the selections (the position's window is one of them) or in `orderBy()`, so any other callback keeps its plan.
+ *
+ * A single row with an order also gets `row_number() over ()` as the last item of it: with the groups kept, MySQL sorts the rows as they
+ * come out of the aggregate, and the queries of the select then read another row's. A window makes it store the rows first. Last, it
+ * changes no order, and the items before it keep their aliases, positions and outer columns, which a window's own order does not take.
+ * The result of an `intersect()` or an `except()` gets none: MySQL refuses a window in its order.
+ */
+function keepGroups(query: OperationNode, list: boolean): OperationNode {
+  if (!SelectQueryNode.is(query) || !query.groupBy) return query;
+  if (!query.having && ![query.selections, query.orderBy].some(holdsSql)) return query;
+
+  const every = BinaryOperationNode.create(MYSQL_COUNT, OperatorNode.create('>='), ValueNode.createImmediate(0));
+  const having = query.having ? AndNode.create(ParensNode.create(query.having.having), every) : every;
+  const kept: SelectQueryNode = { ...query, having: HavingNode.create(having) };
+
+  // An ordered list is stored first already, by the window of its position.
+  if (list || !query.orderBy || query.setOperations?.length) return kept;
+  const number = AggregateFunctionNode.cloneWithOver(AggregateFunctionNode.create('row_number'), OverNode.create());
+
+  return SelectQueryNode.cloneWithOrderByItems(kept, [OrderByItemNode.create(number)]);
 }
 
 /**
