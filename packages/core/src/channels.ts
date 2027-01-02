@@ -4,6 +4,7 @@
  * without a subscriber; values are raw — whatever records or shows them redacts them first.
  */
 import { channel as plainChannel, tracingChannel, type TracingChannel } from 'node:diagnostics_channel';
+import { types } from 'node:util';
 import type { Application } from './application.ts';
 import { currentJob, currentRequest, currentTask } from './request-context.ts';
 import { shownFor } from './shown-errors.ts';
@@ -367,7 +368,9 @@ export type ChannelMessage<N extends ChannelName> = N extends TracingName
     ? EventMessages[N]
     : never;
 
-/** What a subscriber of a traced operation hears. */
+/**
+ * What a subscriber of a traced operation hears. An `async` handler is not awaited; its rejection is a process warning.
+ */
 export interface TracingHandlers<M> {
   /** Before the operation (for `db.query`: once it finished — Kysely reports queries afterwards). */
   start?(message: M): void;
@@ -379,7 +382,10 @@ export interface TracingHandlers<M> {
 
 /**
  * Runs a traced operation's work in a context of the subscriber's — a tracer's active span — for {@link channels.around}.
- * Call `run` once and synchronously (`context.with(ctx, run)`); what it returns is the operation's, not the wrapper's.
+ * Call `run` once and synchronously (`context.with(ctx, run)`); what it returns is the operation's, not the wrapper's. A late
+ * or repeated `run` gives the same run. A wrapper that throws or rejects with an error of its own, or returns without having
+ * called `run`, is a process warning; passing on the operation's error is not. The operation does not wait for an `async`
+ * wrapper: return or await what you chain onto `run()`.
  */
 export type Around<M> = (message: M, run: () => unknown) => void;
 
@@ -417,6 +423,31 @@ const BUILT: unique symbol = Symbol.for('marmeon.diagnostics.built');
 /** The wrappers of each traced channel ({@link channels.around}), per app — consulted only while the channel has subscribers. */
 const arounds = new Map<object, Set<{ readonly app: Application; readonly around: Around<object> }>>();
 
+/** Hears of the rejection of a promise, an observer's or the operation's. Never throws, and never calls a `then` of the promise's own. */
+function onRejected(promise: Promise<unknown>, rejected: (error: unknown) => void): void {
+  const own = Object.getOwnPropertyDescriptor(promise, 'constructor');
+  let shadowed = false;
+
+  // `then` builds its answer with the `constructor`: a subclass's would run again and start its work a second time.
+  try {
+    Object.defineProperty(promise, 'constructor', { value: Promise, configurable: true });
+    shadowed = true;
+  } catch {
+    // Not extensible, or an own non-configurable one: it is used as it is.
+  }
+
+  try {
+    Promise.prototype.then.call(promise, undefined, rejected);
+  } catch {
+    // Its `constructor` could not be shadowed and throws: a rejection stays unhandled, as Node reports it.
+  } finally {
+    if (shadowed) {
+      if (own) Object.defineProperty(promise, 'constructor', own);
+      else delete (promise as { constructor?: unknown }).constructor;
+    }
+  }
+}
+
 /** A subscriber's error never reaches the operation it watches (Node would rethrow it as an uncaught exception). */
 function guarded<M>(
   name: string,
@@ -424,13 +455,18 @@ function guarded<M>(
   app: Application,
 ): ((message: M) => void) | undefined {
   if (!handler) return undefined;
+  const failed = (error: unknown) =>
+    process.emitWarning(`A subscriber of marmeon:${name} failed: ${stackOf(error)}`, 'MarmeonDiagnosticsWarning');
 
   return (message) => {
     if ((message as { app?: unknown }).app !== app) return;
     try {
-      handler(message);
+      // Typed `void`, but an `async` handler returns a promise. Only a real one: `then` would run a lazy thenable.
+      const returned: unknown = handler(message);
+
+      if (types.isPromise(returned)) onRejected(returned, failed);
     } catch (error) {
-      process.emitWarning(`A subscriber of marmeon:${name} failed: ${stackOf(error)}`, 'MarmeonDiagnosticsWarning');
+      failed(error);
     }
   };
 }
@@ -493,7 +529,8 @@ function subscribe(
 export const channels = {
   /**
    * Listens to one channel, for one app's messages only. Returns `off` — call it when the subscriber stops (a provider's
-   * `shutdown()`). A handler that throws is reported as a process warning; the operation goes on.
+   * `shutdown()`). A handler that throws is reported as a process warning; the operation goes on. An `async` handler is not
+   * awaited, and its rejection is a warning too.
    *
    * ```ts
    * channels.subscribe(app, 'http.request', { end: (request) => … });   // traced: start / end / error
@@ -506,8 +543,10 @@ export const channels = {
    * Runs the work of each traced operation of `app` on channel `name` inside `around` — so what the operation does (its
    * queries, jobs, log lines) runs in a context of the subscriber's (`@marmeon/otel`: the operation's span). A `start` handler
    * cannot do that, and Node's `bindStore` cannot carry OpenTelemetry's context: Node 26 enters a bound store with
-   * `store.withScope()`, which only an `AsyncLocalStorage` has. `run` must be called once, synchronously; a wrapper that throws
-   * or never calls it is a process warning and the work runs without it. Not for `db.query`. Returns `off`.
+   * `store.withScope()`, which only an `AsyncLocalStorage` has. `run` must be called once, synchronously; a late or repeated
+   * call gives the same run. A wrapper that fails with an error of its own, or returns without having called it, is a process
+   * warning, and the work runs once, with its own outcome. Passing on the work's error is no failure. The work does not wait
+   * for an `async` wrapper: return or await what you chain onto `run()`. Not for `db.query`. Returns `off`.
    */
   around<N extends TracingName>(app: Application, name: N, around: Around<TracingMessages[N]>): () => void {
     const tracing = tracings.get(name);
@@ -619,6 +658,10 @@ function nameOf(channel: object): string | undefined {
   return undefined;
 }
 
+function wrapperFailed(channel: object, error: unknown): void {
+  process.emitWarning(`A wrapper of marmeon:${String(nameOf(channel))} failed: ${stackOf(error)}`, 'MarmeonDiagnosticsWarning');
+}
+
 /** `fn`, inside the wrappers of `message.app` on `channel` ({@link channels.around}), in the order they were added. */
 function within<M extends MessageBase, T>(channel: TracingChannel<M>, message: M, fn: () => Promise<T>): Promise<T> {
   const set = arounds.get(channel);
@@ -631,25 +674,32 @@ function within<M extends MessageBase, T>(channel: TracingChannel<M>, message: M
     const inner = run;
 
     run = () => {
-      // The operation runs once: inside the wrapper if it calls `run`, else (it threw first, or forgot) without it.
+      // The operation runs once: inside the wrapper if it calls `run` before it returns, else right after it returned or threw.
       let called = false;
+      let threw = false;
       let started: Promise<T> | undefined;
+      // The operation's own error, as far as it is known: a wrapper that passes it on has not failed.
+      let own: { readonly error: unknown } | undefined;
+      const once = (): Promise<T> | undefined => {
+        if (called) return started;
+        called = true;
+        try {
+          return (started = inner());
+        } catch (error) {
+          threw = true;
+          own = { error };
+          // For a later call: a throw there (from a timer) would end the process.
+          started = Promise.reject(error);
+          onRejected(started, () => {});
+          throw error;
+        }
+      };
+      let returned: unknown;
 
       try {
-        around(message, () => {
-          if (!called) {
-            called = true;
-            started = inner();
-          }
-
-          return started;
-        });
+        returned = around(message, once);
       } catch (error) {
-        if (called && started === undefined) throw error; // the operation itself threw, synchronously
-        process.emitWarning(
-          `A wrapper of marmeon:${String(nameOf(channel))} failed: ${stackOf(error)}`,
-          'MarmeonDiagnosticsWarning',
-        );
+        if (!own || !Object.is(own.error, error)) wrapperFailed(channel, error);
       }
 
       if (!called) {
@@ -657,9 +707,22 @@ function within<M extends MessageBase, T>(channel: TracingChannel<M>, message: M
           `A wrapper of marmeon:${String(nameOf(channel))} did not run the operation; it ran without it.`,
           'MarmeonDiagnosticsWarning',
         );
-
-        return inner();
+        try {
+          void once();
+        } catch {
+          // Kept in `own`, thrown below.
+        }
       }
+
+      if (types.isPromise(returned) && returned !== started) {
+        // Before the wrapper's own rejection, so `own` is set when the wrapper passes the operation's error on.
+        if (!threw && types.isPromise(started)) onRejected(started, (error) => void (own = { error }));
+        onRejected(returned, (error) => {
+          if (!own || !Object.is(own.error, error)) wrapperFailed(channel, error);
+        });
+      }
+
+      if (threw) throw own!.error;
 
       return started!;
     };

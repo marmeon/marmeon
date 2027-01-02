@@ -81,7 +81,10 @@ subscribes in `boot()` and stops in `shutdown()`. The handlers depend on the kin
 - A **plain channel**, `log`, `exception`, `event` or `browser.log`, takes one function.
 
 A subscription hears only the reports of its own app, so two apps in one process, such as parallel tests, never mix. A handler
-that throws is reported as a process warning, and the operation goes on. A subscriber of `log` must not write to the log itself.
+that throws, or an `async` handler that rejects, is reported as a process warning, and the operation goes on. The operation
+does not wait for an `async` handler. Await or return every promise you start in a handler, or catch its rejection
+yourself. The channel cannot see any other promise, and a rejection nobody handles ends the process by default. A subscriber
+of `log` must not write to the log itself.
 
 > [!WARNING]
 > Reports carry raw values: a query's parameters, the context of a log entry, a request's headers and input, the error itself.
