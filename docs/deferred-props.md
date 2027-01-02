@@ -370,6 +370,20 @@ and the `failure` of the last reload. `reload({ query, only, except, reset })` a
 checked against the route's query schema. A link inside an island navigates the page. `<Head>` inside an island throws in
 development and renders nothing in production, because the page owns the head.
 
+A form inside an island, or beside one, sends a visit of the page. When a form with a method other than `GET` brings the same page
+back, the page keeps its state, and an island that has loaded keeps showing what it had. Give a form whose answer changes an island
+`preserveState={false}`:
+
+```tsx
+<Form route="notes.archive" params={{ note: note.id }} preserveState={false}>
+  <button>Archive</button>
+</Form>
+```
+
+The page then mounts anew, and the islands in its view load again. What the user typed elsewhere on the page is lost, and a form with a
+[guard](forms.md#unsaved-changes) asks first. Inside the island, you can keep the page and reload only the island: send an
+[action](actions.md#in-a-dialog-or-an-island) with `reload: island.reloading()`. It needs JavaScript.
+
 ### How islands load
 
 On a first visit, the server runs each island's route while the page streams, in the same process, with its own middleware and

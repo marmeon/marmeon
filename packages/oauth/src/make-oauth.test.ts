@@ -129,6 +129,18 @@ describe('make:oauth', () => {
     );
   });
 
+  it('writes forms that load the panel again where their answer can change it', async () => {
+    const root = blankApp();
+
+    expect(await new MakeOAuthCommand().handle(fakeInput(root).input)).toBe(0);
+    const panel = readFileSync(join(root, 'modules/oauth/views/ConnectedAccounts.tsx'), 'utf8');
+    const buttons = readFileSync(join(root, 'modules/oauth/views/ConfirmButtons.tsx'), 'utf8');
+
+    expect(panel).toMatch(/<Form\s[^>]*route="oauth\.unlink"[^>]*\spreserveState=\{false\}/);
+    expect(panel).toMatch(/<Form\s[^>]*route="oauth\.confirm"[^>]*\spreserveState=\{false\}/);
+    expect(buttons).toMatch(/<Form\s[^>]*route="oauth\.confirm"[^>]*\spreserveState=\{false\}/);
+  });
+
   it('leaves every other file of the app byte for byte as it was', async () => {
     const root = blankApp();
 

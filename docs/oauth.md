@@ -1082,7 +1082,12 @@ import { Island } from '@marmeon/react';
 <Island route="oauth.accounts" fallback={<p aria-busy="true">…</p>} />
 ```
 
-The buttons are forms that post to `oauth.link`, `oauth.unlink`, `oauth.confirm` and `oauth.confirm-password`, so they work without JavaScript. `oauth.confirm-options` has only the buttons
+The buttons are forms that post to `oauth.link`, `oauth.unlink`, `oauth.confirm` and `oauth.confirm-password`, so they work without JavaScript.
+With JavaScript, removing an account or confirming can bring the same page back. That page then mounts anew, and a panel in
+its view shows the accounts as they are now. What the user typed in another form of the page is lost. A form with a
+[guard](forms.md#unsaved-changes) asks first.
+
+`oauth.confirm-options` has only the buttons
 that confirm, one per connected provider that can; put it beside the password form of your confirmation page:
 
 ```tsx title="modules/auth/views/ConfirmPassword.tsx"
