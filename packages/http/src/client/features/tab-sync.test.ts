@@ -395,6 +395,22 @@ describe('tab sync — navigator.use(tabSync)', () => {
     await expectAsBefore(tab, 'e2');
   });
 
+  it('the answer about a failed write’s epoch comes after a page of a newer epoch landed: it is dropped', async () => {
+    const tab = await keptTab();
+    let answer!: () => void;
+    const held = new Promise<void>((done) => (answer = done));
+
+    await tab.fail('guest', 'e1', async () => (await held, Response.json({ epoch: 'e1' })));
+    expect(sessionQuestions(tab.b.win)).toHaveLength(1);
+    tab.server.epoch = 'e2';
+    await tab.b.navigator.reload({ only: ['secret'] });
+    await quiet();
+    tab.clear();
+    answer();
+    await quiet();
+    await expectAsBefore(tab, 'e2');
+  });
+
   it.each([
     ['offline', () => Promise.reject(new TypeError('offline'))],
     ['with a 500', () => new Response('Server Error', { status: 500 })],

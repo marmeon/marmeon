@@ -189,6 +189,8 @@ export const tabSync = /* @__PURE__ */ defineFeature(
       if (!current.checking || current.why === 'self') current.why = origin;
 
       return (current.checking ??= (async () => {
+        const asked = current.known;
+
         try {
           const response = await win.fetch(SESSION_PATH, { headers: { accept: 'application/json' }, cache: 'no-store' });
           const next: unknown = response.ok ? ((await response.json()) as { epoch?: unknown }).epoch : undefined;
@@ -196,8 +198,9 @@ export const tabSync = /* @__PURE__ */ defineFeature(
           if (typeof next !== 'string' || !EPOCH.test(next) || next === state().known || host.left) return;
           const why = state().why!;
 
-          if (why === 'self') keep(next);
-          else change(next, why);
+          if (why !== 'self') change(next, why);
+          // A page of another epoch landed meanwhile: it is the newer news, this answer may be older than it.
+          else if (state().known === asked) keep(next);
         } catch {
           // Offline, or the server is away: the tab asks again when it becomes visible next.
         } finally {
