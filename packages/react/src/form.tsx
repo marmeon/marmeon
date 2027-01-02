@@ -466,10 +466,22 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
 
     if (!form || !remember || !store?.has(rememberKey)) return;
     const kept = store.get(rememberKey) as KeptEntries;
+    // Rows may have moved while another page was shown: one that has another id by now keeps what the page shows.
+    const now = formEntries(form);
+    const otherRows = Array.from(form.elements as unknown as ArrayLike<HTMLInputElement>)
+      .filter(
+        ({ type, name }) =>
+          type === 'hidden' &&
+          name.endsWith('][id]') &&
+          kept.names.includes(name) &&
+          !sameEntries(entriesOf(kept.entries, name), entriesOf(now, name)),
+      )
+      .map(({ name }) => name.slice(0, -'[id]'.length));
+    const names = kept.names.filter((name) => !otherRows.some((row) => name.startsWith(row)));
 
     // Restored input is an edit: a `<select>` keeps the start it had before.
     const restored = Array.from(form.elements)
-      .filter((control) => control.matches('select') && kept.names.includes((control as HTMLSelectElement).name))
+      .filter((control) => control.matches('select') && names.includes((control as HTMLSelectElement).name))
       .map((select) => {
         // Edited before this effect ran again (StrictMode, `<Activity>`): it stays edited.
         const edited = touched.current.has(select);
@@ -479,7 +491,7 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
         return [select, JSON.stringify(shownOf(select)), edited] as const;
       });
 
-    restoreFormEntries(form, kept.entries, kept.names);
+    restoreFormEntries(form, kept.entries, names);
     for (const [select, shown, edited] of restored)
       if (!edited && JSON.stringify(shownOf(select)) === shown) touched.current.delete(select);
     setErrors(errorRecord(Object.entries(kept.errors)));
@@ -487,6 +499,7 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once, when the form mounts in its entry: `remember` and `measure` are read then, not followed
   }, [store, rememberKey]);
   const neverNames = useRef(new Set<string>());
+  const neverControls = useRef(new WeakSet<Element>());
   const keep = useCallback(
     (nextErrors: Partial<Record<string, string>>) => {
       const form = element.current;
@@ -494,7 +507,7 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
       if (!form || !remember || !store) return;
       // A control that says what it holds (a password, a one-time code, a card detail) counts, whatever its name; only a card
       // detail can be let in, by name, with `include`. A name stays one it has been: a show-password toggle that turns the field
-      // into plain text does not let it in.
+      // into plain text does not let it in, nor does a page that moves its row to another name.
       const never = neverNames.current;
       const card = new Set<string>();
       const controls = Array.from(form.elements as unknown as ArrayLike<HTMLInputElement>);
@@ -502,7 +515,9 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
       for (const control of controls) {
         const kind = sensitiveControl(control);
 
-        if (kind) (kind === 'never' ? never : card).add(control.name);
+        if (kind === 'never') neverControls.current.add(control);
+        else if (kind) card.add(control.name);
+        if (neverControls.current.has(control)) never.add(control.name);
       }
 
       // What the controls say about themselves is noted now, before a toggle can change it; the rest is read when the rules that
@@ -526,6 +541,11 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
   );
 
   useEffect(() => keep(errors), [keep, errors]);
+  // A page can move a list's rows without any input, so an entry follows every commit. None is made here: a page that only
+  // changes values left nothing to keep.
+  useEffect(() => {
+    if (store?.has(rememberKey)) keep(errors);
+  });
 
   // Saved: the form starts over at what it shows once the request is over (fields disabled meanwhile are back), values the answer's
   // page, `onSuccess` or `onFinish` set included. A field edited while the request was under way was not sent: it starts at what

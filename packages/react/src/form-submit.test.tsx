@@ -20,10 +20,11 @@ import { MarmeonApp, usePage, useRouter } from './app.tsx';
 import { ConfirmDialog } from './confirm.tsx';
 import { Form } from './form.tsx';
 import { Link } from './link.tsx';
+import { useRememberStore } from './remember.ts';
 import { resolveModulePages, type Layout, type LayoutProps, type PageComponent } from './pages.ts';
 import { useBlocker, useGuard } from './state.ts';
 import { until } from './test-helpers/settle.ts';
-import { usePendingSubmissions } from './use-action.ts';
+import { useAction, usePendingSubmissions } from './use-action.ts';
 import { useForm } from './use-form.ts';
 
 const HISTORY = [await loadHistoryFallback()];
@@ -867,6 +868,90 @@ function PolledRows({
   );
 }
 
+/** A password field with a toggle that shows it as text. */
+function Word({ name, id }: { name: string; id: string }) {
+  const [shown, setShown] = useState(false);
+
+  return (
+    <>
+      <input type={shown ? 'text' : 'password'} name={name} data-testid={`word-${id}`} />
+      <button type="button" data-testid={`show-${id}`} onClick={() => setShown(!shown)} />
+    </>
+  );
+}
+
+/** Where the entry of `KeptRows` is looked up. */
+let entries: { has(key: string): boolean } | undefined;
+
+function EntryProbe() {
+  entries = useRememberStore('').store;
+
+  return null;
+}
+
+/**
+ * Remembered rows, named by position and keyed by their id, which each sends in a hidden field (`ids`: in a visible one, in
+ * none, or in one outside the form element).
+ */
+function KeptRows({
+  rows,
+  ids = 'hidden',
+  as,
+  version,
+  stamp,
+}: {
+  rows: string[];
+  ids?: 'hidden' | 'visible' | 'none' | 'outside';
+  as?: 'function';
+  version?: string;
+  stamp?: number;
+}) {
+  const router = useRouter();
+  const update = useAction('item.update');
+  const idField = (id: string, index: number) => (
+    <input
+      type={ids === 'visible' ? 'text' : 'hidden'}
+      form={ids === 'outside' ? 'kept' : undefined}
+      name={`rows[${index}][id]`}
+      defaultValue={id}
+      data-testid={`id-${id}`}
+    />
+  );
+  const fields = (
+    <>
+      <input name="note" defaultValue="n" data-testid="note" />
+      {version !== undefined && <input type="hidden" name="version" value={version} data-testid="version" />}
+      {rows.map((id, index) => (
+        <p key={id}>
+          {(ids === 'hidden' || ids === 'visible') && idField(id, index)}
+          <input type="checkbox" name={`rows[${index}][done]`} data-testid={`row-${id}`} />
+          <input name={`rows[${index}][links][0][url]`} defaultValue="" data-testid={`url-${id}`} />
+          <Word id={id} name={`rows[${index}][word]`} />
+        </p>
+      ))}
+      <EntryProbe />
+      <p data-testid="stamp">{stamp}</p>
+      <button type="button" data-testid="poll" onClick={() => void router.reload({ async: true })} />
+      <button
+        type="button"
+        data-testid="act"
+        onClick={() => void update.submit({ params: { id: 1 }, reload: router.reloading() } as never)}
+      />
+      <button type="submit" data-testid="save" />
+    </>
+  );
+
+  return (
+    <>
+      {ids === 'outside' && rows.map((id, index) => <span key={id}>{idField(id, index)}</span>)}
+      <Form route="profile.update" id="kept" remember data-testid="form" {...callbacks}>
+        {as === 'function' ? () => fields : fields}
+      </Form>
+      <Aside />
+    </>
+  );
+}
+
 function Create({ name }: { name: string }) {
   return (
     <Form route="profile.update" guard resetOnSuccess data-testid="form" {...callbacks}>
@@ -1232,6 +1317,7 @@ const pages: Record<string, PageComponent> = {
   Rows,
   PortalRows,
   PolledRows,
+  KeptRows,
   Kinds,
   Late,
   Remounts,
@@ -3663,6 +3749,169 @@ describe('a <Form> before its first save', () => {
       expect(value('field')).toBe('a');
       expectUnsaved();
     });
+  });
+});
+
+describe('the rows of a <Form remember>', () => {
+  let stamps = 0;
+  const rowsPage = (rows: string[], props: Record<string, unknown> = {}) => page('KeptRows', { rows, ...props });
+  const checked = (id: string) => ($(id) as HTMLInputElement).checked;
+  const kept = () => entries!.has('form:profile.update');
+  /** The first write waits for the chunk with the rules for sensitive names. */
+  const written = () => until(() => expect(kept()).toBe(true));
+  const poll = async (rows: string[], props: Record<string, unknown> = {}) => {
+    const before = server.length;
+    const stamp = ++stamps;
+
+    await click('poll');
+    await until(() => expect(server).toHaveLength(before + 1));
+    await act(async () => server[before]!.answer(json(rowsPage(rows, { ...props, stamp }))));
+    await until(() => expect($('stamp').textContent).toBe(String(stamp)));
+  };
+  const leave = async () => {
+    const before = server.length;
+
+    await click('leave');
+    await until(() => expect(server).toHaveLength(before + 1));
+    await act(async () => server[before]!.answer(json({ ...page('People'), url: '/people' })));
+    await until(() => expect($('people')).not.toBeNull());
+  };
+  const back = async () => {
+    await act(async () => history.back());
+    await until(() => expect($('note')).not.toBeNull());
+  };
+  const leaveAndReturn = async () => {
+    await leave();
+    await back();
+  };
+  /** An action reloads the page: its reload is answered, with other rows, after the page was left. */
+  const reloadWhileAway = async (rows: string[], props: Record<string, unknown> = {}) => {
+    const before = server.length;
+
+    await click('act');
+    await until(() => expect(server).toHaveLength(before + 1));
+    await act(async () => server[before]!.answer(new Response('{}', { headers: { 'content-type': 'application/json' } })));
+    await until(() => expect(server).toHaveLength(before + 2));
+    await leave();
+    await act(async () => server[before + 1]!.answer(json(rowsPage(rows, props))));
+    await back();
+  };
+  const idValues = (...rows: string[]) => rows.map((id) => value(`id-${id}`));
+
+  it.each([
+    ['as elements, after a save', undefined, true],
+    ['as a render function, after a save', 'function', true],
+    ['as elements, before the first save', undefined, false],
+    ['as a render function, before the first save', 'function', false],
+  ])('restores an edit into its own row when a poll moved it and nothing was typed after (%s)', async (_case, as, saves) => {
+    await mount(rowsPage(['a', 'b'], { as }));
+    if (saves) {
+      await click('row-a');
+      await submit();
+      await answer(json(rowsPage(['a', 'b'], { as })));
+    }
+
+    await click('row-b');
+    await written();
+    await poll(['b', 'c'], { as });
+    await leaveAndReturn();
+    expect([checked('row-b'), checked('row-c')]).toEqual([true, false]);
+    expect(idValues('b', 'c')).toEqual(['b', 'c']);
+  });
+
+  it('remembers nothing when a poll changed only values', async () => {
+    await mount(rowsPage(['a'], { version: '1' }));
+    await submit();
+    await answer(json(rowsPage(['a'], { version: '1' })));
+    await poll(['a'], { version: '2' });
+    // Long enough for a first write.
+    await act(async () => void (await new Promise((resolve) => setTimeout(resolve, 20))));
+    expect(kept()).toBe(false);
+  });
+
+  it('keeps the page’s newer value beside remembered input', async () => {
+    await mount(rowsPage(['a'], { version: '1' }));
+    await type('note', 'q');
+    await written();
+    await poll(['a'], { version: '2' });
+    await leaveAndReturn();
+    expect([value('note'), value('version')]).toEqual(['q', '2']);
+  });
+
+  it('forgets an edit whose row a poll removed', async () => {
+    await mount(rowsPage(['a', 'b'], { ids: 'none' }));
+    await click('row-b');
+    await written();
+    await poll(['a'], { ids: 'none' });
+    expect(kept()).toBe(false);
+    await leaveAndReturn();
+    expect([checked('row-a'), dirty()]).toEqual([false, false]);
+  });
+
+  it('never remembers a password shown as text whose row moved', async () => {
+    const word = ['hunter', '2'].join('');
+
+    await mount(rowsPage(['b'], { ids: 'none' }));
+    await type('word-b', word);
+    await click('show-b');
+    await type('note', 'q');
+    await written();
+    await poll(['a', 'b'], { ids: 'none' });
+    await type('note', 'q2');
+    await leaveAndReturn();
+    expect([value('note'), value('word-a'), value('word-b')]).toEqual(['q2', '', '']);
+  });
+
+  it('restores nothing into a row with another id', async () => {
+    await mount(rowsPage(['a', 'b']));
+    await click('row-b');
+    await type('url-b', 'https://b.test');
+    await type('note', 'q');
+    await written();
+    await reloadWhileAway(['b', 'c']);
+    expect([checked('row-b'), checked('row-c'), value('url-b'), value('url-c')]).toEqual([false, false, '', '']);
+    expect(idValues('b', 'c')).toEqual(['b', 'c']);
+    expect(value('note')).toBe('q');
+  });
+
+  it('neither counts input it left out as unsaved nor keeps it', async () => {
+    await mount(rowsPage(['a', 'b']));
+    await click('row-b');
+    await written();
+    await reloadWhileAway(['b', 'c']);
+    expect([checked('row-c'), dirty(), kept()]).toEqual([false, false, false]);
+  });
+
+  it('restores nothing into a row whose id stands outside the form element', async () => {
+    await mount(rowsPage(['a', 'b'], { ids: 'outside' }));
+    await click('row-b');
+    await written();
+    await reloadWhileAway(['b', 'c'], { ids: 'outside' });
+    expect([checked('row-b'), checked('row-c')]).toEqual([false, false]);
+    expect(idValues('b', 'c')).toEqual(['b', 'c']);
+  });
+
+  it.each([
+    ['an id', ['a', 'b']],
+    ['an empty id, as of a new row', ['a', '']],
+  ])('restores a row whose id is the same (%s)', async (_case, rows) => {
+    const edited = rows[1]!;
+
+    await mount(rowsPage(rows));
+    await click(`row-${edited}`);
+    await type(`url-${edited}`, 'https://b.test');
+    await written();
+    await reloadWhileAway(rows);
+    expect([checked(`row-${edited}`), value(`url-${edited}`)]).toEqual([true, 'https://b.test']);
+  });
+
+  it('restores a row whose visible id field was changed', async () => {
+    await mount(rowsPage(['a'], { ids: 'visible' }));
+    await type('id-a', 'z');
+    await click('row-a');
+    await written();
+    await reloadWhileAway(['a'], { ids: 'visible' });
+    expect([value('id-a'), checked('row-a')]).toEqual(['z', true]);
   });
 });
 

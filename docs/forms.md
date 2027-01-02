@@ -617,6 +617,12 @@ its name; `include` does not change that. Fields named like a token, a secret, a
 even if a show-password toggle makes it plain text. A zip, postal, language, currency or promo code is kept. What is left out comes back from the initial data, at any depth: a nested `account.password` is its initial value again (usually `''`) while `account.email` keeps what was typed, and the password is not dirty. A list comes back as it was kept: a file in it is gone, and a left-out field of an item in it is missing — read such a field with a fallback, or keep the list's items free of passwords and files. Remembered input in the browser keeps this fixed list; the names you add with `redact.keys` reach the server's flashed input only. `<Form remember>` works the same way, and a form by
 controller takes a key: `useForm<StoreNoteController>(initial, { remember: 'new-note' })`.
 
+`<Form remember>` keeps a list's fields by their position (`links[0][url]`). While the form is on screen, its remembered
+input follows rows that a new page moves. Rows can also move while another page is shown, for example when an
+[action](actions.md#reloading-after-an-action) reloads the list after the user left. Send each row's id in a hidden field named
+`id` (`links[0][id]`): a row that now has another id keeps what the page shows. Without an id, the form cannot tell the rows
+apart and can restore an edit into another row.
+
 ## Asking first
 
 `<Form confirm>` asks before it sends, through the app's dialog:
