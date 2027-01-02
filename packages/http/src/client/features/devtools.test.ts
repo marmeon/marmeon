@@ -216,6 +216,58 @@ describe('the devtools data feature — every request of the client core, by kin
     expect(last(api)).toMatchObject({ kind: 'restore', url: '/login' });
   });
 
+  it('an action answered like a turned-away write leaves a later request of that address what it is', async () => {
+    const { api, navigator, win } = tab();
+
+    await withActions(navigator).action('/guarded', { method: 'put' });
+    await settle();
+    await win.fetch('/login', { headers: { [PAGE_HEADER]: PROTOCOL_VERSION } });
+    await settle();
+    expect(last(api)).toMatchObject({ kind: 'restore', url: '/login' });
+  });
+
+  it('a turned-away upload over XHR: the request for its page has the visit’s kind and name', async () => {
+    const { api, navigator, win } = tab();
+
+    win.XMLHttpRequest = class extends EventTarget {
+      readonly upload = new EventTarget();
+      readonly status = 204;
+      readonly statusText = '';
+      readonly responseText = '';
+      responseURL = '';
+      open(_method: string, url: string) {
+        this.responseURL = url;
+      }
+
+      setRequestHeader() {}
+      getAllResponseHeaders() {
+        return `${TURNED_AWAY_HEADER}: 1\r\n${ACTION_REDIRECT_HEADER}: /login\r\n`;
+      }
+
+      abort() {}
+      send() {
+        this.dispatchEvent(new Event('load'));
+      }
+    } as never;
+    const data = new FormData();
+
+    data.append('avatar', new Blob(['x']), 'x.png');
+    await navigator.visit('/guarded', { method: 'post', data, name: 'avatar', onProgress: () => {} });
+    await settle();
+    expect(last(api)).toMatchObject({ kind: 'visit', method: 'GET', url: '/login', name: 'avatar', outcome: 'ok' });
+  });
+
+  it('two turned-away writes to one address keep their own names', async () => {
+    const { api, navigator } = tab();
+
+    await Promise.all(['first', 'second'].map((name) => navigator.visit('/guarded', { method: 'put', async: true, name })));
+    await settle();
+    expect(api.timeline.filter((entry) => entry.method === 'GET').map((entry) => [entry.kind, entry.name])).toEqual([
+      ['background', 'first'],
+      ['background', 'second'],
+    ]);
+  });
+
   it('a postponed new build (409 version, kept): its request shows the reload and why — the document stays', async () => {
     const { api, navigator } = tab();
 

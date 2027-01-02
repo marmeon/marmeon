@@ -233,7 +233,7 @@ const probeVisit = (url: string): PendingVisit => ({
   url,
   partial: false,
   takes: true,
-  turnedAway: false,
+  turnedAway: undefined,
 });
 
 /**

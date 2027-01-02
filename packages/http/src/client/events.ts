@@ -53,9 +53,9 @@ export type VisitError =
 
 /**
  * The events of a visit, in order: `start`, `progress` (uploads), then one of `success`, `error`, `exception` or
- * `cancel`, and always `finish`. A write a middleware turned away (signed out, say) never fires `success`: when the page it
- * was sent to lands without errors, no outcome event fires; `error`, `exception` and `cancel` fire as for any visit. Back/Forward to a page that is not in memory
- * and loading deferred props report `start`, `exception`/`cancel` and `finish` only (they are no visits of the
+ * `cancel`, and always `finish`. A write a middleware turned away (signed out, say) never fires `success`; `error` only
+ * when the page it was sent to carries a validation message, `exception` and `cancel` as for any visit. Back/Forward to a page
+ * that is not in memory and loading deferred props report `start`, `exception`/`cancel` and `finish` only (they are no visits of the
  * app's own); an `async` visit of the app (a poll) reports all of them. Prefetches report nothing.
  */
 export interface VisitEvents {

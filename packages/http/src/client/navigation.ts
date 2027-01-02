@@ -894,7 +894,7 @@ export class Navigator {
       url: '',
       partial: partial !== undefined,
       takes: false,
-      turnedAway: false,
+      turnedAway: undefined,
     };
 
     // Its own confirmation first — the core asks, whatever features are attached: a no sends nothing.
@@ -1016,7 +1016,7 @@ export class Navigator {
           const followed = address !== undefined && !signal.aborted;
 
           if (followed) {
-            pending.turnedAway = true;
+            pending.turnedAway = address;
             response = await this.#send(address, {
               method: 'get',
               headers: { ...shared, ...(pending.layer ? { [REGION_HEADER]: 'layer' } : {}) },
