@@ -5,8 +5,8 @@ import { ErrorPage } from './error-page.tsx';
 import { viewName, type ErrorFallback, type PageComponent, type ResolvePage } from './pages.ts';
 
 /*
- * What a failure shows — a chunk of its own (like the layers): `fallbacks.tsx` loads it when the server answers a visit
- * with a 5xx or a page throws while rendering, never with the first download (the notice for an unreachable server stays there:
+ * What a failure shows — a chunk of its own (like the layers): `fallbacks.tsx` loads it when the server's answer is a
+ * failed visit or a page throws while rendering, never with the first download (the notice for an unreachable server stays there:
  * offline, no chunk loads). Its look: classes of `@marmeon/react/styles.css`, no inline style.
  */
 
@@ -77,8 +77,9 @@ export function LayoutErrorFallback({
 }
 
 /**
- * A 5xx, or a form's answer that is no page, over the page (which stays, with whatever was typed into it): the server's error page in a dialog — with the exception in
- * debug mode (development), else just status and title. Plain HTML from something in front of the server goes into a sandboxed frame.
+ * A 5xx, a write the server refused, or a form's answer that is no page, over the page (which stays, with whatever was typed
+ * into it): the server's error page in a dialog — with the exception in debug mode (development, 5xx only), else status, title
+ * and message. Plain HTML from something in front of the server goes into a sandboxed frame.
  */
 export function ServerFailure({
   failure,
@@ -98,12 +99,13 @@ export function ServerFailure({
   }, [failure]);
 
   const { page, html, status } = failure;
+  const label = status >= 500 ? `Server error ${status}` : `Error ${status}`;
 
   return (
     <dialog
       ref={dialog}
       data-marmeon-failure="server"
-      aria-label={`Server error ${status}`}
+      aria-label={label}
       onClose={onDismiss}
       className="marmeon-failure marmeon-failure--server"
     >
@@ -116,7 +118,7 @@ export function ServerFailure({
         <LazyPage resolve={resolve} name={viewName(resolve, page.component, page.props)} props={page.props} />
       ) : html ? (
         // No scripts, no access to this origin: the answer is shown, never run.
-        <iframe sandbox="" srcDoc={html} title={`Server error ${status}`} className="marmeon-failure__frame" />
+        <iframe sandbox="" srcDoc={html} title={label} className="marmeon-failure__frame" />
       ) : (
         <ErrorPage status={status} title="Server Error" message="Server Error" exception={null} />
       )}

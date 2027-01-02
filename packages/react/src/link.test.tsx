@@ -1,13 +1,14 @@
 // @vitest-environment happy-dom
 // @vitest-environment-options { "url": "https://app.test/a" }
 import { loadHistoryFallback } from '@marmeon/http/client/adapter';
-import { PAGE_HEADER, type PageObject, PROTOCOL_VERSION } from '@marmeon/http/protocol';
-import { act } from 'react';
+import { ERROR_HEADER, PAGE_HEADER, type PageObject, PROTOCOL_VERSION } from '@marmeon/http/protocol';
+import { act, useEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MarmeonApp } from './app.tsx';
+import { MarmeonApp, useRouter } from './app.tsx';
 import { Link } from './link.tsx';
 import { resolveModulePages, type PageComponent } from './pages.ts';
+import { until } from './test-helpers/settle.ts';
 
 // happy-dom has no Navigation API: the History fallback — as createMarmeonApp loads it in such a browser.
 const HISTORY = [await loadHistoryFallback()];
@@ -58,7 +59,21 @@ function Many() {
   );
 }
 
-const pages: Record<string, PageComponent> = { Links, Empty, Many };
+const successes: string[] = [];
+
+function Poster() {
+  const router = useRouter();
+
+  useEffect(() => router.on('success', (page) => void successes.push(page.component)), [router]);
+
+  return (
+    <Link href="/archive" method="post" data-testid="archive">
+      Archive
+    </Link>
+  );
+}
+
+const pages: Record<string, PageComponent> = { Links, Empty, Many, Poster };
 const resolve = resolveModulePages(
   Object.fromEntries(
     Object.entries(pages).map(([name, page]) => [`/modules/app/views/${name}.tsx`, async () => ({ default: page })]),
@@ -199,5 +214,33 @@ describe('<Link prefetch="viewport">', () => {
     await wait(1500);
     expect(requests).toHaveLength(20);
     expect(most).toBe(2);
+  });
+});
+
+describe('<Link method>', () => {
+  it('stays on the page for a refused write, shows the error page over it and reports no success', async () => {
+    const refusal: PageObject = {
+      component: 'system/errors/Error',
+      props: { status: 403, title: 'Forbidden', message: 'Refused.', exception: null },
+      url: '/archive',
+      version: null,
+    };
+
+    vi.mocked(window.fetch).mockImplementation(
+      async () =>
+        new Response(JSON.stringify(refusal), {
+          status: 403,
+          headers: { [PAGE_HEADER]: PROTOCOL_VERSION, [ERROR_HEADER]: '1' },
+        }),
+    );
+    successes.length = 0;
+    await mount(page('Poster', '/a'));
+    await act(async () => ($('archive') as HTMLElement).click());
+    await until(() =>
+      expect(container.querySelector('dialog[data-marmeon-failure="server"]')?.textContent).toContain('Forbidden'),
+    );
+    expect($('archive')).not.toBeNull();
+    expect(location.pathname).toBe('/a');
+    expect(successes).toEqual([]);
   });
 });

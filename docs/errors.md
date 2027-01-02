@@ -113,7 +113,8 @@ status still shows `system/errors/Error` (or the built-in page). The view takes 
 there are no patterns such as `4xx`. The server and the browser choose alike, so the page hydrates, and the page object still
 says `system/errors/Error`: tests and `PageInfo.component` see no change. What follows the view's name does change: the default layout
 of your app, `layout(name)`, is asked with `system/errors/404`, not with `system/errors/Error`. The same goes for an error while a page renders
-(status 500, `system/errors/500`) and for the dialog that shows a 5xx over the page.
+(status 500, `system/errors/500`) and for the dialog that shows a failed visit over the page. In that dialog your view renders
+without its layout.
 
 ## Results
 
@@ -548,13 +549,14 @@ What the browser does when something fails:
 - **An error while a page renders** shows the app's `system/errors/Error` page (or `system/errors/500`, if there is one) inside its layouts, with details in development only. A
   layout that throws shows the page without layouts. The next visit tries again. A layout with `error` shows the failure of what
   is below it itself, inside the layout, with a `retry()` for a button: [When a page fails](pages.md#when-a-page-fails).
-- **A failed visit** keeps the page and whatever was typed into it: offline, a 5xx, or an answer to a form that is no page (a
-  proxy's 413 or 429, a JSON error). A server that cannot be reached shows a notice, and a 5xx or such an answer shows the
-  server's error in a dialog over the page.
+- **A failed visit** keeps the page and whatever was typed into it: offline, a 5xx, a write the server refused with its
+  error page (403, 404, 419, 429 …), or an answer to a form that is no page (a proxy's 413 or 429, a JSON error). A server
+  that cannot be reached shows a notice. Everything else shows the server's error in a dialog over the page. A `GET` visit
+  that ends on an error page with a 4xx status shows it as the page.
 - **An island** fails on its own and shows its error, while the rest of the page stays.
 
-The code that shows a failure loads when a failure happens, never with the first download. When it cannot load, a 5xx shows the
-notice of an unreachable server, and a page that threw shows nothing in its place: a failure never takes the app down.
+The code that shows a failure loads when a failure happens, never with the first download. When it cannot load, a failed answer of the server
+shows the notice of an unreachable server, and a page that threw shows nothing in its place: a failure never takes the app down.
 
 ### Error codes
 

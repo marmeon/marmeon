@@ -164,9 +164,15 @@ A validation error on the server sends the browser back with the errors and the 
 [validation](validation.md#from-schema-to-handler) page explains. The first message of each field lands in `form.errors`.
 The errors and the input wait for the page of that submit (for five minutes at most), so a prefetch or another tab in between neither takes nor shows them.
 
-A request that fails, because the server cannot be reached or answers with a server error, leaves the page and everything typed
-in place. The app shows the failure over the page, which the [error handling](errors.md#errors-in-the-browser) page describes, and
-`onException` in the submit options hears it.
+A request that fails leaves the page and everything typed in place: the server cannot be reached, answers with a server error,
+or refuses the write with its error page (403, 404, 419, 429 …). `onSuccess` does not run. The app shows the failure over the
+page, which the [error handling](errors.md#errors-in-the-browser) page describes. `onException` in the submit options hears it,
+and gets the `status` and the error `page` when the server answered with one. `<Form>` has no `onException` prop: listen with
+`router.on('exception', …)` of [`useRouter()`](navigation.md#visiting-from-code), which hears every visit.
+
+A page your controller returns with a 4xx status and without errors counts as a success, so throw with
+[`abort()`](errors.md#throwing-http-errors) when nothing was saved. A redirect counts as a success too: `authenticate()` redirects a
+signed-out user to the login page, and `onSuccess` runs although nothing was saved.
 
 ### Forms by controller
 
