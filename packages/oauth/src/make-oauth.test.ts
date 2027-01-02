@@ -121,7 +121,7 @@ describe('make:oauth', () => {
     expect(await new MakeOAuthCommand().handle(fakeInput(root).input)).toBe(0);
     const view = readFileSync(join(root, 'modules/oauth/views/ConnectedAccounts.tsx'), 'utf8');
 
-    expect(view).toContain('<Form route="oauth.confirm-password"');
+    expect(view).toContain('<Form route="oauth.confirm-password" preserveState={false}>');
     expect(view).not.toContain('<a ');
     // Without `returnToReferer` the form's request remembers no page, and the confirmation does not come back to the panel.
     expect(readFileSync(join(root, 'modules/oauth/routes.ts'), 'utf8')).toMatch(
