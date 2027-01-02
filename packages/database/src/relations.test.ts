@@ -1,6 +1,6 @@
 import type { Application, ModuleDefinition } from '@marmeon/core';
 import { afterAll, beforeAll, describe, expect, expectTypeOf, it } from 'vitest';
-import { drivers, freshConnections } from './__fixtures__/databases.ts';
+import { drivers, freshConnections, unfresh } from './__fixtures__/databases.ts';
 import type { FixtureTables } from './__fixtures__/tables.ts';
 import { Migrator, paginate, type Connections, type Json, type QueryEvent } from './index.ts';
 import { joinKeys } from './relation-keys.ts';
@@ -260,6 +260,663 @@ describe.each(drivers)('relations on %s', (driver) => {
       .execute();
 
     expect(Object.keys(user!.articles[0]!).sort()).toEqual(['content', 'id', 'published_at', 'slug', 'title', 'user_id']);
+  });
+
+  // MySQL resolves a name in a nested query against the select list around it: a bare outer column there would be the row before's.
+  describe('an outer column selected in a callback', () => {
+    const owners: number[] = [];
+    const relation = { table: 'articles', foreignKey: 'user_id' } as const;
+    // The oldest title of the outer row's user, read through the outer column.
+    const first = (eb: any, column: any = 'users.id') =>
+      eb
+        .selectFrom('articles as own')
+        .whereRef('own.user_id', '=', column)
+        .select((inner: any) => inner.fn.min('own.title').as('oldest'))
+        .as('first');
+
+    beforeAll(async () => {
+      await sql`alter table users add column "na-#me" varchar(20)`.execute(db);
+      for (const [name, is_admin, balance, born_on, titles] of [
+        ['Own A', true, '12.50', '1990-01-01', ['a1', 'a2']],
+        ['Own B', false, '3.10', '1991-01-01', ['b1']],
+        ['Own C', true, '0.00', '1992-01-01', ['c1']],
+      ] as const) {
+        const email = `${name.replace(' ', '-')}@example.com`;
+        const id = await insert('users', { name, email, is_admin, balance, born_on });
+
+        owners.push(id);
+        for (const title of titles) await insert('articles', { user_id: id, title });
+        await sql`update users set "na-#me" = ${titles[0]} where id = ${id}`.execute(db);
+      }
+    });
+    afterAll(async () => {
+      await db.deleteFrom('articles').where('user_id', 'in', owners).execute();
+      await db.deleteFrom('users').where('id', 'in', owners).execute();
+      await sql`alter table users drop column "na-#me"`.execute(db);
+    });
+
+    const query = (callback: (q: any) => any, from: Kysely<any> = db as Kysely<any>) =>
+      from
+        .selectFrom('users')
+        .select('users.id')
+        .where('users.id', 'in', owners)
+        .orderBy('users.id')
+        .withRelation('articles', relation, callback);
+    const load = async (callback: (q: any) => any, from?: Kysely<any>): Promise<unknown[]> =>
+      (await query(callback, from).execute()).map((user: any) => user.articles);
+    // What each user's list holds, `row` making one entry from a title and the place of its user.
+    const lists = (row: (title: string, owner: number) => object) =>
+      [['a1', 'a2'], ['b1'], ['c1']].map((titles, owner) => titles.map((title) => row(title, owner)));
+    const oldest = ['a1', 'b1', 'c1'];
+    const own = () => lists((title, i) => ({ title, owner: owners[i], first: oldest[i] }));
+    const reading = (q: any) => q.select((eb: any) => ['articles.title', 'users.id as owner', first(eb)]).orderBy('articles.id');
+    const siblings = (s: any) => s.select('articles.title').whereRef('articles.user_id', '=', 'users.id').orderBy('articles.id');
+    const same = { table: 'articles', foreignKey: 'user_id', localKey: 'user_id' } as const;
+
+    it('gives each row its own data where the callback selects an outer column and reads it again', async () => {
+      expect(await load(reading)).toEqual(own());
+    });
+
+    it('gives a nested relation the rows of the outer row its condition names', async () => {
+      const loaded = await load((q) =>
+        q.select(['articles.title', 'users.id as owner']).withRelation('siblings', same, siblings).orderBy('articles.id'),
+      );
+      const titles = [['a1', 'a2'], ['b1'], ['c1']];
+
+      expect(loaded).toEqual(
+        lists((title, i) => ({ title, owner: owners[i], siblings: titles[i]!.map((sibling) => ({ title: sibling })) })),
+      );
+    });
+
+    it('reads the outer row where the reader stands before the column', async () => {
+      const loaded = await load((q) =>
+        q.select((eb: any) => [first(eb), 'users.id as owner', 'articles.title']).orderBy('articles.id'),
+      );
+
+      expect(loaded).toEqual(own());
+    });
+
+    it('reads the outer row under distinct', async () => {
+      const loaded = await load((q) =>
+        q
+          .distinct()
+          .select((eb: any) => ['users.id as owner', 'articles.title', first(eb)])
+          .orderBy('articles.title'),
+      );
+
+      expect(loaded).toEqual(own());
+    });
+
+    it('keeps the key of an outer column without an alias', async () => {
+      const loaded = await load((q) =>
+        q
+          .select((eb: any) => [
+            'articles.title',
+            'users.name',
+            eb
+              .selectFrom('articles as own')
+              .innerJoin('users as writer', 'writer.id', 'own.user_id')
+              .whereRef('writer.name', '=', 'users.name')
+              .select((inner: any) => inner.fn.min('own.title').as('oldest'))
+              .as('first'),
+          ])
+          .orderBy('articles.id'),
+      );
+
+      expect(loaded).toEqual(lists((title, i) => ({ title, name: ['Own A', 'Own B', 'Own C'][i], first: oldest[i] })));
+    });
+
+    it('reads a row two levels up', async () => {
+      const loaded = await load((q) => q.select('articles.title').withRelation('siblings', same, reading).orderBy('articles.id'));
+      const inner = own();
+
+      expect(loaded).toEqual(lists((title, i) => ({ title, siblings: inner[i] })));
+    });
+
+    it.each([
+      ['sql.ref()', sql.ref('users.id')],
+      ['raw text', sql`users.id`],
+      ['raw text in parentheses', sql`( users.id )`],
+      ['raw text in double quotes', sql`"users"."id"`],
+      ['raw text with a comment', sql`users.id /* owner */`],
+      ['raw text with a line comment', sql`users.id -- owner`],
+      ['a scalar subquery in raw text', sql`(select users.id)`],
+      ['a scalar subquery of a column in parentheses', sql`(select (users.id))`],
+      ['sql.id()', sql.id('users', 'id')],
+    ])('reads the outer row where the column is written as %s', async (_label, column) => {
+      const loaded = await load((q) =>
+        q.select((eb: any) => ['articles.title', column.as('owner'), first(eb)]).orderBy('articles.id'),
+      );
+
+      expect(loaded).toEqual(own());
+    });
+
+    it('reads the row of an aliased outer table', async () => {
+      const users = await (db as Kysely<any>)
+        .selectFrom('users as u')
+        .select('u.id')
+        .where('u.id', 'in', owners)
+        .orderBy('u.id')
+        .withRelation('articles', relation, (q: any) =>
+          q.select((eb: any) => ['articles.title', 'u.id as owner', first(eb, 'u.id')]).orderBy('articles.id'),
+        )
+        .execute();
+
+      expect(users.map((user: any) => user.articles)).toEqual(own());
+    });
+
+    it('orders a relation by an outer column', async () => {
+      const byColumn = await load((q) => q.select('articles.title').orderBy('users.name').orderBy('articles.id'));
+      const byAlias = await load((q) =>
+        q.select(['articles.title', 'users.id as owner']).orderBy('owner').orderBy('articles.id'),
+      );
+
+      const inParentheses = await load((q) =>
+        q
+          .select('articles.title')
+          .orderBy((eb: any) => eb.parens(eb.ref('users.name')))
+          .orderBy('articles.id'),
+      );
+      const besideText = await load((q) => q.select('articles.title').orderBy('users.name').orderBy(sql.raw('articles.id asc')));
+
+      expect(inParentheses).toEqual(lists((title) => ({ title })));
+      expect(besideText).toEqual(lists((title) => ({ title })));
+      const byRaw = await load((q) =>
+        q
+          .select('articles.title')
+          .orderBy(sql`"users"."name"`)
+          .orderBy('articles.id'),
+      );
+
+      expect(byRaw).toEqual(lists((title) => ({ title })));
+      expect(byColumn).toEqual(lists((title) => ({ title })));
+      expect(byAlias).toEqual(lists((title, i) => ({ title, owner: owners[i] })));
+    });
+
+    it('keeps the types of a boolean and a decimal outer column it reads again', async () => {
+      const loaded = await load((q) =>
+        q
+          .select((eb: any) => [
+            'articles.title',
+            'users.is_admin',
+            'users.balance',
+            eb
+              .selectFrom('articles as own')
+              .whereRef('own.user_id', '=', 'users.id')
+              .where('users.is_admin', '=', true)
+              .where('users.balance', '>', '1')
+              .select((inner: any) => inner.fn.min('own.title').as('oldest'))
+              .as('first'),
+          ])
+          .orderBy('articles.id'),
+      );
+
+      expect(loaded).toEqual(
+        lists((title, i) => ({
+          title,
+          is_admin: [true, false, true][i],
+          balance: ['12.50', '3.10', '0.00'][i],
+          first: ['a1', null, null][i],
+        })),
+      );
+    });
+
+    it('reads the outer row before the schema is loaded', async () => {
+      const fresh = unfresh(connections);
+
+      try {
+        expect(await load(reading)).toEqual(own());
+      } finally {
+        fresh();
+      }
+    });
+
+    it('reads the outer row through the CamelCasePlugin', async () => {
+      const loaded = await load(
+        (q) =>
+          q
+            .select((eb: any) => [
+              'articles.title',
+              'users.bornOn',
+              eb
+                .selectFrom('articles as own')
+                .whereRef('own.userId', '=', 'users.id')
+                .where('users.bornOn', '>', '1990-12-31')
+                .select((inner: any) => inner.fn.min('own.title').as('oldest'))
+                .as('first'),
+            ])
+            .orderBy('articles.id'),
+        (db as Kysely<any>).withPlugin(new CamelCasePlugin()),
+      );
+
+      expect(loaded).toEqual(
+        lists((title, i) => ({ title, bornOn: ['1990-01-01', '1991-01-01', '1992-01-01'][i], first: [null, 'b1', 'c1'][i] })),
+      );
+    });
+
+    const withColumn = (column: (eb: any) => any) => (q: any) =>
+      q.select((eb: any) => ['articles.title', column(eb), first(eb)]).orderBy('articles.id');
+
+    it('reads the outer row where raw text ends in a comment without a line break', async () => {
+      // On Postgres `#` is an operator.
+      const column = driver === 'mysql' ? sql`users.id # owner` : sql`users.id -- owner`;
+
+      expect(await load(withColumn(() => column.as('owner')))).toEqual(own());
+    });
+
+    it('reads the outer row where the column is a reference in parentheses', async () => {
+      const loaded = await load(withColumn((eb) => eb.parens(eb.ref('users.id')).as('owner')));
+
+      expect(loaded).toEqual(own());
+    });
+
+    const withoutFrom = (eb: any) => (db as Kysely<any>).selectNoFrom(eb.ref('users.id').as('x'));
+
+    it.each([
+      ['a select without a from', (eb: any) => withoutFrom(eb).as('owner')],
+      ['a select without a from, with a limit', (eb: any) => withoutFrom(eb).limit(1).as('owner')],
+      ['such a select in raw parentheses', (eb: any) => sql`(${withoutFrom(eb).limit(1)})`.as('owner')],
+    ])('reads the outer row where the column is selected by %s', async (_label, column) => {
+      expect(await load(withColumn(column))).toEqual(own());
+    });
+
+    it('reads the outer row where raw text quotes a name that holds a comment sign', async () => {
+      const loaded = await load((q) =>
+        q
+          .select([
+            'articles.title',
+            sql`users."na-#me"`.as('owner'),
+            sql`(select min(own.title) from articles as own where own.title = users."na-#me")`.as('first'),
+          ])
+          .orderBy('articles.id'),
+      );
+
+      expect(loaded).toEqual(lists((title, i) => ({ title, owner: oldest[i], first: oldest[i] })));
+    });
+
+    it('reads the outer row where raw text names the column without its table', async () => {
+      const loaded = await load((q) =>
+        q
+          .select([
+            'articles.title',
+            sql`name`.as('owner'),
+            sql`(select min(own.title) from articles as own inner join users as writer on writer.id = own.user_id where writer.name = users.name)`.as(
+              'first',
+            ),
+          ])
+          .orderBy('articles.id'),
+      );
+
+      expect(loaded).toEqual(lists((title, i) => ({ title, owner: ['Own A', 'Own B', 'Own C'][i], first: oldest[i] })));
+    });
+
+    it.runIf(driver === 'mysql')('reads the outer row where raw text names the column with its schema', async () => {
+      const { rows } = await sql<{ name: string }>`select database() as name`.execute(db);
+      const loaded = await load(withColumn(() => sql.id(rows[0]!.name, 'users', 'id').as('owner')));
+
+      expect(loaded).toEqual(own());
+    });
+
+    it.each([
+      ['raw text in a condition', (eb: any) => eb.selectFrom('articles as own').where(sql<boolean>`own.user_id = users.id`)],
+      ['sql.id() in a condition', (eb: any) => eb.selectFrom('articles as own').where('own.user_id', '=', sql.id('users', 'id'))],
+    ])('reads the outer row where a query names the column by %s', async (_label, from) => {
+      const loaded = await load((q) =>
+        q
+          .select((eb: any) => [
+            'articles.title',
+            'users.id as owner',
+            from(eb)
+              .select((inner: any) => inner.fn.min('own.title').as('oldest'))
+              .as('first'),
+          ])
+          .orderBy('articles.id'),
+      );
+
+      expect(loaded).toEqual(own());
+    });
+
+    it.each([
+      ['plain text', () => sql`(select min(own.title) from articles as own where own.user_id = users.id)`],
+      ['sql.id()', () => sql`(select min(own.title) from articles as own where own.user_id = ${sql.id('users', 'id')})`],
+    ])('reads the outer row where a raw query names the column by %s', async (_label, reader) => {
+      const loaded = await load((q) =>
+        q.select(['articles.title', 'users.id as owner', reader().as('first')]).orderBy('articles.id'),
+      );
+
+      expect(loaded).toEqual(own());
+    });
+
+    it('reads the outer row where a raw query names a column that is no plain word', async () => {
+      const loaded = await load((q) =>
+        q
+          .select([
+            'articles.title',
+            'users.na-#me as owner',
+            sql`(select min(own.title) from articles as own where own.title = users."na-#me")`.as('first'),
+          ])
+          .orderBy('articles.id'),
+      );
+
+      expect(loaded).toEqual(lists((title, i) => ({ title, owner: oldest[i], first: oldest[i] })));
+    });
+
+    // SQLite takes `USERS` and `users` for one name.
+    it.runIf(driver === 'mysql')('tells an own source from an outer one by the case of its name', async () => {
+      const loaded = await load((q) =>
+        q
+          .select('articles.title')
+          .withRelation('siblings', same, (s: any) => reading(s.innerJoin('users as USERS', 'USERS.id', 'articles.user_id')))
+          .orderBy('articles.id'),
+      );
+      const inner = own();
+
+      expect(loaded).toEqual(lists((title, i) => ({ title, siblings: inner[i] })));
+    });
+
+    it('keeps nested relations beside a query as rows', async () => {
+      const loaded = await load((q) =>
+        q
+          .select((eb: any) => ['articles.title', first(eb)])
+          .withRelation('siblings', same, siblings)
+          .withRelation('by', { table: 'users', foreignKey: 'id', localKey: 'user_id', one: true }, (u: any) =>
+            u.select('users.name'),
+          )
+          .orderBy('articles.id'),
+      );
+      const titles = [['a1', 'a2'], ['b1'], ['c1']];
+
+      expect(loaded).toEqual(
+        lists((title, i) => ({
+          title,
+          first: oldest[i],
+          siblings: titles[i]!.map((sibling) => ({ title: sibling })),
+          by: { name: ['Own A', 'Own B', 'Own C'][i] },
+        })),
+      );
+    });
+
+    // `coalesce()` changes what MySQL writes into JSON for bit and binary columns, so not every selection is wrapped.
+    it('wraps a selection on MySQL only, and only where another selection may read it', () => {
+      const wrapped = /coalesce\([`"]users[`"]\.[`"]id[`"]\)/;
+      const compiled = (callback: (q: any) => any) => query(callback).compile().sql;
+
+      if (driver === 'mysql') expect(compiled(reading)).toMatch(wrapped);
+      else expect(compiled(reading)).not.toMatch(wrapped);
+      expect(compiled((q) => q.select(['articles.title', 'users.id as owner']))).not.toMatch(wrapped);
+      expect(
+        compiled((q) =>
+          q.select((eb: any) => [
+            'articles.title',
+            'users.id as owner',
+            eb.selectFrom('users as other').select('other.name').limit(1).as('any'),
+          ]),
+        ),
+      ).not.toMatch(wrapped);
+    });
+
+    const by = { table: 'users', foreignKey: 'id', localKey: 'user_id', one: true } as const;
+
+    it.runIf(driver === 'mysql')('leaves own columns and own raw expressions beside two nested relations as written', () => {
+      const { sql: compiled } = query((q) =>
+        q
+          .distinct()
+          .select([
+            'articles.title as name',
+            'articles.user_id',
+            sql`upper(articles.title)`.as('upper'),
+            sql`title`.as('bare'),
+            sql`articles.id /* own */`.as('number'),
+          ])
+          .withRelation('siblings', same, siblings)
+          .withRelation('others', same, siblings),
+      ).compile();
+
+      expect(compiled).toContain(
+        '`articles`.`title` as `name`, `articles`.`user_id`, upper(articles.title) as `upper`, title as `bare`, articles.id /* own */ as `number`, ',
+      );
+      // All three are the helper's, one per list.
+      expect(compiled.match(/coalesce\(json_arrayagg/g)).toHaveLength(3);
+      expect(compiled.match(/coalesce\(/g)).toHaveLength(3);
+    });
+
+    // Postgres compares no JSON, so it takes no `distinct` beside a relation.
+    it.runIf(driver !== 'pgsql')('orders a distinct relation by its own columns beside a nested relation', async () => {
+      const loaded = await load((q) =>
+        q
+          .distinct()
+          .select(['articles.user_id', 'articles.title as name', sql`upper(articles.title)`.as('upper')])
+          .withRelation('by', by, (u: any) => u.select('users.name'))
+          .orderBy('articles.title')
+          .orderBy(sql`upper(articles.title)`),
+      );
+
+      expect(loaded).toEqual(
+        lists((title, i) => ({
+          user_id: owners[i],
+          name: title,
+          upper: title.toUpperCase(),
+          by: { name: ['Own A', 'Own B', 'Own C'][i] },
+        })),
+      );
+    });
+
+    it.runIf(driver === 'mysql')('keeps the order of an own enum selected under a name a nested relation has', async () => {
+      await sql`alter table articles add column kind enum('z', 'a') not null default 'a'`.execute(db);
+
+      try {
+        await sql`update articles set kind = 'z' where title = 'a2'`.execute(db);
+        const loaded = await (db as Kysely<any>)
+          .selectFrom('users')
+          .select('users.id')
+          .where('users.id', 'in', owners)
+          .orderBy('users.id')
+          .withRelation('article', { ...relation, one: true }, (q: any) =>
+            q
+              .select(['articles.title', 'articles.kind as name'])
+              .withRelation('by', by, (u: any) => u.select('users.name'))
+              .orderBy('name')
+              .orderBy('articles.id'),
+          )
+          .execute();
+
+        expect(loaded.map((user: any) => user.article.title)).toEqual(['a2', 'b1', 'c1']);
+      } finally {
+        await sql`alter table articles drop column kind`.execute(db);
+      }
+    });
+
+    // The column is added behind the migrations, so the metadata does not know it: it is the table's own all the same.
+    it.runIf(driver === 'mysql').each([
+      ['a list', false],
+      ['a distinct list', true],
+    ])(
+      'keeps the order of %s by an own enum the metadata does not know (only MySQL has this order)',
+      async (_label, distinct) => {
+        await sql`alter table articles add column kind enum('z', 'a') not null default 'a'`.execute(db);
+
+        try {
+          await sql`update articles set kind = 'z' where title = 'a2'`.execute(db);
+          const loaded = await load((q) =>
+            (distinct ? q.distinct() : q)
+              .select(['articles.title', 'articles.kind', sql`(select count(*) from articles as x where x.kind = 'z')`.as('n')])
+              .orderBy('articles.kind')
+              .orderBy('articles.title'),
+          );
+
+          expect(loaded.map((articles: any) => articles.map((article: any) => article.title))).toEqual([
+            ['a2', 'a1'],
+            ['b1'],
+            ['c1'],
+          ]);
+        } finally {
+          await sql`alter table articles drop column kind`.execute(db);
+        }
+      },
+    );
+
+    it.runIf(driver === 'mysql')('leaves an order by an own column named with its database as written', async () => {
+      const { rows } = await sql<{ name: string }>`select database() as name`.execute(db);
+      const column = `${rows[0]!.name}.articles.title`;
+      const { sql: compiled } = query((q) => q.select('articles.title').orderBy(column)).compile();
+
+      expect(compiled).not.toContain('coalesce(`');
+    });
+
+    it.runIf(driver === 'mysql')(
+      'takes a name for an own one beside a source it cannot name (only MySQL has this order)',
+      async () => {
+        await sql`alter table articles add column kind enum('z', 'a') not null default 'a'`.execute(db);
+
+        try {
+          await sql`update articles set kind = 'z' where title = 'a2'`.execute(db);
+          const loaded = await load((q) =>
+            q
+              .innerJoin(sql`articles as z`, (join: any) => join.onRef('z.id', '=', 'articles.id'))
+              .distinct()
+              .select(['articles.title', 'z.kind', sql`(select 1)`.as('one')])
+              .orderBy('z.kind')
+              .orderBy('articles.title'),
+          );
+
+          expect(loaded.map((articles: any) => articles.map((article: any) => article.title))).toEqual([
+            ['a2', 'a1'],
+            ['b1'],
+            ['c1'],
+          ]);
+        } finally {
+          await sql`alter table articles drop column kind`.execute(db);
+        }
+      },
+    );
+
+    const numbered = () =>
+      (db as Kysely<any>).with('numbered', (with_: any) =>
+        with_.selectFrom('articles').select(['articles.id as number', 'articles.title']),
+      ) as any;
+
+    it.runIf(driver === 'mysql')('leaves an own column named without its table, which a select around has too', () => {
+      const { sql: compiled } = query((q) => q.select(['id', sql`(select 1)`.as('one')])).compile();
+
+      expect(compiled).not.toContain('coalesce(`id`');
+    });
+
+    it.runIf(driver === 'mysql')('leaves an order item without a table that no own source is known to have', () => {
+      const { sql: compiled } = query(
+        (q) => q.innerJoin('numbered', 'numbered.number', 'articles.id').select('articles.title').orderBy('name'),
+        numbered(),
+      ).compile();
+
+      expect(compiled).toContain('over(order by `name`)');
+    });
+
+    it.runIf(driver === 'mysql')('does not take the sources of a sibling relation for ones around', () => {
+      const { sql: compiled } = query((q) => q.select('articles.title'))
+        .withRelation('self', { table: 'users', foreignKey: 'id', localKey: 'id' }, (u: any) =>
+          u.innerJoin('numbered', 'numbered.number', 'users.id').select(['users.id', 'title', sql`(select 1)`.as('one')]),
+        )
+        .compile();
+
+      expect(compiled).not.toContain('coalesce(`title`');
+    });
+
+    // With `lower_case_table_names=1` the server takes `Z` and `z` for one table, and a sorted column must not become text.
+    it.runIf(driver === 'mysql')('compares the table of an order item without case, that of a selection as written', () => {
+      const { sql: compiled } = query((q) =>
+        q
+          .innerJoin('articles as Z', 'Z.id', 'articles.id')
+          .select(['articles.title', 'z.title as other', sql`(select 1)`.as('one')])
+          .orderBy(sql.ref('z.id')),
+      ).compile();
+
+      expect(compiled).toContain('over(order by `z`.`id`)');
+      expect(compiled).toContain('coalesce(`z`.`title`) as `other`');
+    });
+
+    it('keeps an own column of a common table expression, named without it, under distinct', async () => {
+      const loaded = await load(
+        (q) =>
+          q
+            .innerJoin('numbered', 'numbered.number', 'articles.id')
+            .distinct()
+            .select(['articles.title', 'label as tag', sql`(select 1)`.as('one')])
+            .orderBy('label'),
+        (db as Kysely<any>).with('numbered', (with_: any) =>
+          with_.selectFrom('articles').select(['articles.id as number', 'articles.title as label']),
+        ) as any,
+      );
+
+      expect(loaded).toEqual(lists((title) => ({ title, tag: title, one: 1 })));
+    });
+
+    it('orders a distinct relation by the outer column it reads again', async () => {
+      const loaded = await load((q) =>
+        q
+          .distinct()
+          .select((eb: any) => [
+            'articles.title',
+            'users.name as writer',
+            eb
+              .selectFrom('users as other')
+              .whereRef('other.name', '=', 'users.name')
+              .select((inner: any) => inner.fn.countAll().as('count'))
+              .as('named'),
+          ])
+          .orderBy('users.name')
+          .orderBy('articles.title'),
+      );
+
+      expect(loaded).toEqual(lists((title, i) => ({ title, writer: ['Own A', 'Own B', 'Own C'][i], named: 1 })));
+    });
+
+    it('reads an outer column without its table beside a common table expression', async () => {
+      const loaded = await load(
+        (q) =>
+          q
+            .innerJoin('numbered', 'numbered.number', 'articles.id')
+            .select(['articles.title', 'name as writer'])
+            .withRelation('siblings', same, (n: any) =>
+              siblings(n).innerJoin('users as other', 'other.id', 'articles.user_id').whereRef('other.name', '=', 'users.name'),
+            )
+            .orderBy('articles.id'),
+        (db as Kysely<any>).with('numbered', (with_: any) => with_.selectFrom('articles').select('articles.id as number')) as any,
+      );
+      const titles = [['a1', 'a2'], ['b1'], ['c1']];
+
+      expect(loaded).toEqual(
+        lists((title, i) => ({
+          title,
+          writer: ['Own A', 'Own B', 'Own C'][i],
+          siblings: titles[i]!.map((sibling) => ({ title: sibling })),
+        })),
+      );
+    });
+
+    it.each([
+      ['a reference', () => 'users.id'],
+      ['raw text', () => sql`users.id`],
+    ])('groups by the outer column it reads again, written as %s', async (_label, column) => {
+      const outer = column() as any;
+      const loaded = await load((q) =>
+        q
+          .select((eb: any) => ['articles.title', typeof outer === 'string' ? `${outer} as owner` : outer.as('owner'), first(eb)])
+          .groupBy(['articles.id', 'articles.title', outer])
+          .orderBy('articles.id'),
+      );
+
+      expect(loaded).toEqual(own());
+    });
+
+    it.runIf(driver === 'mysql').each(['articles.title desc', 'users.name desc'])(
+      'leaves an order by the raw text %s as written',
+      (order) => {
+        const { sql: compiled } = query((q) => q.select('articles.title').orderBy(sql.raw(order))).compile();
+
+        expect(compiled).toContain(`order by ${order}`);
+        expect(compiled).not.toContain('coalesce(articles');
+        expect(compiled).not.toContain('coalesce(users');
+      },
+    );
   });
 
   describe('ordered', () => {
