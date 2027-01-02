@@ -211,6 +211,7 @@ you wrote it, so write these forms another way, above all where a condition deci
 | 8.4, 9.7 | A common table expression with `distinct()`, `limit()`, `groupBy()`, `union()` or `unionAll()` that is read twice: one reader compares a column, another sorts by it with a `limit()`, groups by it or takes its distinct values | One common table expression for each reader |
 | 8.4 | A subquery in `from` inside a select list, such as Kysely's `jsonArrayFrom()`, that holds a window function, selects a column of the row around it and reads that column again in a query of its own | `coalesce(column)` for the selected column (SQLite refuses it with one argument), or a [relation](#relations-on-mysql) |
 | 8.4, 9.7 | A `groupBy()` without an aggregate and with a relation or a subquery in the select list that reads the row, and either a window function or a join inside a subquery such as `jsonArrayFrom()` | The same query with `count(*)` in its select list |
+| 8.4, 9.7 | A subquery that reads the row around it, selects an aggregate such as `max()` without a `groupBy()`, has a condition on a key and a `limit(1)`, in a select list, `where()`, `orderBy()` or `jsonObjectFrom()` | The same subquery without the `limit(1)`: such an aggregate gives one row |
 
 The first form is easy to write in an access check. This one asks whether a user owns a post or the post it answers, with `exists()`
 instead of the joined `parent.user_id`:
@@ -796,6 +797,14 @@ collapse as they do elsewhere. No extra statement runs. What MySQL cannot do is 
 - A relation whose two key columns are not of the same kind (an integer and a text column, a number and a decimal) is refused with D29, and so is one whose kinds Marmeon does not know. A boolean joins an integer. MySQL
   compares a number with text as numbers (`'5abc' = 5`), so such a join would attach the rows of another owner. Give both columns the same type. A `uuid()` column against a `char(36)` or other string column is refused too: Marmeon counts a uuid and a string as different kinds, so give both sides the same type, `uuid()` on both or `foreignUuid()` for the key that points to it. Text keys are also compared code point for code point, in whatever character set the columns have, so a column with a case-insensitive collation does not attach the rows of `'ada'` to `'Ada'`. Two text keys in different collations of one character set join too (`utf8mb4_general_ci` against `utf8mb4_unicode_ci`, which a plain `=` refuses to compare), and an index on either key column serves the join while that column is in `utf8mb4_0900_bin`, the collation of every table Marmeon creates.
 
+MySQL can give every row the same empty value when a relation's callback selects an aggregate without a `groupBy()` and the
+relation has a limit of one row. Marmeon leaves that limit out where it can tell that the aggregate is the relation's own. It cannot
+tell in raw SQL that holds a query of its own, or that names a column without its table inside a longer expression, such as
+`max(views + 1)`. Nor can it tell for a column written with its schema, as in `eb.fn.max('app.posts.views')`, or without its table
+from a joined common table expression or derived table. In all these cases, select `eb.fn.countAll()` as well. For a column without
+its table or with its schema, naming it with its table alone is enough too, as in `` sql`max(${eb.ref('posts.views')} + 1)` ``.
+Write `limit()` and `offset()` as numbers: one in `sql` is sent as you wrote it.
+
 A binary column inside a relation comes as `\x` and hex, the text Postgres writes into JSON, not as bytes.
 
 A relation's callback can select a column of the row around it, such as `users.id as owner` in the posts of a user. When another selection of
@@ -813,7 +822,7 @@ Three rules keep such a callback right:
 In a relation that loads a list and has an `orderBy()`, filter in `where()` whenever there is no `groupBy()`. MySQL accepts a `having()` there,
 but it can test a row with the values of the previous one, even when the condition names only the relation's own columns.
 
-Marmeon sends a derived table or a lateral join inside a callback as you wrote it: [Queries MySQL answers wrongly](#queries-mysql-answers-wrongly) applies to it.
+Marmeon sends a derived table, a lateral join or a subquery of your own inside a callback as you wrote it: [Queries MySQL answers wrongly](#queries-mysql-answers-wrongly) applies to it.
 
 ### Relations and secret columns
 

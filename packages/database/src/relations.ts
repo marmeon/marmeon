@@ -1019,6 +1019,7 @@ export class RelationsPlugin implements KyselyPlugin {
             spelled,
             relations && SelectQueryNode.is(statement) ? shapedRelations(statement) : new Set(),
             this.#metadata.kinds,
+            cteNames(statement),
           ).transformNode(statement, queryId)
         : statement;
 
@@ -1108,11 +1109,14 @@ class RelationTransformer extends OperationNodeTransformer {
   /** The JSON of the relations turned so far, by identity: a query of its own, never a column. */
   readonly #turned = new Set<OperationNode>();
   readonly #kinds: Kinds;
+  /** The common table expressions of the statement, which need not be a select. */
+  readonly #written: readonly string[];
   /** The selects around what is transformed, the innermost last. */
   readonly #around: SelectQueryNode[] = [];
 
-  constructor(driver: Driver, spelled: Spelled, shaped: ReadonlySet<OperationNode>, kinds: Kinds) {
+  constructor(driver: Driver, spelled: Spelled, shaped: ReadonlySet<OperationNode>, kinds: Kinds, written: readonly string[]) {
     super();
+    this.#written = written;
     this.#kinds = kinds;
     this.#driver = driver;
     this.#spelled = spelled;
@@ -1157,7 +1161,12 @@ class RelationTransformer extends OperationNodeTransformer {
       case 'mysql': {
         // The JSON aggregate of MySQL knows no order: the rows get their place in the order as a column, and the connection sorts by it.
         const rows = keepGroups(
-          ownColumns(positioned(subquery, many, this.#shaped.has(node)), this.#around, this.#turned, this.#kinds),
+          ownColumns(
+            positioned(withoutIdleLimit(subquery, this.#around, this.#kinds, this.#written), many, this.#shaped.has(node)),
+            this.#around,
+            this.#turned,
+            this.#kinds,
+          ),
           many,
         );
         const mysqlExpression = { toOperationNode: () => rows } as never;
@@ -1458,12 +1467,21 @@ interface KnownSource {
   readonly columns: readonly string[] | undefined;
 }
 
-function knownSources(query: SelectQueryNode, kinds: Kinds): KnownSource[] {
+/** `ctes` are names that hide a table of the schema: a source of one has columns the schema does not say. */
+function knownSources(query: SelectQueryNode, kinds: Kinds, ctes?: ReadonlySet<string>): KnownSource[] {
   return sourcesOf(query).map(({ ref, table, query: subquery }) => {
-    const columns = table === undefined ? outputsOf(subquery) : kinds.get(table)?.keys();
+    const shadowed = table !== undefined && ctes?.has(foldIdentifier(table));
+    const columns = table === undefined ? outputsOf(subquery) : shadowed ? undefined : kinds.get(table)?.keys();
 
     return { ref, columns: columns && [...columns].map(foldIdentifier) };
   });
+}
+
+/** The names of a statement's common table expressions, folded. */
+function cteNames(node: RootOperationNode): string[] {
+  const { with: expressions } = node as SelectQueryNode;
+
+  return expressions?.expressions.map(({ name }) => foldIdentifier(name.table.table.identifier.name)) ?? [];
 }
 
 /** Whether a source of the select has no name to read: raw SQL, `sql.table()` without an alias, or an alias that is no identifier. */
@@ -1494,6 +1512,129 @@ function isOuter(
   const has = (source: KnownSource) => source.columns?.includes(foldIdentifier(column)) === true;
 
   return !own.some(has) && around.some((query) => knownSources(query, kinds).some(has));
+}
+
+const unscored = (name: string) => name.replaceAll('_', '');
+
+/** Whether the select is cut to its first row: a limit of the number 1, and no offset above 0. */
+function limitsToOne({ limit, offset }: SelectQueryNode): boolean {
+  const is = (node: OperationNode | undefined, wanted: number) =>
+    node !== undefined &&
+    ValueNode.is(node) &&
+    (typeof node.value === 'number' || typeof node.value === 'bigint') &&
+    Number(node.value) === wanted;
+
+  return is(limit?.limit, 1) && (!offset || is(offset.offset, 0));
+}
+
+/** A query of the builder inside an expression as a word that is no column and no call: what it reads says nothing about the select around it. */
+class WithoutQueries extends OperationNodeTransformer {
+  protected override transformSelectQuery(): SelectQueryNode {
+    return RawNode.create(['$'], []) as never;
+  }
+}
+
+/** An aggregate MySQL knows, called without a schema. With a space before the bracket it would be a stored function. */
+const AGGREGATE_CALL =
+  /(?<![\w$@.\u0080-\uffff])(?:count|sum|avg|min|max|group_concat|json_arrayagg|json_objectagg|bit_and|bit_or|bit_xor|std|stddev|stddev_pop|stddev_samp|var_pop|var_samp|variance|st_collect)\(/gi;
+// MySQL's spaces. To it a no-break space, which `\s` takes for one, is part of a name.
+const SPACE = /[ \t\n\r\f\v]/.source;
+const MYSQL_NAME = /(?:`(?:[^`]|``)*`|"(?:[^"]|"")*"|[\w$\u0080-\uffff]+)/.source;
+/** A string or a comment; or, as the first group, a name with what qualifies it, or one in quotes. The session has `ANSI_QUOTES`. */
+const TOKEN = new RegExp(
+  // oxlint-disable-next-line regexp/no-super-linear-move -- a `sql.lit()` value reaches it with its quotes in pairs, so the time stays linear; only raw SQL of the app can make it slow
+  `'[^'\\\\]*(?:(?:\\\\[\\s\\S]|'')[^'\\\\]*)*'|\\/\\*[\\s\\S]*?\\*\\/|(?:--(?=[\\x01-\\x20\\x7f]|$)|#)[^\\n]*|(?<![@.\\w$\\u0080-\\uffff])(${MYSQL_NAME}(?:${SPACE}*\\.${SPACE}*${MYSQL_NAME})+(?![\\w$\\u0080-\\uffff]|${SPACE}*[.(])|(?:\`(?:[^\`]|\`\`)*\`|"(?:[^"]|"")*")(?!${SPACE}*\\.))`,
+  'g',
+);
+
+/**
+ * SECURITY: MySQL can answer a select with a limit of one and an aggregate with the same 0 or null for every outer row, without an error.
+ * Without groups the select has one row anyway, so the limit is left out, but only where the aggregate is proven to be this select's: one
+ * over outer columns alone belongs to a grouped outer query, and this select then gives every related row. The limit of a set operation
+ * is the whole chain's. Held by `relation-aggregates.test.ts`. Not covered: a subquery built with `db.` below a common table expression
+ * that hides a table of the schema. It is compiled by itself, so nothing tells that its table is not the schema's.
+ */
+function withoutIdleLimit(
+  query: OperationNode,
+  around: readonly SelectQueryNode[],
+  kinds: Kinds,
+  written: readonly string[],
+): OperationNode {
+  if (!SelectQueryNode.is(query) || !limitsToOne(query) || query.groupBy || query.setOperations?.length) return query;
+
+  const own = knownSources(query, kinds, new Set([...written, ...[...around, query].flatMap(cteNames)]));
+  // SQL looks for `ref.column` in an outer select too when the own source `ref` lacks the column. A name the schema does not know may be one
+  // that a later plugin renames, so it counts while no select around can have a source of that name. Such a plugin changes case and
+  // underscores: any other name may be a column of a select that is not known here (a subquery of the app's own is compiled by itself).
+  const isOwn = (ref: string | undefined, column: string) =>
+    own.some((source) => {
+      if (source.columns?.includes(foldIdentifier(column))) return ref === undefined || ref === source.ref;
+
+      return (
+        ref === source.ref &&
+        source.columns?.some((known) => unscored(known) === unscored(foldIdentifier(column))) !== false &&
+        !around.some((outer) => hasUnnamedSource(outer) || sourcesOf(outer).some((other) => other.ref === ref))
+      );
+    });
+  const nodes: OperationNode[] = (query.selections ?? []).map(({ selection }) =>
+    AliasNode.is(selection) ? selection.node : selection,
+  );
+
+  if (query.having) nodes.push(query.having.having);
+  if (!nodes.some((node) => aggregatesHere(node, isOwn))) return query;
+  const { limit: _limit, offset: _offset, ...rest } = query;
+
+  return rest;
+}
+
+/**
+ * Whether the SQL as sent calls an aggregate of the select it stands in: no window, and over a column of that select, `*` or a value. Raw
+ * SQL with a query of its own is not read, nor what MySQL may run in `/*!` and `/*+`. A name without table and quotes counts only as the
+ * whole argument, since it may be a keyword.
+ */
+function aggregatesHere(node: OperationNode, isOwn: (ref: string | undefined, column: string) => boolean): boolean {
+  if (ReferenceNode.is(node)) return false;
+  const text = rawText(RawNode.create(['', ''], [new WithoutQueries().transformNode(node)]), 'mysql');
+
+  if (/\/\*[!+]/.test(text)) return false;
+  let code: string;
+
+  try {
+    // A column of the select becomes `[]`, which is no SQL outside a string; any other name a word.
+    code = text.replace(TOKEN, (_token, name?: string) => {
+      if (name === undefined) return ' ';
+      const parts = name.match(new RegExp(MYSQL_NAME, 'g'))!.map(unquoted);
+
+      return parts.length < 3 && isOwn(parts.length === 2 ? parts[0] : undefined, parts.at(-1)!) ? '[]' : '$';
+    });
+  } catch (error) {
+    // A literal too large for the pattern: nothing is proven.
+    if (error instanceof RangeError) return false;
+    throw error;
+  }
+
+  // A quote or a comment left open: what follows it cannot be told apart.
+  if (/['"`]|\/\*|\b(?:select|table|values|with)\b/i.test(code)) return false;
+
+  return [...code.matchAll(AGGREGATE_CALL)].some(({ 0: call, index }) => {
+    const start = index + call.length;
+    let end = start;
+
+    for (let depth = 1; end < code.length; end++) {
+      if (code[end] === '(') depth++;
+      else if (code[end] === ')' && --depth === 0) break;
+    }
+
+    const argument = code.slice(start, end).trim();
+
+    return (
+      end < code.length &&
+      // A function of a schema, with spaces around the dot.
+      !code.slice(0, index).trimEnd().endsWith('.') &&
+      !/^\)\s*over\b/i.test(code.slice(end)) &&
+      (argument.includes('[]') || /^(?:\*|\?|\d+)$/.test(argument) || isOwn(undefined, argument))
+    );
+  });
 }
 
 /** Whether `node` may read the column `of`: in doubt it does. A nested relation is read by its parts, not by the SQL that gathers its rows. */
