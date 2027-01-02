@@ -200,8 +200,11 @@ async function runHere(args, launch) {
   }
 
   await import('@marmeon/core/register');
-  const { run } = await import('marmeon/main');
+  const { maskFatalErrors, run } = await import('marmeon/main');
 
+  // Here: every command and every cluster worker passes, and no app code has run yet. Before it prints, the guard asks Node's own
+  // `process._fatalException`, which calls the listeners: those of `check` and `holdReport()` still come first.
+  maskFatalErrors();
   process.exitCode = await run(args, process.cwd(), launch);
   // `marmeon check` and `marmeon doctor` ran app code and checks of packages: one that left a timer or a socket open must not keep the report waiting.
   if (args[0] === 'check' || args[0] === 'doctor') {

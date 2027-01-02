@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createApplication, Redactor, type Application, type ApplicationDefinition, type ApplicationPhase } from '@marmeon/core';
 import { errorOf, redactorFor } from '@marmeon/core/internal';
+import { maskFatalErrorsWith } from './fatal-error.ts';
 import { isLoaderCompileError, noteCompileFailure } from './load-failure.ts';
 
 /**
@@ -25,7 +26,15 @@ export async function loadApplication(root: string, phase: ApplicationPhase): Pr
       return new Error('bootstrap/app.ts must `export default defineApplication({ … })`.');
     }
 
-    return await createApplication(module.default, phase === 'build' ? { phase } : {});
+    const definition = module.default;
+
+    // What the process ends through from here on is masked like the log, also while the app boots.
+    maskFatalErrorsWith(() => definitionRedactor(definition));
+    const app = await createApplication(definition, phase === 'build' ? { phase } : {});
+
+    maskFatalErrorsWith(() => safeRedactor(app));
+
+    return app;
   } catch (error) {
     return errorOf(error);
   }
@@ -69,6 +78,15 @@ async function importObserved(href: string): Promise<unknown> {
     }
   } finally {
     recorder.deregister();
+  }
+}
+
+/** {@link redactorFor}, or the core's lists alone when the definition's additions are refused. */
+function definitionRedactor(definition: ApplicationDefinition): Redactor {
+  try {
+    return redactorFor(definition);
+  } catch {
+    return new Redactor();
   }
 }
 

@@ -312,14 +312,16 @@ export const PlansConfig = defineConfig('plans', {
 });
 ```
 
-Keep the value out of the text of a `ConfigError`. Do not pass the caught error as its `cause` either, because Node prints the
-cause of an error.
+Keep the value out of the text of a `ConfigError`. Do not pass the caught error as its `cause` either. `marmeon check` and
+`marmeon doctor` print the message of the cause, masked as text only. When your own code boots the app, such as in a script,
+Node prints the cause unmasked.
 
 A message function gets the value it complains about. The start prints what the function returns, so name the problem and not the
 value.
 
 Do the work of `resolve` synchronously. The start does not await an `async` function: the configuration is then a promise, and a
-rejection of it is an unhandled rejection that Node reports with its text.
+rejection of it is an unhandled rejection that `marmeon` prints with its text,
+[masked as text only](logging.md#an-error-nobody-handles).
 
 ### Messages of another library
 

@@ -302,6 +302,47 @@ export class AuditTrail {
 
 The redaction is a safety net, not a guarantee: a secret quoted in free text under a harmless name still shows.
 
+### An error nobody handles
+
+An exception or a rejected promise that nothing catches ends the process. Every `marmeon` command prints such an error itself,
+masked, on stderr. Node's own print would show every field of the error and of its causes. A Postgres error quotes the whole row
+there.
+
+```text
+✗ Unhandled rejection, the process ends:
+  error: duplicate key value violates unique constraint "users_email"
+      at …
+  {"severity":"ERROR","detail":"[redacted]","table":"users","constraint":"users_email","code":"23505"}
+  Caused by: Error: connection token=[redacted]
+      at …
+
+Node.js v26.13.1
+```
+
+You see the stack, type, message and fields of the error, its causes, and the errors of an `AggregateError`. A field that holds
+an object shows as `[…]`. A long chain of errors is cut with `…`. When stderr is a pipe, a very long text can be cut.
+
+The [redactor](#keeping-secrets-out-of-the-log) of your app masks the text. Once your app has booted, that includes the names its
+providers add. While it boots, your `redact` additions and the core's lists apply. Until `bootstrap/app.ts` is loaded, and in a
+command that does not load your app, the core's lists apply alone.
+
+The process still ends when Node would end it, with Node's exit code. Your handlers for `uncaughtException` and
+`unhandledRejection` run as before, and so do error services that use them.
+
+The masking has limits:
+
+- A handler of your own prints what it prints. Log the error with `{ err: error }`, not with `console.error`.
+- A message, and a field that holds a string, are masked as text only. A value they quote stays, such as the statement in the
+  `sql` field of a MySQL error, the input in a `JSON.parse` error or the value of a MySQL duplicate entry.
+- With `--unhandled-rejections=warn` or `warn-with-error-code`, Node prints the message and the stack unmasked, and the process
+  goes on.
+- A diagnostic report, as `--report-uncaught-exception` writes it, holds the error and the environment unmasked.
+- With `--abort-on-uncaught-exception`, Node aborts before any masking. For a rejected promise it prints the whole error first,
+  its fields and causes included.
+- Node prints an error that is thrown in an `async_hooks` callback itself, with its message and stack unmasked.
+- Node prints an error that comes before the command starts, such as one from a module of `--import`.
+- A script that you start with `node` itself is not covered.
+
 ## Testing
 
 A new app's tests write no log. To read the lines in a test, build the same logger on a stream of your own and bind it in place of

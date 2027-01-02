@@ -135,6 +135,9 @@ ends. A `queue:work` worker also ends, with exit code 0, after its running jobs 
 exit code 70 on purpose when a job ignores its timeout, because Node cannot cancel a running promise, and the supervisor brings
 a fresh one.
 
+An error that no code handles also ends a process, with exit code 1. Its text is on stderr, masked. See
+[an error nobody handles](logging.md#an-error-nobody-handles).
+
 Scale the web role with more containers. Run as many workers as the queue needs, and one scheduler per deployment. With several
 schedulers, a task marked `onOneServer()` runs on one of them only, as long as they share a cache.
 

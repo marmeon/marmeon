@@ -37,6 +37,8 @@ import { createPrompt, isPromptCancelled } from './prompt.ts';
 import { forceExit, shutDown } from './shut-down.ts';
 import { spawnMarmeon } from './spawn.ts';
 
+export { maskFatalErrors } from './fatal-error.ts';
+
 /** Exit code of a call that is wrong (unknown command, unknown option, missing option value), apart from a command that ran and failed (1). */
 const EXIT_USAGE = 2;
 
