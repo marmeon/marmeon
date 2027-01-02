@@ -4,7 +4,7 @@ import { loadHistoryFallback } from '@marmeon/http/client/adapter';
 import type { RouteManifest } from '@marmeon/http/page';
 import { PAGE_HEADER, type PageObject, PROTOCOL_VERSION, VALIDATE_HEADER } from '@marmeon/http/protocol';
 import { act, createElement, useRef, useState } from 'react';
-import { flushSync } from 'react-dom';
+import { createPortal, flushSync } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MarmeonApp } from './app.tsx';
@@ -192,7 +192,7 @@ function Remembered({ name }: { name: string }) {
 }
 
 /** Sends again from `onSuccess`, with the `submit` of the render the button was pressed in. */
-function Resubmits({ name }: { name: string }) {
+function Resubmits({ name, lock, live }: { name: string; lock?: boolean; live?: boolean }) {
   const again = useRef<(() => void) | undefined>(undefined);
 
   return (
@@ -201,6 +201,7 @@ function Resubmits({ name }: { name: string }) {
       guard
       data-testid="form"
       {...callbacks}
+      {...(live ? { validate: { on: 'change' as const, debounceMs: 0 } } : {})}
       onSuccess={() => {
         const run = again.current;
 
@@ -210,7 +211,7 @@ function Resubmits({ name }: { name: string }) {
     >
       {(form) => (
         <>
-          <input name="name" defaultValue={name} data-testid="name" />
+          <input name="name" defaultValue={name} disabled={lock === true && form.processing} data-testid="name" />
           <button
             type="button"
             data-testid="save"
@@ -369,6 +370,123 @@ function ValidatedCreate({ name }: { name: string }) {
   );
 }
 
+const ResubmitsLocked = ({ name }: { name: string }) => <Resubmits name={name} lock />;
+const ResubmitsLive = ({ name }: { name: string }) => <Resubmits name={name} live />;
+
+function Boxes() {
+  return (
+    <Form route="profile.update" guard data-testid="form" {...callbacks}>
+      <input type="checkbox" name="news" defaultChecked data-testid="news" />
+      <button type="submit" data-testid="save" />
+    </Form>
+  );
+}
+
+/** Rows keyed by id and named by position: a row keeps its element and gets a new name when one before it goes. */
+function Rows({ links }: { links: { id: string; url: string }[] }) {
+  return (
+    <Form route="profile.update" guard data-testid="form" {...callbacks}>
+      {links.map((link, index) => (
+        <input key={link.id} name={`links[${index}][url]`} defaultValue={link.url} data-testid={`link-${link.id}`} />
+      ))}
+      <button type="submit" data-testid="save" />
+    </Form>
+  );
+}
+
+/** A controlled input the answer's page mounts anew. */
+function Remounts({ revision }: { revision: number }) {
+  const [text, setText] = useState('Ada');
+
+  return (
+    <Form route="profile.update" guard data-testid="form" {...callbacks}>
+      <input key={revision} name="name" value={text} onChange={(event) => setText(event.target.value)} data-testid="name" />
+      <button type="submit" data-testid="save" />
+    </Form>
+  );
+}
+
+function Freezes({ frozen }: { frozen: boolean }) {
+  return (
+    <Form route="profile.update" guard data-testid="form" {...callbacks}>
+      <input name="note" defaultValue="Ada" disabled={frozen} data-testid="note" />
+      <button type="submit" data-testid="save" />
+    </Form>
+  );
+}
+
+/** A radio group with an option nobody may pick; `onSuccess` sends again. */
+function Plans({ plan }: { plan: string }) {
+  const again = useRef<(() => void) | undefined>(undefined);
+
+  return (
+    <Form
+      route="profile.update"
+      guard
+      data-testid="form"
+      {...callbacks}
+      onSuccess={() => {
+        const run = again.current;
+
+        again.current = undefined;
+        run?.();
+      }}
+    >
+      {(form) => (
+        <>
+          {['free', 'team', 'closed'].map((option) => (
+            <input
+              key={option}
+              type="radio"
+              name="plan"
+              value={option}
+              checked={option === plan}
+              onChange={() => {}}
+              disabled={option === 'closed'}
+              data-testid={`plan-${option}`}
+            />
+          ))}
+          <button
+            type="button"
+            data-testid="save"
+            onClick={() => {
+              again.current = form.submit;
+              form.submit();
+            }}
+          />
+        </>
+      )}
+    </Form>
+  );
+}
+
+/** The same rows, outside the `<form>` element but of it (`form="…"`): React still hands their events to the form. */
+function PortalRows({ links }: { links: { id: string; url: string }[] }) {
+  const [outside, setOutside] = useState<HTMLElement | null>(null);
+
+  return (
+    <>
+      <div ref={setOutside} />
+      <Form route="profile.update" id="rows" guard data-testid="form" {...callbacks}>
+        {outside &&
+          createPortal(
+            links.map((link, index) => (
+              <input
+                key={link.id}
+                form="rows"
+                name={`links[${index}][url]`}
+                defaultValue={link.url}
+                data-testid={`link-${link.id}`}
+              />
+            )),
+            outside,
+          )}
+        <button type="submit" data-testid="save" />
+      </Form>
+    </>
+  );
+}
+
 function Create({ name }: { name: string }) {
   return (
     <Form route="profile.update" guard resetOnSuccess data-testid="form" {...callbacks}>
@@ -412,6 +530,14 @@ const pages: Record<string, PageComponent> = {
   Emptied,
   Remembered,
   Resubmits,
+  ResubmitsLocked,
+  ResubmitsLive,
+  Boxes,
+  Rows,
+  PortalRows,
+  Remounts,
+  Freezes,
+  Plans,
   Flushes,
   RemembersAndFlushes,
   Picks,
@@ -923,6 +1049,146 @@ describe('what a successful submit of <Form> saves', () => {
     expect(unloadAsks()).toBe(true);
   });
 
+  it('is clean when the answer’s page removed a field edited during the request', async () => {
+    await mount(page('Versioned', { name: 'Ada', version: '1', nickname: 'A' }));
+    await submit();
+    await type('nickname', 'B');
+    await answer(json(page('Versioned', { name: 'Ada', version: '1' })));
+    expect($('nickname')).toBeNull();
+    expect(dirty()).toBe(false);
+    expect(unloadAsks()).toBe(false);
+  });
+
+  it('keeps an edit of a row the answer’s page renames unsaved: the guard asks, the sent value typed back is clean', async () => {
+    const rows = [
+      { id: 'a', url: '' },
+      { id: 'b', url: 'b' },
+    ];
+
+    await mount(page('Rows', { links: rows }));
+    await submit();
+    await type('link-b', 'UNSENT');
+    await answer(json(page('Rows', { links: rows.slice(1) })));
+    expect($('link-b').getAttribute('name')).toBe('links[0][url]');
+    expect(value('link-b')).toBe('UNSENT');
+    expect(dirty()).toBe(true);
+    expect(unloadAsks()).toBe(true);
+    await type('link-b', 'b');
+    expect(dirty()).toBe(false);
+  });
+
+  it('keeps an edit of a renamed row outside the form element unsaved', async () => {
+    const rows = [
+      { id: 'a', url: '' },
+      { id: 'b', url: 'b' },
+    ];
+
+    await mount(page('PortalRows', { links: rows }));
+    expect($('form').contains($('link-b'))).toBe(false);
+    await submit();
+    await type('link-b', 'UNSENT');
+    await answer(json(page('PortalRows', { links: rows.slice(1) })));
+    expect($('link-b').getAttribute('name')).toBe('links[0][url]');
+    expect(value('link-b')).toBe('UNSENT');
+    expect(dirty()).toBe(true);
+    expect(unloadAsks()).toBe(true);
+  });
+
+  it('keeps a renamed row unsaved although the edited row that had its name is gone', async () => {
+    const rows = [
+      { id: 'a', url: 'x' },
+      { id: 'b', url: 'y' },
+    ];
+
+    await mount(page('Rows', { links: rows }));
+    await submit();
+    await type('link-b', 'x');
+    await type('link-a', '');
+    await answer(json(page('Rows', { links: rows.slice(1) })));
+    expect(value('link-b')).toBe('x');
+    expect(dirty()).toBe(true);
+    expect(unloadAsks()).toBe(true);
+  });
+
+  it('keeps an edit of a controlled input the answer’s page mounts anew unsaved', async () => {
+    await mount(page('Remounts', { revision: 1 }));
+    await submit();
+    await type('name', 'Later');
+    const edited = $('name');
+
+    await answer(json(page('Remounts', { revision: 2 })));
+    expect($('name')).not.toBe(edited);
+    expect(value('name')).toBe('Later');
+    expect(dirty()).toBe(true);
+    expect(unloadAsks()).toBe(true);
+  });
+
+  it('is clean when the answer’s page disables a sent field for good', async () => {
+    await mount(page('Freezes', { frozen: false }));
+    await type('note', 'Sent');
+    await submit();
+    await answer(json(page('Freezes', { frozen: true })));
+    expect(($('note') as HTMLInputElement).disabled).toBe(true);
+    expect(dirty()).toBe(false);
+    expect(unloadAsks()).toBe(false);
+  });
+
+  it('is clean for a radio group with a disabled option that the page moved before a rejected second submit', async () => {
+    await mount(page('Plans', { plan: 'free' }));
+    await submit();
+    await act(async () => server[0]!.answer(json(page('Plans', { plan: 'team' }))));
+    await until(() => expect(server).toHaveLength(2));
+    await act(async () => server[1]!.answer(json(page('Plans', { plan: 'team', errors: { plan: ['Taken.'] } }))));
+    await until(() => expect(log.filter((entry) => entry === 'finish')).toHaveLength(2));
+    expect(log).toContain('error');
+    expect(($('plan-team') as HTMLInputElement).checked).toBe(true);
+    expect(dirty()).toBe(false);
+    expect(unloadAsks()).toBe(false);
+  });
+
+  it('keeps a checkbox unchecked during the request unsaved, though it has no entry', async () => {
+    await mount(page('Boxes'));
+    await submit();
+    await click('news');
+    await answer(json(page('Boxes')));
+    expect(($('news') as HTMLInputElement).checked).toBe(false);
+    expect(dirty()).toBe(true);
+    expect(unloadAsks()).toBe(true);
+  });
+
+  /** Saves `Sent` (the page’s default stays `Ada`); `onSuccess` sends again, and that second request is rejected. */
+  const resubmitRejected = async (view: string, later?: string) => {
+    await mount(page(view, { name: 'Ada' }));
+    await type('name', 'Sent');
+    await submit();
+    if (later !== undefined) await type('name', later);
+    await act(async () => server[0]!.answer(json(page(view, { name: 'Ada' }))));
+    await until(() => expect(server).toHaveLength(2));
+    await act(async () => server[1]!.answer(json(page(view, { name: 'Ada', errors: { name: ['Taken.'] } }))));
+    await until(() => expect(log.filter((entry) => entry === 'finish')).toHaveLength(2));
+    expect(log).toContain('error');
+  };
+
+  it('keeps the first save as the start when a second submit from onSuccess is rejected', async () => {
+    await resubmitRejected('Resubmits', 'Later');
+    expect(dirty()).toBe(true);
+    await type('name', 'Sent');
+    expect(dirty()).toBe(false);
+    expect(unloadAsks()).toBe(false);
+    await type('name', 'Ada');
+    expect(dirty()).toBe(true);
+  });
+
+  it('is clean for fields disabled while processing when a second submit from onSuccess is rejected', async () => {
+    await resubmitRejected('ResubmitsLocked');
+    expect(($('name') as HTMLInputElement).disabled).toBe(false);
+    expect(value('name')).toBe('Sent');
+    expect(dirty()).toBe(false);
+    expect(unloadAsks()).toBe(false);
+    await act(async () => $('name').dispatchEvent(new Event('input', { bubbles: true })));
+    expect(dirty()).toBe(false);
+  });
+
   it.each([
     ['errors', { errors: { name: ['Taken.'] } }],
     ['a conflict', { _conflict: { message: 'Edited by Ada.' } }],
@@ -982,6 +1248,23 @@ describe('<Form validate> after a submit', () => {
     await leave();
     await until(() => expect(checks).toEqual(['name']));
     expect(log).toEqual(['success', 'finish']);
+  });
+
+  it('checks a field typed into before a second submit from onSuccess once that one failed, never beside it', async () => {
+    await mount(page('ResubmitsLive', { name: 'Ada' }));
+    await submit();
+    await type('name', 'Later');
+    await settle();
+    await act(async () => server[0]!.answer(json(page('ResubmitsLive', { name: 'Ada' }))));
+    await until(() => expect(server).toHaveLength(2));
+    const asked = checks.length;
+
+    await settle();
+    expect(checks).toHaveLength(asked);
+    await act(async () => server[1]!.fail());
+    await until(() => expect(log.filter((entry) => entry === 'finish')).toHaveLength(2));
+    await leave();
+    await until(() => expect(checks).toHaveLength(asked + 1));
   });
 
   it.each([

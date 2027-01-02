@@ -257,6 +257,9 @@ saved:
 - a value your code sets, such as a picker that fills a hidden field
 - a row a button adds or removes
 - a control outside the `<form>` (`form="…"`)
+- a field that is gone when the request is over, with no other field of its name, such as one the answer's page removes or a chip that
+  disappears when unchecked. Give each row of a list a `key` from its own id: with the position as the `key`, the form does not
+  find an edit in a row that moves up
 
 `resetOnSuccess` empties the fields again after a success, as a create form wants. It also clears what the user typed while the
 request ran. Disable the fields while `form.processing` to prevent that.

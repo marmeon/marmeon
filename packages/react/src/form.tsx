@@ -303,8 +303,8 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
 
   // Dirty: the entries now against where the form started — the markup's defaults, or what the last success saved.
   const baseline = useRef<[string, string][] | undefined>(undefined);
-  // The names an input or change event came for since the last submit was sent.
-  const edited = useRef(new Set<string>());
+  // The elements an input or change event came from since the last submit was sent, each with its name then.
+  const edited = useRef(new Map<Element, string>());
   // Set by a success until the commit that ends the request: what it sent (undefined after `resetOnSuccess`) and what the form
   // held before `onSuccess` ran.
   const saved = useRef<{ readonly sent: [string, string][] | undefined; readonly before: [string, string][] } | undefined>(
@@ -399,22 +399,59 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
   // page, `onSuccess` or `onFinish` set included. A field edited while the request was under way was not sent: it starts at what
   // was sent, unless a callback has changed it since, and live validation counts it as touched again.
   // An edit is what fires `input`/`change`: a control outside the form or a button that adds a row fires neither at the form.
-  // Remembered input is written again: a callback that renders at once (`flushSync`) had it written against the old start.
-  useLayoutEffect(() => {
+  // `locked`: the next submit settles it, so the fields disabled for this request are still disabled, and start at what was sent.
+  const settle = (locked: boolean): boolean => {
     const form = element.current;
 
-    if (!form || processing || !saved.current) return;
+    if (!form || !saved.current) return false;
     const { sent, before } = saved.current;
     const now = formEntries(form);
-    const of = (entries: [string, string][], name: string) => entries.filter(([n]) => n === name);
-    const unsent = new Set([...edited.current].filter((name) => sameEntries(of(before, name), of(now, name))));
+    const of = (entries: [string, string][], name: string, as = name) =>
+      entries.filter(([n]) => n === name).map(([, value]): [string, string] => [as, value]);
+    const controls = Array.from(form.elements);
+    // The edited fields that were not sent: the name each has now, and the one it had when edited.
+    const late = new Map<string, string>();
+
+    for (const [control, name] of edited.current) {
+      // A row the answer's page renamed is the same element; a remounted one is found by its name. Else the field is gone and has
+      // nothing left to save: the page removed it, or its own edit did. An unchecked box has no entry, but is still there.
+      const found = of(now, name).length > 0 || controls.some((other) => nameOf(other) === name);
+      // Both tests: a control of the form may sit outside its element (a portal), and not every element with a name is a control.
+      const here = controls.includes(control) || form.contains(control);
+      const current = here ? nameOf(control) : found ? name : null;
+
+      // A field that is still here says more about its name than one that is gone, such as a row that moved into its place.
+      if (!here && current && late.has(current)) continue;
+
+      if (current && [name, current].some((from) => sameEntries(of(before, from, current), of(now, current))))
+        late.set(current, name);
+    }
+
+    const unsent = [...late.keys()];
+
+    for (const name of locked ? controls.filter((control) => control.matches(':disabled')).map(nameOf) : [])
+      if (name && !late.has(name) && of(now, name).length === 0) late.set(name, name);
 
     saved.current = undefined;
-    baseline.current = sent && [...now.filter(([name]) => !unsent.has(name)), ...sent.filter(([name]) => unsent.has(name))];
-    measure();
-    keep(errors);
+    baseline.current = sent && [
+      ...now.filter(([name]) => !late.has(name)),
+      ...[...late].flatMap(([as, from]) => of(sent, from, as)),
+    ];
     // Here and not at the success: a field `onSuccess` emptied would show an error on the saved form.
     if (sent) for (const name of unsent) live?.changed(fieldPath(name));
+
+    return true;
+  };
+
+  // Set when a submit settled a success: measured once the fields disabled for the request are back.
+  const unmeasured = useRef(false);
+
+  // Remembered input is written again: a callback that renders at once (`flushSync`) had it written against the old start.
+  useLayoutEffect(() => {
+    if (processing || !(settle(false) || unmeasured.current)) return;
+    unmeasured.current = false;
+    measure();
+    keep(errors);
   });
 
   // An effect: the `aria-invalid` marks of `form.field()` render in the commit after `setErrors`.
@@ -432,6 +469,9 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
     const form = element.current;
 
     if (!form || processing) return;
+    // Sent again before a success was committed (from `onSuccess`): that one is settled first, or this request's fields would count
+    // as saved with it.
+    if (settle(true)) unmeasured.current = true;
     live?.cancel();
     // Only a submit button that has the focus is the user's place; a script's submit leaves the focus to whoever has it.
     focusedOnSend.current =
@@ -471,8 +511,6 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
     const sent = formEntries(form);
 
     edited.current.clear();
-    // A success still waiting for its commit (`onSuccess` sent again) would count what this request carries as saved.
-    saved.current = undefined;
     setProcessing(true);
     setWasSuccessful(false);
     setConflict(undefined);
@@ -533,12 +571,11 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
   };
 
   const edit = (event: FormEvent<HTMLFormElement>) => {
-    // A custom element may carry its name as a property or as an attribute only.
-    const target = event.target as Element & { readonly name?: unknown };
-    const name = typeof target.name === 'string' && target.name !== '' ? target.name : target.getAttribute('name');
+    const control = event.target as Element;
+    const name = nameOf(control);
 
     if (name) {
-      edited.current.add(name);
+      if (!edited.current.has(control)) edited.current.set(control, name);
       const form = element.current;
       const pending = saved.current;
 
@@ -637,6 +674,11 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
         : children}
     </form>
   );
+}
+
+/** The name of a control: a custom element may carry it as a property or as an attribute only. */
+function nameOf(control: Element & { readonly name?: unknown }): string | null {
+  return typeof control.name === 'string' && control.name !== '' ? control.name : control.getAttribute('name');
 }
 
 /** What a remembered `<Form>` keeps: its entries, which names it kept (the others were left out), its errors. */
