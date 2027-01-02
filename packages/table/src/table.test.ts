@@ -842,6 +842,45 @@ describe.each(drivers)('@marmeon/table on %s', (driver) => {
       expect(application.recorder.batches).toEqual([]);
     });
 
+    it('says that there are too many rows whatever stands behind them', async () => {
+      const application = await app(driver);
+      const response = await run(application, ADA, { keys: [1, 2, 3, 4, 5, 6, {}] });
+
+      expect(response.status).toBe(422);
+      expect(((await response.json()) as { errors: Record<string, string[]> }).errors.keys).toEqual(['At most 5 rows at once.']);
+      expect(application.recorder.batches).toEqual([]);
+    });
+
+    const unknownKeys = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, i) => [`unknown${i}`, 'x']));
+
+    it('refuses a query with more than 1,000 keys (422) and changes no row', async () => {
+      const application = await app(driver);
+      const response = await run(application, ADA, { all: true, query: unknownKeys(1001) });
+
+      expect(response.status).toBe(422);
+      expect(((await response.json()) as { errors: Record<string, string[]> }).errors).toEqual({
+        query: ['At most 1000 query parameters.'],
+      });
+      expect(application.recorder.batches).toEqual([]);
+    });
+
+    it('takes a query with 1,000 keys', async () => {
+      const application = await app(driver);
+
+      expect((await run(application, ADA, { all: true, query: unknownKeys(1000) })).status).toBe(200);
+    });
+
+    it.each([
+      ['more than 1,000 keys', unknownKeys(1001)],
+      ['a value that is too long', { search: 'x'.repeat(2049) }],
+    ])('never takes "all matching" with %s for chosen keys (422)', async (_what, query) => {
+      const application = await app(driver);
+      const response = await run(application, ADA, { all: true, query, keys: [2, 4] });
+
+      expect(response.status).toBe(422);
+      expect(application.recorder.batches, 'the chosen keys were acted on instead').toEqual([]);
+    });
+
     it("is hidden from who may not see it (403), and needs the page's middleware (401)", async () => {
       const application = await app(driver);
 
