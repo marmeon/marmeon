@@ -41,6 +41,7 @@ import {
   select,
   source as tableSource,
   below as partsOf,
+  writesNoOperand,
 } from './nodes.ts';
 import type {
   AliveNode,
@@ -3433,12 +3434,13 @@ class Rendering {
     );
   }
 
-  #in({ left: of, values, not }: InNode, position: Position): Piece {
+  #in(node: InNode, position: Position): Piece {
+    const { left: of, values, not } = node;
     const mark = this.#parameters.length;
     const left = this.#operand(of, position);
 
     assertComparable(left.type, left.label);
-    if (!values.length) {
+    if (writesNoOperand(node)) {
       // Postgres and MySQL take no empty list. The left side was written to be checked, and is dropped.
       this.#parameters.length = mark;
 
@@ -3481,14 +3483,15 @@ class Rendering {
     return condition(text, left.nullable, [left]);
   }
 
-  #contains({ of, text }: ContainsNode, position: Position): Piece {
+  #contains(node: ContainsNode, position: Position): Piece {
+    const { of, text } = node;
     const mark = this.#parameters.length;
     const column = this.#operand(of, position);
 
     assertComparable(column.type, column.label);
     if (column.type.class !== 'text' && column.type.class !== 'sql')
       throw new TypeError(`contains() searches text, and ${column.label} holds ${holds(column.type)}.`);
-    if (text === '') {
+    if (writesNoOperand(node)) {
       this.#parameters.length = mark;
 
       return { ...condition(this.#constantly(of, true), false, [column]), always: true };

@@ -1461,9 +1461,15 @@ export function joinedStatement(seed: number, of: 'joined' | 'merged' | 'grouped
 
       if (!byKey) return made;
       // `sql` that is one aggregate and no more. Beside a `having` the query may have none of `fn`, which is refused.
-      const k: Expr = !made.having && chance(40) ? { is: 'sql', of: { is: 'count' } } : made.select.k!;
+      const columns = { ...made.select };
 
-      return { ...made, select: { ...made.select, k }, ...pick([{}, { limit: 1 }, { limit: 1, offset: 0 }]) };
+      // No other column aggregates then, so the `sql` alone says that the query has one row.
+      if (!made.having && chance(40)) {
+        columns.k = { is: 'sql', of: { is: 'count' } };
+        delete columns.z;
+      }
+
+      return { ...made, select: columns, ...pick([{}, { limit: 1 }, { limit: 1, offset: 0 }]) };
     };
     const listed = (): Select['select'] => (chance(40) ? { l: list() } : {});
     const rows = pick<() => Expr>([

@@ -4,6 +4,7 @@ import {
   below,
   combined,
   holdsAggregate,
+  writesNoOperand,
   select,
   type CombinedSource,
   type ExpressionNode,
@@ -268,9 +269,16 @@ export function mayAggregate(node: ExpressionNode | ParamNode | null | undefined
   return holdsAggregate(node) || codeHas(node, AGGREGATES) || below(node).some(mayAggregate);
 }
 
-/** Whether a column of `own` stands in the part, outside any query and any `sql`: it is then a value that the builder writes. */
+/** Words of `sql` after which a column in it may be read by a query or a window of the text. */
+const ELSEWHERE = /\b(?:select|with|values|table|over)\b/i;
+
+/**
+ * Whether a column of `own` stands in the part as a value that the builder writes: outside any query, and in `sql` only where its
+ * text holds none of the words of {@link ELSEWHERE}. Nothing that the renderer leaves out counts.
+ */
 function holdsOwn(node: ExpressionNode | ParamNode | null | undefined, own: ReadonlySet<Source>): boolean {
-  if (!node || node.kind === 'param' || node.kind === 'sql') return false;
+  if (!node || node.kind === 'param' || writesNoOperand(node)) return false;
+  if (node.kind === 'sql' && ELSEWHERE.test(checkSql(node.texts, 'mysql'))) return false;
   if (node.kind === 'column') return own.has(node.source);
   if (node.kind === 'revealed') return holdsOwn(node.of, own);
 
@@ -292,7 +300,7 @@ function isCall({ texts, parts }: SqlNode, own: ReadonlySet<Source>): boolean {
   for (let depth = 1; depth && end < code.length; end++) depth += code[end] === '(' ? 1 : code[end] === ')' ? -1 : 0;
   const inner = code.slice(call[0].length, end - 1);
 
-  if (code.slice(end).trim() || /\b(?:select|with|values|over)\b/i.test(inner)) return false;
+  if (code.slice(end).trim() || ELSEWHERE.test(inner)) return false;
   // `*`, which only `count` takes, or a whole number alone: the aggregate names no column, so it is of this select.
   if (/^\s*(?:\*|\d+)\s*$/.test(inner)) return true;
 
@@ -302,11 +310,13 @@ function isCall({ texts, parts }: SqlNode, own: ReadonlySet<Source>): boolean {
 /**
  * Whether the part makes the select that has `own` as its sources aggregate, by proof. An aggregate of `fn` does where it
  * counts rows, reads a column of `own` as a value, or reads a `constant()`. `sql` does where it is as a whole one call of an
- * aggregate, without `over`, over `*`, a whole number or a column of `own` as a value. Whatever else it holds proves nothing,
- * the parts inside it neither: they may stand in a query or a window of its text. Unlike {@link mayAggregate}, no guess.
+ * aggregate over `*`, a whole number or a column of `own` as a value, without a word of {@link ELSEWHERE} inside. A
+ * column is read as a value also in `sql` without those words, not where its text names it. Nothing that the renderer leaves out
+ * proves anything, see {@link writesNoOperand}. A part of `sql` that is no such call proves nothing either: it may stand in a query or a
+ * window of the text. Unlike {@link mayAggregate}, no guess.
  */
 export function surelyAggregates(node: ExpressionNode | ParamNode | null | undefined, own: ReadonlySet<Source>): boolean {
-  if (!node || node.kind === 'param') return false;
+  if (!node || node.kind === 'param' || writesNoOperand(node)) return false;
   if (node.kind === 'sql') return isCall(node, own);
   // A column that `sql` or a query names may be one of the query outside, which the aggregate is then of.
   if (node.kind === 'aggregate') return !node.of || node.of.kind === 'constant' || holdsOwn(node.of, own);

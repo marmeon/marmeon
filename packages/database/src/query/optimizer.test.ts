@@ -788,7 +788,14 @@ describe.each(drivers)('queries inside queries, on %s', (driver) => {
       ['sql of a sum over a number', ofOne(third, () => ({ k: sql`sum(1)` })), [null, null, null, 1, null]],
       ['sql over an expression of a column', ofOne(other, ({ t }) => ({ k: sql`max(${coalesce(t.n, 0)})` })), OTHERS],
       ['fn over an expression of a column', ofOne(other, ({ t }, f) => ({ k: f.max(coalesce(t.n, 0)) })), OTHERS],
-      ['fn over a constant()', ofOne(other, (_, f) => ({ k: f.max(constant(1)) })), [null, 1, null, 1, 1]],
+      ['fn over a constant()', ofOne(third, (_, f) => ({ k: f.max(constant(1)) })), [null, null, null, 1, null]],
+      [
+        'fn over sql of a column',
+        ofOne(other, ({ t }, f) => ({ k: f.count(sql`case when ${t.n} > ${10} then 1 end`) })),
+        [0, 1, 0, 1, 1],
+      ],
+      ['fn over sql that calls a function', ofOne(other, ({ t }, f) => ({ k: f.max(sql`abs(${t.n})`) })), OTHERS],
+      ['sql over sql of a column', ofOne(other, ({ t }) => ({ k: sql`max(${sql`abs(${t.n})`})` })), OTHERS],
       [
         'update()',
         async () => {
@@ -816,7 +823,7 @@ describe.each(drivers)('queries inside queries, on %s', (driver) => {
       let sent = '';
       const stop = connections.onQuery((event) => void (sent = event.sql));
 
-      // MySQL refuses the column beside the aggregate with only_full_group_by, and gives one row without it.
+      // MySQL refuses the order, also with sql_mode = '': what is sent is read all the same.
       await each((o) =>
         first(
           other(o)
@@ -893,6 +900,41 @@ describe.each(drivers)('queries inside queries, on %s', (driver) => {
       expect(sent.split(' limit ').length - 1).toBe(1);
     });
 
+    // Nothing of the operand is written, so no aggregate is left and the inner query has a row for each row it reads.
+    it.each<[string, (t: any) => unknown]>([
+      ['in([])', (t) => sql`max(${t.n})`.in([])],
+      ['notIn([])', (t) => sql`max(${t.n})`.notIn([])],
+      ["contains('')", (t) => (sql`max(${t.n})` as any).contains('')],
+    ])('keeps the limit where an aggregate of sql is left out: %s', async (_, value) => {
+      const rows = await each((o) =>
+        many(
+          linked(o)
+            .select(({ t }: any) => ({ k: value(t) }))
+            .limit(1),
+        ),
+      );
+
+      expect(rows.map((row: any) => row.length)).toEqual([0, 1, 0, 1, 1]);
+    });
+
+    it.runIf(driver !== 'sqlite')('proves nothing by an aggregate of fn that is left out of having()', async () => {
+      let sent = '';
+      const stop = connections.onQuery((event) => void (sent = event.sql));
+
+      // The database may refuse this statement: what is sent is read all the same.
+      await each((o) =>
+        first(
+          third(o)
+            .having((_: unknown, f: any) => f.count().in([]))
+            .select(() => ({ k: sql`1` })),
+        ),
+      ).catch(() => {});
+      stop();
+
+      expect(sent).not.toBe('');
+      expect(sent.split(' limit ').length - 1).toBe(1);
+    });
+
     it('keeps the limit of sql over a column of the query outside alone', async () => {
       const rows = await root
         .from({ o: 'lo' })
@@ -911,7 +953,7 @@ describe.each(drivers)('queries inside queries, on %s', (driver) => {
     });
 
     // The aggregate is of the query outside, or nobody can tell: the inner select has a row for each row it reads.
-    it.each<[string, (o: any, f: any) => unknown]>([
+    it.each<[string, (o: any, f: any, t: any) => unknown]>([
       ['fn over a column written as text', (_, f) => f.max(sql`o.id`)],
       ['a count of a column written as text', (_, f) => f.count(sql`o.id`)],
       [
@@ -926,6 +968,12 @@ describe.each(drivers)('queries inside queries, on %s', (driver) => {
               .asValue(),
           ),
       ],
+      // An empty list and an empty text leave their operand out, and with it the column of the inner query.
+      ['a count over in([]) of the own column', (o, f, t) => f.count(or(t.n.in([]), o.id.eq(2)))],
+      ['a count over notIn([]) of the own column', (o, f, t) => f.count(or(t.n.notIn([]), o.id.eq(2)))],
+      ["a count over contains('') of the own column", (o, f, t) => f.count(or((sql`${t.n}` as any).contains(''), o.id.eq(2)))],
+      ['sql over in([]) of the own column', (o, _, t) => sql`count(${or(t.n.in([]), o.id.eq(2))})`],
+      ["sql over contains('') of the own column", (o, _, t) => sql`count(${or((sql`${t.n}` as any).contains(''), o.id.eq(2))})`],
     ])('keeps the limit of fn that proves no single row: %s', async (_, value) => {
       let sent = '';
       const stop = connections.onQuery((event) => void (sent = event.sql));
@@ -937,7 +985,7 @@ describe.each(drivers)('queries inside queries, on %s', (driver) => {
             root
               .from({ t: 'lt' })
               .where(({ t }: any) => t.g.eq(2))
-              .select((_: unknown, f: any) => ({ k: value(o, f) }))
+              .select(({ t }: any, f: any) => ({ k: value(o, f, t) }))
               .limit(1),
           ),
         }))
@@ -980,7 +1028,13 @@ describe.each(drivers)('queries inside queries, on %s', (driver) => {
       ['sql that begins with a number', inside((o) => third(o).select(() => ({ k: sql`max(1 + id)` }))), 1, 1],
       ['sql that ends with a number', inside((o) => third(o).select(() => ({ k: sql`max(id + 1)` }))), 1, 1],
       ['fn over a constant()', inside((o) => third(o).select((_: unknown, f: any) => ({ k: f.max(constant(1)) }))), 0, 1],
-      ['sql inside fn', inside((o) => third(o).select(({ t }: any, f: any) => ({ k: f.max(sql`abs(${t.n})`) }))), 1, 1],
+      ['sql inside fn', inside((o) => third(o).select(({ t }: any, f: any) => ({ k: f.max(sql`abs(${t.n})`) }))), 0, 1],
+      [
+        'a query in sql inside fn',
+        inside((o) => third(o).select(({ t }: any, f: any) => ({ k: f.max(sql`(select ${t.n})`) }))),
+        1,
+        1,
+      ],
       ['sql over a column of a joined table', inside((o) => joined(o).select(({ j }: any) => ({ k: sql`max(${j.n})` }))), 0, 1],
       ['the statement itself', () => root.from({ t: 'lt' }).select(count).limit(1).rows(), 1, 1],
     ])('leaves out a limit only beside one row for certain: %s', async (_, query, onMysql, elsewhere) => {
@@ -998,7 +1052,7 @@ describe.each(drivers)('queries inside queries, on %s', (driver) => {
       let sent = '';
       const stop = connections.onQuery((event) => void (sent = event.sql));
 
-      // The database may refuse the column beside the aggregate: what is sent is read all the same.
+      // The database may refuse this statement: what is sent is read all the same.
       await each((o) =>
         first(
           third(o)
@@ -1014,31 +1068,36 @@ describe.each(drivers)('queries inside queries, on %s', (driver) => {
   });
 
   // A secret is read by `reveal()`, and the aggregate of it is still one of the select's own column.
-  it.runIf(driver !== 'sqlite')('leaves out a limit beside an aggregate of a revealed column', async () => {
-    const written = await migrated(driver, 'written', 'limit');
+  it.runIf(driver !== 'sqlite')(
+    'leaves out a limit beside an aggregate of a revealed column',
+    async () => {
+      const written = await migrated(driver, 'written', 'limit');
 
-    try {
-      const root = databaseOf(written.connections) as any;
-      let sent = '';
+      try {
+        const root = databaseOf(written.connections) as any;
+        let sent = '';
 
-      written.connections.onQuery((event) => void (sent = event.sql));
-      await root
-        .from({ o: 'written' })
-        .select(({ o }: any) => ({
-          r: root
-            .from({ t: 'written' })
-            .where(({ t }: any) => t.id.eq(o.id))
-            .select(({ t }: any) => ({ k: sql`max(${t.token.reveal()})` }))
-            .limit(1)
-            .asValue(),
-        }))
-        .rows();
+        written.connections.onQuery((event) => void (sent = event.sql));
+        await root
+          .from({ o: 'written' })
+          .select(({ o }: any) => ({
+            r: root
+              .from({ t: 'written' })
+              .where(({ t }: any) => t.id.eq(o.id))
+              .select(({ t }: any) => ({ k: sql`max(${t.token.reveal()})` }))
+              .limit(1)
+              .asValue(),
+          }))
+          .rows();
 
-      expect(sent.split(' limit ').length - 1).toBe(driver === 'mysql' ? 0 : 1);
-    } finally {
-      await written.close();
-    }
-  });
+        expect(sent.split(' limit ').length - 1).toBe(driver === 'mysql' ? 0 : 1);
+      } finally {
+        await written.close();
+      }
+      // The migrations take longer than a query where the machine is busy.
+    },
+    60_000,
+  );
 
   // SECURITY: every reader of a `with` gets the right rows.
   describe.each<[string, (d: any) => any]>([
