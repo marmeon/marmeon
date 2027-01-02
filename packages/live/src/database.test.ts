@@ -24,6 +24,10 @@ import {
   type LiveTarget,
 } from './__fixtures__/database.ts';
 
+// Nearly every test makes and migrates a database of its own, which takes seconds on a busy machine. The limit is also above the waits
+// inside (10 s, one 20 s), so that a wait for something that never comes fails with what it saw and not on the clock.
+vi.setConfig({ testTimeout: 30_000 });
+
 const targets: readonly {
   name: string;
   run: boolean;
@@ -366,8 +370,7 @@ for (const { name, run, fresh } of targets) {
         stop();
       });
 
-      // Its own timeout above the inner wait: a busy CI runner needs seconds for the 350 writes and 25 prunes, and a lost hint must fail the
-      // assertion on `heard`, not the test's clock.
+      // A busy CI runner needs seconds for the 350 writes and 25 prunes, so the wait for `heard` is a long one.
       it('loses and doubles no hint when it prunes while the poller reads', async () => {
         const { target, drop } = await fresh();
         const clock = travelling();
@@ -416,7 +419,7 @@ for (const { name, run, fresh } of targets) {
         expect(heard.map((message) => (message as { seq: number }).seq).sort((x, y) => x - y)).toEqual(
           [...sent].sort((x, y) => x - y),
         );
-      }, 30_000);
+      });
 
       /** A listening process A (cursor above 0) and a B, on a database whose table is then dropped and made again. */
       async function recreating({ info, onLost }: { info?: (message: string) => void; onLost?: () => void } = {}) {
@@ -744,7 +747,7 @@ for (const { name, run, fresh } of targets) {
         expect(heard.map((message) => (message as { seq: number }).seq)).toEqual([own, foreign]);
       });
 
-      // The poll comes three seconds in, more than half the default timeout: its own timeout lets the inner wait be the one that fails.
+      // The poll comes three seconds in.
       it('says in hello what the process delivered: a row of another process counts after the poll, its own at once', async () => {
         const { backendA, backendB, heard, listenA } = await two({ pollMs: 3_000 });
 
@@ -761,7 +764,7 @@ for (const { name, run, fresh } of targets) {
         const own = await backendA.refresh('orders.8', null, undefined);
 
         expect(await backendA.seqs(['orders.7', 'orders.8'])).toEqual([before, own]);
-      }, 30_000);
+      });
 
       it('hears each of its own hints exactly once while the poller reads concurrently', async () => {
         const { backendA, heard, listenA } = await two({ pollMs: 1 });
@@ -778,7 +781,7 @@ for (const { name, run, fresh } of targets) {
         const ids = heard.map((message) => (message as { seq: number }).seq);
 
         expect([...ids].sort((x, y) => x - y)).toEqual([...sent].sort((x, y) => x - y));
-      }, 30_000);
+      });
 
       it('logs a flapping database once per minute, and the recovery only of a streak it logged', async () => {
         const { target, drop } = await fresh();
@@ -830,7 +833,7 @@ for (const { name, run, fresh } of targets) {
         await polls(3);
         failing = false;
         await vi.waitFor(() => expect(levels()).toEqual(['error', 'info', 'error', 'info']), { timeout: 10_000 });
-      }, 30_000);
+      });
 
       it('a failing prune is logged, and does not make the next poll announce a recovery', async () => {
         const { backendA, logsA, listenA } = await two({ pollMs: 10 });
@@ -1048,7 +1051,7 @@ for (const { name, run, fresh } of targets) {
         });
         // The table made anew has lost the rows a stream may wait for: told once, whichever driver notices it first.
         expect(onLost).toHaveBeenCalledTimes(1);
-      }, 30_000);
+      });
 
       it('logs a poll failure that came right behind a logged prune failure, and announces its recovery', async () => {
         const { target, drop } = await fresh();
@@ -1086,7 +1089,7 @@ for (const { name, run, fresh } of targets) {
         await vi.waitFor(() => expect(calls).toBeGreaterThanOrEqual(until), { timeout: 10_000 });
         failing = false;
         await vi.waitFor(() => expect(logs.map((log) => log.level)).toEqual(['error', 'error', 'info']), { timeout: 10_000 });
-      }, 30_000);
+      });
 
       describe('rows lost to a gap', () => {
         /** The gap that tells listeners (`LOST_AFTER_MS` of the backend): a minute less than rows are kept. */
@@ -1200,7 +1203,16 @@ for (const { name, run, fresh } of targets) {
             () => backendA.close(),
             () => backendB.close(),
           );
-          /** Waits for a few more rounds of the loop (counted, not timed). */
+          const prune = vi.spyOn(backendA, 'prune');
+          /**
+           * Takes the connection down once the first round has pruned: before that the prune fails too and logs an error of its own. `rounds()`
+           * does not say so, because a round asks for the connection up to three times.
+           */
+          const goDown = async () => {
+            await vi.waitFor(() => expect(prune.mock.settledResults[0]?.type).toBe('fulfilled'), { timeout: 10_000 });
+            gate.failing = true;
+          };
+          /** Waits until the loop has asked for the connection a few more times (counted, not timed). */
           const rounds = async (more: number) => {
             const until = gate.calls + more;
 
@@ -1233,7 +1245,7 @@ for (const { name, run, fresh } of targets) {
           };
           const levels = (level: string) => logs.filter((log) => log.level === level);
 
-          return { clock, backendA, backendB, connectionsB, gate, logs, errorLines, levels, rounds, hold, hang };
+          return { clock, backendA, backendB, connectionsB, gate, logs, errorLines, levels, rounds, goDown, hold, hang };
         }
 
         it('a pause of the connection between two good polls tells the listener that rows may be gone, once, before the next message', async () => {
@@ -1341,12 +1353,11 @@ for (const { name, run, fresh } of targets) {
         });
 
         it('a run of failed polls of the gap tells the listener that rows may be gone, once', async () => {
-          const { clock, backendA, gate, levels, rounds } = await watched();
+          const { clock, backendA, gate, levels, rounds, goDown } = await watched();
           const onLost = vi.fn();
 
           await backendA.listen(() => {}, onLost);
-          await rounds(2);
-          gate.failing = true;
+          await goDown();
           await vi.waitFor(() => expect(levels('error')).toHaveLength(1), { timeout: 10_000 });
           clock.time += LOST_AFTER_MS;
           gate.failing = false;
@@ -1358,10 +1369,9 @@ for (const { name, run, fresh } of targets) {
 
         /** A gap that tells: the connection fails, the clock travels past the limit, the connection works again. */
         async function gapped(watch: Awaited<ReturnType<typeof watched>>, beforeReturn?: () => void) {
-          const { clock, gate, levels, rounds } = watch;
+          const { clock, gate, levels, rounds, goDown } = watch;
 
-          await rounds(2);
-          gate.failing = true;
+          await goDown();
           await vi.waitFor(() => expect(levels('error')).toHaveLength(1), { timeout: 10_000 });
           clock.time += LOST_AFTER_MS;
           beforeReturn?.();
@@ -1392,10 +1402,9 @@ for (const { name, run, fresh } of targets) {
           await watch.backendA.listen(() => {}, lostA);
           await watch.backendA.listen(() => {}, lostB);
           // The close ends the loop, so there is no recovery line to wait for.
-          const { clock, gate, levels, rounds } = watch;
+          const { clock, gate, levels, goDown } = watch;
 
-          await rounds(2);
-          gate.failing = true;
+          await goDown();
           await vi.waitFor(() => expect(levels('error')).toHaveLength(1), { timeout: 10_000 });
           clock.time += LOST_AFTER_MS;
           gate.failing = false;
@@ -1470,12 +1479,11 @@ for (const { name, run, fresh } of targets) {
         });
 
         it('a logger that throws on the recovery line does not leave the stall standing: the second hint after it keeps its props, and no failure is logged again', async () => {
-          const { clock, backendA, backendB, gate, levels, rounds } = await watched();
+          const { clock, backendA, backendB, gate, levels, rounds, goDown } = await watched();
           const heard: LiveMessage[] = [];
 
           await backendA.listen((message) => heard.push(message));
-          await rounds(2);
-          gate.failing = true;
+          await goDown();
           await vi.waitFor(() => expect(levels('error')).toHaveLength(1), { timeout: 10_000 });
           // Past the time rows are kept, so the poll that fails has been logged as a streak.
           clock.time += 6 * MINUTE;
@@ -1639,12 +1647,11 @@ for (const { name, run, fresh } of targets) {
         });
 
         it('a shorter outage tells nothing', async () => {
-          const { clock, backendA, gate, levels, rounds } = await watched();
+          const { clock, backendA, gate, levels, rounds, goDown } = await watched();
           const onLost = vi.fn();
 
           await backendA.listen(() => {}, onLost);
-          await rounds(2);
-          gate.failing = true;
+          await goDown();
           await vi.waitFor(() => expect(levels('error')).toHaveLength(1), { timeout: 10_000 });
           clock.time += LOST_AFTER_MS - 1;
           gate.failing = false;
