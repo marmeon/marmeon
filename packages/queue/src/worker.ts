@@ -3182,7 +3182,7 @@ export class Worker {
         this.#deps.errors.report(reported ?? shownError(name, true, error), {
           source: 'job',
           context,
-          log: { message: line, bindings, fields: { channel: 'queue', ...fields } },
+          log: { message: line, bindings: { channel: 'queue', ...bindings }, fields },
         });
       } else {
         return this.#deps.logger.child(bindings).error(line, fields);

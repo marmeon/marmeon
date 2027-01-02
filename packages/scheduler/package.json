@@ -90,6 +90,7 @@
     "marmeon": "workspace:*",
     "@marmeon/database": "workspace:*",
     "@marmeon/encryption": "workspace:*",
+    "@marmeon/log": "workspace:*",
     "@marmeon/queue": "workspace:*",
     "@marmeon/redis": "workspace:*",
     "valibot": "^1.5.0"

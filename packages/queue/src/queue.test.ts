@@ -6,6 +6,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { Cache, CacheServiceProvider } from '@marmeon/cache';
 import {
   Clock,
+  ConsoleLogger,
   createApplication,
   currentLogContext,
   ErrorReports,
@@ -1854,6 +1855,72 @@ describe('the worker', () => {
       jobId: retried,
       attempt: 1,
     });
+  });
+
+  /** Fails one job on a worker whose error reporter writes through the logger `rootOf` makes: the line, and what the `log` channel carries. */
+  const failThrough = async (rootOf: (application: Application) => Logger) => {
+    await using application = await app();
+    const container = application.container;
+    const driver = new MemoryQueueDriver({ clock: container.make(Clock) });
+    const failed = new MemoryFailedJobStore();
+    const runner = new JobRunner(container, container.make(JobRegistry), async () =>
+      container.make((await import('@marmeon/encryption')).Encrypter),
+    );
+    const raw: unknown[] = [];
+    const off = channels.subscribe(application, 'log', ({ message, context }) => {
+      if (message.startsWith('Failed ')) raw.push(context);
+    });
+
+    onTestFinished(off);
+    const id = await push(application, driver, 'test.flaky', { failUntil: 9 }, { tries: 1, backoff: [0] });
+
+    await new Worker({
+      driver,
+      connection: 'memory',
+      runner,
+      failed,
+      clock: container.make(Clock),
+      logger: silent,
+      errors: new ErrorReports(rootOf(application), container.make(Redactor), container),
+    }).run({ queues: ['default'], stopWhenEmpty: true });
+
+    return {
+      raw,
+      fields: { channel: 'queue', job: 'test.flaky', jobId: id, attempt: 1, queue: 'default', ms: expect.any(Number) },
+    };
+  };
+
+  it.each([
+    { root: 'no channel', bindings: {} },
+    { root: 'a channel of the app', bindings: { channel: 'app' } },
+  ])('writes the Failed line of a reported job with channel queue when the root is bound with $root', async ({ bindings }) => {
+    const lines: Record<string, unknown>[] = [];
+    const destination = new Writable({
+      write(chunk, _encoding, done) {
+        lines.push(JSON.parse(String(chunk)));
+        done();
+      },
+    });
+    const { raw, fields } = await failThrough((application) =>
+      createPinoLogger({ level: 'info', format: 'json' }, { destination, app: application }).child(bindings),
+    );
+
+    expect(lines).toEqual([
+      { ...fields, level: 50, time: expect.any(Number), msg: expect.stringMatching(/^Failed test\.flaky/) },
+    ]);
+    expect(raw).toEqual([fields]);
+  });
+
+  it('writes the Failed line of a reported job with channel queue on the console too, when the app bound its root with a channel', async () => {
+    const printed = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    onTestFinished(() => printed.mockRestore());
+    const { raw, fields } = await failThrough((application) => new ConsoleLogger({ channel: 'app' }, application));
+    const line = String(printed.mock.calls[0]?.[0]);
+
+    expect(line).toMatch(/^\[error\] Failed test\.flaky/);
+    expect(JSON.parse(line.slice(line.indexOf('{')))).toEqual(fields);
+    expect(raw).toEqual([fields]);
   });
 
   it("traces an attempt that cannot run on queue.job — a job held for a worker that knows it, a poisoned payload — ending with its error, its log in the job's context", async () => {

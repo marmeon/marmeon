@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { Writable } from 'node:stream';
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import type { AddressInfo } from 'node:net';
@@ -9,6 +10,7 @@ import { runTransaction } from '@marmeon/core/internal';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { Controller, HttpServiceProvider, type PageObject } from '@marmeon/http';
 import { PageSession, ServerServing } from '@marmeon/http/internal';
+import { createPinoLogger } from '@marmeon/log';
 import { ServerServiceProvider, startServer } from '@marmeon/server';
 import { SessionEndings, SessionServiceProvider } from '@marmeon/session';
 import type { HttpContext, Next } from '@marmeon/router';
@@ -391,12 +393,66 @@ describe("the live package's error lines", () => {
     const exception = 'Error: the backend refused Cookie: [redacted]; marmeon_session=[redacted]';
 
     expect(logged).toEqual([
-      { message: 'A live hint on "users.1" could not be sent', context: { channel: 'users.1', exception } },
+      { message: 'A live hint on "users.1" could not be sent', context: { liveChannel: 'users.1', exception } },
       { message: 'A live stream could not start (the live backend failed)', context: { exception } },
       { message: 'The streams of a session that ended could not be closed (the live backend failed)', context: { exception } },
     ]);
     await app.shutdown();
   });
+
+  it.each([
+    { root: 'no channel', bindings: {} },
+    { root: 'a channel of the app', bindings: { channel: 'app' } },
+  ])(
+    'name the live channel of a lost hint liveChannel, beside channel live, when the root is bound with $root',
+    async (given) => {
+      const lines: Record<string, unknown>[] = [];
+      const destination = new Writable({
+        write(chunk, _encoding, done) {
+          lines.push(JSON.parse(String(chunk)));
+          done();
+        },
+      });
+      const memory = new MemoryLiveBackend();
+      const failing: LiveBackend = {
+        refresh: () => Promise.reject(new Error('down')),
+        end: memory.end.bind(memory),
+        seqs: memory.seqs.bind(memory),
+        listen: memory.listen.bind(memory),
+        close: memory.close.bind(memory),
+      };
+      const app = await createApplication(
+        {
+          root,
+          discover: false,
+          providers: [EncryptionServiceProvider, HttpServiceProvider, SessionServiceProvider, LiveServiceProvider],
+        },
+        {
+          env: { APP_KEY: generateKey(), SESSION_DRIVER: 'memory' },
+          override: (container) => {
+            container.instance(LiveBackend, failing);
+            container.instance(
+              Logger,
+              createPinoLogger({ level: 'error', format: 'json' }, { destination }).child(given.bindings),
+            );
+          },
+        },
+      );
+
+      await app.container.make(Broadcaster).refresh('users.1');
+      await app.shutdown();
+      expect(lines).toEqual([
+        {
+          level: 50,
+          time: expect.any(Number),
+          channel: 'live',
+          liveChannel: 'users.1',
+          exception: 'Error: down',
+          msg: 'A live hint on "users.1" could not be sent',
+        },
+      ]);
+    },
+  );
 });
 
 describe("a logger that fails does not stop the start or fail a session's end", () => {

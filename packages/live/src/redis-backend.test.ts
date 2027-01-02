@@ -1,4 +1,6 @@
+import { Writable } from 'node:stream';
 import { Redactor } from '@marmeon/core';
+import { createPinoLogger } from '@marmeon/log';
 import type { RedisConnection } from '@marmeon/redis';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { messageText, type LiveMessage } from './backend.ts';
@@ -378,6 +380,32 @@ describe('the Redis live backend without a server', () => {
       expect(uncaught).toEqual([]);
     },
   );
+
+  it("names the Redis channel of an invalid message liveChannel, beside the logger's own channel", async () => {
+    const lines: Record<string, unknown>[] = [];
+    const destination = new Writable({
+      write(chunk, _encoding, done) {
+        lines.push(JSON.parse(String(chunk)));
+        done();
+      },
+    });
+    const logger = createPinoLogger({ level: 'info', format: 'json' }, { destination }).child({ channel: 'live' });
+    const { connection, publish } = fakeRedis();
+    const backend = backendOf(connection, logger as never);
+
+    cleanups.push(() => backend.close());
+    await backend.listen(vi.fn());
+    publish('not a live message');
+    expect(lines).toEqual([
+      {
+        level: 40,
+        time: expect.any(Number),
+        channel: 'live',
+        liveChannel: 'test:live',
+        msg: 'A live message that is not one was published on the live channel; ignored',
+      },
+    ]);
+  });
 
   it.each(['throws', 'rejects'] as const)(
     'a logger that %s on an invalid message neither breaks the connection callback nor leaves an unhandled rejection, and the next message is heard',

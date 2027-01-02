@@ -1,5 +1,6 @@
 import { hostname } from 'node:os';
 import { join } from 'node:path';
+import { Writable } from 'node:stream';
 import { Cache, CacheServiceProvider, type LockStore } from '@marmeon/cache';
 import { CACHE_MIGRATION, MemoryStore, StoreCache } from '@marmeon/cache/internal';
 import { CliServiceProvider, DevProcesses, type CommandInput } from 'marmeon';
@@ -7,6 +8,7 @@ import { CommandRegistry } from 'marmeon/internal';
 import { showInstead } from '@marmeon/core/internal';
 import {
   Clock,
+  ConsoleLogger,
   createApplication,
   currentLogContext,
   defineModule,
@@ -30,6 +32,7 @@ import { shownFor } from '@marmeon/core/internal';
 import { Connections, DatabaseServiceProvider, type Migration } from '@marmeon/database';
 import { runMigration } from '@marmeon/database/internal';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
+import { createPinoLogger } from '@marmeon/log';
 import {
   Queue,
   QueueConnections,
@@ -42,7 +45,7 @@ import { QUEUE_MIGRATION } from '@marmeon/queue/internal';
 import * as v from 'valibot';
 import { readdirSync, readFileSync } from 'node:fs';
 import { Output } from 'marmeon';
-import { afterEach, assert, describe, expect, it, vi } from 'vitest';
+import { afterEach, assert, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ScheduleError } from './cron.ts';
 import { collectTasks } from './schedule.ts';
 import {
@@ -2215,6 +2218,52 @@ describe('events', () => {
       }),
     );
     await app.shutdown();
+  });
+
+  /** Runs a failing task in an app whose error reporter writes through the logger `rootOf` makes; what the `log` channel carries. */
+  const failThrough = async (rootOf: (app: Application) => Logger) => {
+    const { scheduler, app, clock } = await boot(defineSchedule((s) => void s.call(FailingTask).everyMinute().name('failing')));
+    const raw: unknown[] = [];
+    const off = channels.subscribe(app, 'log', ({ context }) => void raw.push(context));
+
+    app.container.instance(ErrorReports, new ErrorReports(rootOf(app), app.container.make(Redactor), app.container));
+    await Promise.all((await scheduler.tick(clock.now())).runs.map((run) => run.done));
+    off();
+    await app.shutdown();
+
+    return raw;
+  };
+  const failedFields = { channel: 'schedule', task: 'failing', exception: 'Error: the report service is down' };
+
+  it.each([
+    { root: 'no channel', bindings: {} },
+    { root: 'a channel of the app', bindings: { channel: 'app' } },
+  ])('writes the Failed line of a task with channel schedule when the root is bound with $root', async ({ bindings }) => {
+    const lines: Record<string, unknown>[] = [];
+    const destination = new Writable({
+      write(chunk, _encoding, done) {
+        lines.push(JSON.parse(String(chunk)));
+        done();
+      },
+    });
+    const raw = await failThrough((app) =>
+      createPinoLogger({ level: 'info', format: 'json' }, { destination, app }).child(bindings),
+    );
+
+    expect(lines).toEqual([{ ...failedFields, level: 50, time: expect.any(Number), msg: 'Failed: failing' }]);
+    expect(raw).toEqual([failedFields]);
+  });
+
+  it('writes the Failed line of a task with channel schedule on the console too, when the app bound its root with a channel', async () => {
+    const printed = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    onTestFinished(() => printed.mockRestore());
+    const raw = await failThrough((app) => new ConsoleLogger({ channel: 'app' }, app));
+    const line = String(printed.mock.calls[0]?.[0]);
+
+    expect(line).toMatch(/^\[error\] Failed: failing \{/);
+    expect(JSON.parse(line.slice(line.indexOf('{')))).toEqual(failedFields);
+    expect(raw).toEqual([failedFields]);
   });
 
   it("logs a failed run, a failing listener and a failed tick masked by the app's Redactor — the session cookie an error quotes stays out", async () => {
