@@ -20,7 +20,7 @@ export const DEFAULT_NEW_VERSION_MESSAGE =
  */
 export type DocumentChangeHow = 'assign' | 'replace' | 'reload';
 
-type DocumentChangeCore = Pick<NavigatorCore, 'window' | 'left' | 'leave' | 'emit' | 'fire' | 'blocking' | 'ask'>;
+type DocumentChangeCore = Pick<NavigatorCore, 'window' | 'left' | 'leave' | 'emit' | 'fire' | 'blocking' | 'mayLeave'>;
 
 /**
  * The full loads of one navigator, and the new build it postponed.
@@ -34,6 +34,8 @@ export class DocumentChange {
    */
   #newVersion: string | undefined;
   readonly #listeners = new Set<() => void>();
+  /** The question about unsaved changes is open. */
+  #asking = false;
 
   /** @internal */
   constructor(core: DocumentChangeCore) {
@@ -103,6 +105,9 @@ export class DocumentChange {
     // Postponed already: no new question for every request that finds out again (a poll, an island).
     if (this.#newVersion !== undefined) return false;
     const unsaved = consented === true ? [] : this.#core.blocking(() => true, consented ?? []);
+
+    // Every request finds the same new build: one question. Behind the guards check, so a visit that passed them all still loads.
+    if (unsaved.length > 0 && this.#asking) return false;
     let prevented = false;
     const event: VersionChange = {
       location: href,
@@ -116,10 +121,21 @@ export class DocumentChange {
 
     this.#core.emit('version', undefined, event);
     if (this.#core.left) return true;
-    const stay =
-      prevented ||
-      (unsaved.length > 0 &&
-        !(await this.#core.ask({ kind: 'leave', message: unsaved[0]!.message ?? DEFAULT_NEW_VERSION_MESSAGE })));
+    let stay = prevented;
+
+    if (!stay && unsaved.length > 0) {
+      this.#asking = true;
+      try {
+        stay = !(await this.#core.mayLeave(
+          () => true,
+          { ignored: consented ?? [] },
+          () => this.#core.left,
+          DEFAULT_NEW_VERSION_MESSAGE,
+        ));
+      } finally {
+        this.#asking = false;
+      }
+    }
 
     if (this.#core.left) return true;
     if (stay) {

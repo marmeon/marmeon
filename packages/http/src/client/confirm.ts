@@ -46,7 +46,9 @@ export interface ConfirmRequest extends ConfirmOptions {
  */
 export type ConfirmAnswer = boolean | string;
 
-/** Shows a {@link ConfirmRequest} and resolves with the answer. */
+/**
+ * Shows a {@link ConfirmRequest} and resolves with the answer. It may be called while a question is open: show one at a time.
+ */
 export type ConfirmHandler = (request: ConfirmRequest) => ConfirmAnswer | Promise<ConfirmAnswer>;
 
 /** The parts of `window` the browser's own dialogs need. */

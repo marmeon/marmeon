@@ -4,7 +4,6 @@
  * 409) is never stopped. Attached where a component guards (React: `useBlocker`, a form's `guard`) — a visit's own
  * confirmation (`confirm`) is the core's, asked with or without it.
  */
-import { DEFAULT_LEAVE_MESSAGE } from '../confirm.ts';
 import type { FeatureHost } from '../core.ts';
 import { defineFeature, type PendingVisit } from '../feature.ts';
 import type { HistoryState, NavigateEvent } from '../history.ts';
@@ -29,7 +28,7 @@ export interface IgnoredGuard {
   active?(): boolean;
 }
 
-type GuardCore = Pick<FeatureHost, 'window' | 'key' | 'layers' | 'left' | 'started' | 'ask' | 'mayLeave'>;
+type GuardCore = Pick<FeatureHost, 'window' | 'key' | 'layers' | 'owner' | 'top' | 'left' | 'started' | 'mayLeave'>;
 
 /** The guards of one navigator. */
 export class Guards {
@@ -52,19 +51,11 @@ export class Guards {
    * @internal
    */
   check(visit: PendingVisit): boolean | Promise<boolean> {
-    const {
-      options: { ignoreGuards },
-      leaving,
-    } = visit;
+    const { leaving, ignored } = visit;
 
-    if (ignoreGuards === true || visit.ignored === true) return true;
-    const blocking = this.blocking(leaving, ignoreGuards);
+    if (ignored === true || this.blocking(leaving, ignored).length === 0) return true;
 
-    if (blocking.length === 0) return true;
-    // Exactly those the question is about: the visit does not ask about them again.
-    visit.ignored = [...visit.ignored, ...blocking];
-
-    return this.#core.mayLeave(leaving, ignoreGuards);
+    return this.#core.mayLeave(leaving, visit, visit.gone);
   }
 
   /**
@@ -120,16 +111,17 @@ export class Guards {
    * by going back — its close asked already.
    */
   navigate(event: NavigateEvent, state: HistoryState, closing: boolean): boolean {
-    const { window, layers, key } = this.#core;
+    const { window, layers, key, owner } = this.#core;
     const to = event.destination.key;
     const passing = this.#passing === to;
 
     this.#passing = undefined;
     if (closing || passing) return false;
     const target = new Set<string>([state.key, ...(state.layer?.below ?? [])]);
-    const blocking = this.blocking((level) => !target.has(level === 0 ? key! : layers[level - 1]!.entry));
+    const leaving = (level: number) => !target.has(level === 0 ? key! : layers[level - 1]!.entry);
 
-    if (blocking.length === 0) return false;
+    if (this.blocking(leaving).length === 0) return false;
+    const top = this.#core.top();
     const navigation = window.navigation!;
 
     if (event.cancelable) event.preventDefault();
@@ -140,12 +132,15 @@ export class Guards {
       event.intercept({ scroll: 'manual', focusReset: 'manual', handler: () => navigation.traverseTo(from) });
     }
 
-    void this.#core.ask({ kind: 'leave', message: blocking[0]!.message ?? DEFAULT_LEAVE_MESSAGE }).then((leave) => {
-      if (!leave || this.#core.left) return;
-      this.#passing = to;
-      // A task later: a traversal the browser is still cancelling refuses another one (`InvalidStateError`, Chrome 154).
-      setTimeout(() => navigation.traverseTo(to));
-    });
+    // The answer counts only on the entry it was asked on, with its page still mounted (a closed owner: also a document left).
+    void this.#core
+      .mayLeave(leaving, undefined, () => owner.closed || this.#core.top() !== top)
+      .then((leave) => {
+        if (!leave) return;
+        this.#passing = to;
+        // A task later: a traversal the browser is still cancelling refuses another one (`InvalidStateError`, Chrome 154).
+        setTimeout(() => navigation.traverseTo(to));
+      });
 
     return true;
   }

@@ -15,6 +15,7 @@ import {
   PROTOCOL_VERSION,
 } from '../protocol.ts';
 import type { ConfirmRequest } from './confirm.ts';
+import type { Visit } from './events.ts';
 import { dirtyPaths, isDirtyPath } from './forms.ts';
 import { isCurrentLink } from './links.ts';
 import { boot, FakeWindow, historyFeatures, ORIGIN, page, pageResponse, PATHS, settle, withActions } from './test-window.ts';
@@ -2023,6 +2024,529 @@ describe.each(PATHS)('the guard on the %s path', (path) => {
       await navigator.visit('/people', { replace: true });
       expect(asked).toEqual([{ kind: 'leave', message: 'Dialog.' }]);
       expect(win.requests).toHaveLength(sent);
+    });
+  });
+
+  describe('what changed while the question was open', () => {
+    /** An app's own dialog: every question waits until the test answers it. */
+    const questions = () => {
+      const asked: string[] = [];
+      const waiting: ((leave: boolean) => void)[] = [];
+
+      return {
+        asked,
+        confirm: (request: ConfirmRequest) =>
+          new Promise<boolean>((resolve) => {
+            asked.push(request.message);
+            waiting.push(resolve);
+          }),
+        answer: async (leave: boolean, at = asked.length - 1) => {
+          waiting[at]!(leave);
+          await drain();
+        },
+      };
+    };
+    const drain = async () => {
+      for (let round = 0; round < 6; round++) await settle();
+    };
+    /** A page of the URL's path, or a dialog for `/edit` and `/top`. */
+    const answering = (url: string) => {
+      const { pathname } = new URL(url);
+      const body = page(pathname, { at: pathname });
+
+      return pageResponse(
+        pathname === '/edit' || pathname === '/top' ? { ...body, layer: { key: pathname, base: '/start' } } : body,
+      );
+    };
+    const started = () => {
+      const dialogs = questions();
+      const app = tab(page('/start'), undefined, { confirm: dialogs.confirm });
+
+      app.win.handler = answering;
+
+      return { ...app, ...dialogs };
+    };
+    const sent = (win: FakeWindow) => win.requests.map((request) => `${request.method} ${new URL(request.url).pathname}`);
+    const eventsFor = (navigator: Navigator, url: string) => {
+      const seen: string[] = [];
+
+      const note = (name: string, visit: Visit) => {
+        if (visit.url === url) seen.push(name);
+      };
+
+      navigator.on('start', (visit) => note('start', visit));
+      navigator.on('cancel', (visit) => note('cancel', visit));
+      navigator.on('finish', (visit) => note('finish', visit));
+      navigator.on('exception', (error) => note('exception', error.visit));
+
+      return seen;
+    };
+
+    it('a newer page that landed ends the visit: nothing sent, its guard not asked, no event', async () => {
+      const { win, navigator, visible, asked, answer } = started();
+      const lift = navigator.use(guard).add({ message: 'old' });
+      const events = eventsFor(navigator, '/a');
+      const old = navigator.visit('/a');
+
+      await navigator.visit('/b', { ignoreGuards: true });
+      lift();
+      navigator.use(guard).add({ message: 'new' });
+      await answer(true);
+      expect(visible().url).toBe('/b');
+      expect(await old).toBeUndefined();
+      expect(sent(win)).toEqual(['GET /b']);
+      expect(asked).toEqual(['old']);
+      expect(events).toEqual([]);
+    });
+
+    it('a newer page with `replace` ends the visit too', async () => {
+      const { win, navigator, visible, answer } = started();
+
+      navigator.use(guard).add({ message: 'old' });
+      const old = navigator.visit('/a');
+
+      await navigator.visit('/b', { ignoreGuards: true, replace: true });
+      await answer(true);
+      expect(visible().url).toBe('/b');
+      expect(await old).toBeUndefined();
+      expect(sent(win)).toEqual(['GET /b']);
+    });
+
+    it('Back to another entry of an equal URL ends the visit', async () => {
+      const { win, navigator, visible, answer } = started();
+
+      await navigator.visit('/x');
+      await navigator.visit('/x');
+      const lift = navigator.use(guard).add({ message: 'old' });
+      const old = navigator.visit('/a');
+
+      lift();
+      win.back();
+      await drain();
+      await answer(true);
+      expect(visible().url).toBe('/x');
+      expect(await old).toBeUndefined();
+      expect(sent(win)).toEqual(['GET /x', 'GET /x']);
+    });
+
+    it.each([
+      { name: 'Stay keeps the page', leave: false, url: '/start', requests: [] },
+      { name: 'Leave goes', leave: true, url: '/a', requests: ['GET /a'] },
+    ])('a guard that came later is asked about, $name', async ({ leave, url, requests }) => {
+      const { win, navigator, visible, asked, answer } = started();
+
+      navigator.use(guard).add({ message: 'old' });
+      const visit = navigator.visit('/a');
+
+      navigator.use(guard).add({ message: 'later' });
+      await answer(true);
+      expect(asked).toEqual(['old', 'later']);
+      expect(sent(win)).toEqual([]);
+      await answer(leave);
+      await visit;
+      expect(sent(win)).toEqual(requests);
+      expect(visible().url).toBe(url);
+    });
+
+    it('a dialog opened on top is asked about', async () => {
+      const { navigator, asked, answer } = started();
+
+      navigator.use(guard).add({ message: 'old' });
+      void navigator.visit('/a');
+      await navigator.visit('/edit', { layer: true, ignoreGuards: true });
+      navigator.use(guard).add({ message: 'top', layer: navigator.layers[0]! });
+      await answer(true);
+      expect(asked).toEqual(['old', 'top']);
+    });
+
+    it('the third guard ends the visit', async () => {
+      const { win, navigator, visible, asked, answer } = started();
+
+      navigator.use(guard).add({ message: 'g0' });
+      const visit = navigator.visit('/a');
+
+      navigator.use(guard).add({ message: 'g1' });
+      await answer(true);
+      navigator.use(guard).add({ message: 'g2' });
+      await answer(true);
+      expect(visible().url).toBe('/start');
+      expect(await visit).toBeUndefined();
+      expect(asked).toEqual(['g0', 'g1']);
+      expect(sent(win)).toEqual([]);
+    });
+
+    it('the same guard, off and on again with another message, is asked about once', async () => {
+      const { navigator, visible, asked, answer } = started();
+      let on = true;
+      const own = { message: 'old', active: () => on };
+
+      navigator.use(guard).add(own);
+      const visit = navigator.visit('/a');
+
+      on = false;
+      own.message = 'reworded';
+      on = true;
+      await answer(true);
+      await visit;
+      expect(asked).toEqual(['old']);
+      expect(visible().url).toBe('/a');
+    });
+
+    it.each([
+      {
+        name: 'a filter that pushed an entry and kept the page',
+        meanwhile: (navigator: Navigator) =>
+          navigator.visit('/start?q=1', { only: ['at'], preserveState: true, preserveScroll: true }),
+      },
+      { name: 'a background reload', meanwhile: (navigator: Navigator) => navigator.reload({ only: ['at'], async: true }) },
+    ])('$name does not end the visit', async ({ meanwhile }) => {
+      const { navigator, visible, answer } = started();
+
+      navigator.use(guard).add({ message: 'old' });
+      const visit = navigator.visit('/a');
+
+      await meanwhile(navigator);
+      await answer(true);
+      await visit;
+      expect(visible().url).toBe('/a');
+    });
+
+    it('a newer visit still in flight does not end the visit', async () => {
+      const { win, navigator, visible, answer } = started();
+
+      navigator.use(guard).add({ message: 'old' });
+      const visit = navigator.visit('/a');
+
+      win.handler = (url) => (url.endsWith('/slow') ? new Promise<Response>(() => undefined) : answering(url));
+      void navigator.visit('/slow', { ignoreGuards: true });
+      await settle();
+      await answer(true);
+      await visit;
+      expect(visible().url).toBe('/a');
+    });
+
+    it('an own `confirm` answered after a newer page landed sends nothing', async () => {
+      const { win, navigator, visible, answer } = started();
+      const remove = navigator.visit('/del', { method: 'delete', confirm: 'Sure?' });
+
+      await navigator.visit('/b');
+      await answer(true);
+      expect(sent(win)).toEqual(['GET /b']);
+      expect(await remove).toBeUndefined();
+      expect(visible().url).toBe('/b');
+    });
+
+    it('an own `confirm` of a visit in the background still sends after a newer page', async () => {
+      const { win, navigator, answer } = started();
+      const remove = navigator.visit('/del', { method: 'delete', confirm: 'Sure?', async: true });
+
+      await navigator.visit('/b');
+      await answer(true);
+      await remove;
+      expect(sent(win)).toEqual(['GET /b', 'DELETE /del']);
+    });
+
+    it('another site is not loaded when a newer page landed meanwhile', async () => {
+      const { win, navigator, visible, answer } = started();
+      const lift = navigator.use(guard).add({ message: 'old' });
+      const away = navigator.visit('https://other.example/x');
+
+      await navigator.visit('/b', { ignoreGuards: true });
+      lift();
+      await answer(true);
+      await away;
+      expect(win.loads).toEqual([]);
+      expect(visible().url).toBe('/b');
+    });
+
+    it('another site is not loaded before a guard that came later is asked about', async () => {
+      const { win, navigator, asked, answer } = started();
+
+      navigator.use(guard).add({ message: 'old' });
+      const away = navigator.visit('https://other.example/x');
+
+      navigator.use(guard).add({ message: 'later' });
+      await answer(true);
+      expect(asked).toEqual(['old', 'later']);
+      expect(win.loads).toEqual([]);
+      await answer(true);
+      await away;
+      expect(win.loads).toEqual(['assign https://other.example/x']);
+    });
+
+    it('the question after the response asks about a guard that came later', async () => {
+      const { win, navigator, visible, asked, answer } = started();
+
+      win.handler = () => pageResponse(page('/a', {}, 'pages/Other'));
+      navigator.use(guard).add({ message: 'old' });
+      const visit = navigator.visit('/a', { only: ['at'], preserveState: true });
+
+      await drain();
+      navigator.use(guard).add({ message: 'later' });
+      await answer(true);
+      expect(visible().url).toBe('/start');
+      expect(asked).toEqual(['old', 'later']);
+      await answer(false);
+      expect(await visit).toBeUndefined();
+      expect(visible().url).toBe('/start');
+    });
+
+    it('a guard of the second question is not asked about again by the answer', async () => {
+      const { win, navigator, visible, asked, answer } = started();
+
+      win.handler = () => pageResponse(page('/a', {}, 'pages/Other'));
+      navigator.use(guard).add({ message: 'old' });
+      const visit = navigator.visit('/start', { only: ['at'] });
+
+      navigator.use(guard).add({ message: 'later' });
+      await answer(true);
+      // The second question, before the request or after its answer.
+      await answer(true);
+      await visit;
+      expect(asked).toEqual(['old', 'later']);
+      expect(visible().url).toBe('/a');
+    });
+
+    it.each([
+      { name: 'the server’s `closeLayer()`', server: true },
+      { name: '`layer.close()`', server: false },
+    ])('$name asks about a later guard of the dialog', async ({ server }) => {
+      const { win, navigator, asked, answer } = started();
+
+      await navigator.visit('/edit', { layer: true });
+      const layer = navigator.layers[0]!;
+
+      navigator.use(guard).add({ message: 'old', layer });
+      win.handler = () =>
+        new Response(JSON.stringify({ close: { layers: 1 } }), {
+          headers: { 'content-type': 'application/json', [LAYER_CLOSE_HEADER]: 'true' },
+        });
+      const closing = server ? layer.visit('/edit', { method: 'post', data: {} }) : layer.close();
+
+      await drain();
+      navigator.use(guard).add({ message: 'later', layer });
+      await answer(true);
+      expect(navigator.layers).toHaveLength(1);
+      expect(asked).toEqual(['old', 'later']);
+      await answer(false);
+      await closing;
+      expect(navigator.layers).toHaveLength(1);
+    });
+
+    it.each([
+      { name: 'the server’s `closeLayer()`', server: true },
+      { name: '`layer.close()`', server: false },
+    ])('$name asks about a dialog opened on top', async ({ server }) => {
+      const { win, navigator, asked, answer } = started();
+
+      await navigator.visit('/edit', { layer: true });
+      const layer = navigator.layers[0]!;
+
+      navigator.use(guard).add({ message: 'old', layer });
+      win.handler = (url) =>
+        url.endsWith('/top')
+          ? answering(url)
+          : new Response(JSON.stringify({ close: { layers: 1 } }), {
+              headers: { 'content-type': 'application/json', [LAYER_CLOSE_HEADER]: 'true' },
+            });
+      const closing = server ? layer.visit('/edit', { method: 'post', data: {} }) : layer.close();
+
+      await drain();
+      await layer.visit('/top', { layer: true, async: true, ignoreGuards: true });
+      expect(navigator.layers).toHaveLength(2);
+      navigator.use(guard).add({ message: 'top', layer: navigator.layers[1]! });
+      await answer(true);
+      expect(navigator.layers).toHaveLength(2);
+      expect(asked).toEqual(['old', 'top']);
+      await answer(false);
+      await closing;
+      expect(navigator.layers).toHaveLength(2);
+    });
+
+    /** On `/one` with `/start` behind it. */
+    const second = async () => {
+      const app = started();
+
+      await app.navigator.visit('/one');
+
+      return app;
+    };
+
+    it('Back answered after a newer page landed goes nowhere', async () => {
+      const { win, navigator, visible, answer } = await second();
+      const lift = navigator.use(guard).add({ message: 'old' });
+
+      win.back();
+      await drain();
+      await navigator.visit('/b', { ignoreGuards: true });
+      lift();
+      await answer(true);
+      expect(visible().url).toBe('/b');
+      expect(win.current.url).toBe(`${ORIGIN}/b`);
+    });
+
+    it('Back asks about a guard that came later — Stay keeps the page and the entry', async () => {
+      const { win, navigator, visible, asked, answer } = await second();
+
+      navigator.use(guard).add({ message: 'old' });
+      win.back();
+      await drain();
+      navigator.use(guard).add({ message: 'later' });
+      await answer(true);
+      expect(visible().url).toBe('/one');
+      expect(win.current.url).toBe(`${ORIGIN}/one`);
+      expect(asked).toEqual(['old', 'later']);
+      await answer(false);
+      expect(visible().url).toBe('/one');
+      expect(win.current.url).toBe(`${ORIGIN}/one`);
+    });
+
+    it('a visit’s and a Back’s question, both answered Leave after the visit landed: the Back does nothing', async () => {
+      const { win, navigator, visible, answer } = await second();
+
+      navigator.use(guard).add({ message: 'old' });
+      const visit = navigator.visit('/a');
+
+      win.back();
+      await drain();
+      await answer(true, 0);
+      await visit;
+      await answer(true, 1);
+      expect(visible().url).toBe('/a');
+      expect(win.current.url).toBe(`${ORIGIN}/a`);
+    });
+
+    /** A tab whose render of `path` waits until `release` — `drawing` runs when it starts. */
+    const holding = (path: string, confirm: (request: ConfirmRequest) => boolean | Promise<boolean>, drawing = () => {}) => {
+      const win = new FakeWindow(`${ORIGIN}/start`);
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const navigator: Navigator = new Navigator({
+        initialPage: page('/start'),
+        window: win,
+        features: historyFeatures(win),
+        confirm,
+        render: async (next) => {
+          if (next.url !== path) return;
+          drawing();
+          await held;
+        },
+      });
+
+      navigator.start();
+      win.handler = answering;
+
+      return { win, navigator, release };
+    };
+
+    it('a draw that was dropped does not end a visit whose page is still on screen', async () => {
+      const dialogs = questions();
+      const { win, navigator, release } = holding('/a', dialogs.confirm);
+      const older = navigator.visit('/a');
+
+      await drain();
+      const remove = navigator.visit('/del', { method: 'delete', confirm: 'Sure?' });
+
+      await navigator.visit('/start?q=1', { only: ['at'], preserveState: true });
+      release();
+      await older;
+      await dialogs.answer(true);
+      await remove;
+      expect(sent(win)).toEqual(['GET /a', 'GET /start', 'DELETE /del']);
+    });
+
+    it('a visit a page sends while it is drawn is sent before the draw is done', async () => {
+      let remove: Promise<unknown> | undefined;
+      const { win, navigator, release } = holding(
+        '/one',
+        () => true,
+        () => void (remove = navigator.visit('/del', { method: 'delete', confirm: 'Sure?' })),
+      );
+      const visit = navigator.visit('/one');
+
+      await drain();
+      release();
+      await visit;
+      await remove;
+      expect(sent(win)).toEqual(['GET /one', 'DELETE /del']);
+    });
+
+    it('a page replaced under an open dialog ends the visit sent from the page', async () => {
+      const { win, navigator, answer } = started();
+
+      await navigator.visit('/edit', { layer: true });
+      const remove = navigator.visit('/del', { method: 'delete', confirm: 'Sure?' });
+
+      await navigator.visit('/users/2', { replace: true });
+      expect(navigator.layers).toHaveLength(1);
+      expect(navigator.page.url).toBe('/users/2');
+      await answer(true);
+      expect(await remove).toBeUndefined();
+      expect(sent(win)).toEqual(['GET /edit', 'GET /users/2']);
+    });
+
+    it('Back answered after the page was replaced in its own entry goes nowhere', async () => {
+      const { win, navigator, visible, answer } = await second();
+      const lift = navigator.use(guard).add({ message: 'old' });
+
+      win.back();
+      await drain();
+      await navigator.visit('/b', { ignoreGuards: true, replace: true });
+      lift();
+      await answer(true);
+      expect(visible().url).toBe('/b');
+      expect(win.current.url).toBe(`${ORIGIN}/b`);
+    });
+
+    it('Back answered after a dialog opened on top goes nowhere', async () => {
+      const { win, navigator, visible, answer } = await second();
+
+      navigator.use(guard).add({ message: 'old' });
+      win.back();
+      await drain();
+      await navigator.visit('/edit', { layer: true, ignoreGuards: true });
+      await answer(true);
+      expect(navigator.layers).toHaveLength(1);
+      expect(visible().url).toBe('/one');
+    });
+
+    it('a dialog’s own `confirm` answered after the dialog closed sends nothing', async () => {
+      const { win, navigator, answer } = started();
+
+      await navigator.visit('/edit', { layer: true });
+      const layer = navigator.layers[0]!;
+      const remove = layer.visit('/del', { method: 'delete', confirm: 'Sure?' });
+
+      await layer.close();
+      await drain();
+      await answer(true);
+      expect(await remove).toBeUndefined();
+      expect(sent(win)).toEqual(['GET /edit']);
+    });
+
+    it('an own `confirm` answered after the document was left sends nothing', async () => {
+      const { win, navigator, answer } = started();
+      const remove = navigator.visit('/del', { method: 'delete', confirm: 'Sure?' });
+
+      await navigator.visit('https://other.example/x');
+      await answer(true);
+      expect(await remove).toBeUndefined();
+      expect(sent(win)).toEqual([]);
+    });
+
+    it('another site, asked from a dialog, is not loaded once a newer page closed that dialog', async () => {
+      const { win, navigator, visible, answer } = started();
+
+      await navigator.visit('/edit', { layer: true });
+      const lift = navigator.use(guard).add({ message: 'old' });
+      const away = navigator.layers[0]!.visit('https://other.example/x');
+
+      await navigator.visit('/b', { ignoreGuards: true });
+      lift();
+      await answer(true);
+      await away;
+      expect(win.loads).toEqual([]);
+      expect(visible().url).toBe('/b');
     });
   });
 });

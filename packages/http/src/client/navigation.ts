@@ -108,6 +108,12 @@ export type ViewTransitionOption = boolean | { readonly types?: readonly string[
 /** Scroll and focus stay the navigator's (`ScrollMemory`, the adapter's focus handling) in what it intercepts. */
 const MANUAL = { scroll: 'manual', focusReset: 'manual' } as const;
 
+/**
+ * The questions about unsaved changes one round asks at most — a visit has one before its request and one for its answer:
+ * guards that keep appearing end it instead of chaining.
+ */
+const MAX_LEAVE_QUESTIONS = 2;
+
 /** A visit that takes longer than this with nothing new on screen draws a development warning (C14). */
 const SLOW_VISIT_MS = 1000;
 
@@ -368,6 +374,22 @@ export class Navigator {
   readonly #events = new VisitEmitter();
   #inFlight: AbortController | undefined;
   /**
+   * The page as it is mounted: a new object when another one takes the screen, the same while it keeps its state. A visit that
+   * waited for an answer goes on only while the page it was sent from is the one mounted.
+   */
+  #mounted: object = {};
+  /**
+   * The token of the page a draw under way mounts: a visit sent meanwhile goes on when that page takes the screen, as a view
+   * sends one while it mounts.
+   */
+  #mounting: object | undefined;
+  /**
+   * The order in which visits in the foreground came to send, and Back/Forward of the user (`#turns` counts, `#sent` is the
+   * latest that did): a visit that waits for a chunk ends when a later one sent meanwhile.
+   */
+  #turns = 0;
+  #sent = 0;
+  /**
    * The visit in the foreground whose answer is not on screen yet: until it is, no other render fires the flash messages waiting.
    * Released when its answer is on screen (`#show`, `#arrive` of a restore, a feature's render that carries its signal: `#handOff`)
    * or when its request ends.
@@ -484,11 +506,19 @@ export class Navigator {
       ownerOf: (key, back) => mintOwner(key, back, this),
       declared: (component) => this.#first('declared', component) ?? Promise.resolve(undefined),
       blocking: (leaving, ignore = []) => this.#all('unsaved', leaving, ignore).flat(),
-      mayLeave: async (leaving, ignore) => {
-        if (ignore === true) return true;
-        const blocking = core.blocking(leaving, ignore);
+      mayLeave: async (leaving, asked = { ignored: [] }, gone = () => core.left, message = DEFAULT_LEAVE_MESSAGE) => {
+        for (let questions = 0; ; questions++) {
+          const { ignored } = asked;
 
-        return blocking.length === 0 || core.ask({ kind: 'leave', message: blocking[0]!.message ?? DEFAULT_LEAVE_MESSAGE });
+          if (ignored === true) return true;
+          const blocking = core.blocking(leaving, ignored);
+
+          if (blocking.length === 0) return true;
+          if (questions === MAX_LEAVE_QUESTIONS) return false;
+          // Before asking: whoever reads it meanwhile (the answer of the visit) must not ask about these again.
+          asked.ignored = [...ignored, ...blocking];
+          if (!(await core.ask({ kind: 'leave', message: blocking[0]!.message ?? message })) || gone()) return false;
+        }
       },
       ask: async (request) => {
         try {
@@ -525,6 +555,7 @@ export class Navigator {
       visit: (from, url, visitOptions) => this.#visit(from, url, visitOptions),
       show: (page, history, showOptions, visitSignal) => this.#show(page, history, showOptions, visitSignal),
       restorePage: (page, key, position, visitSignal) => this.#restorePage(page, key, position, visitSignal),
+      remounted: () => void (this.#mounted = {}),
       traverse: (state, own) => this.#traverse(state, own),
       own: () => this.#first('own') === true,
     } satisfies Partial<NavigatorCore> as Partial<Writable<NavigatorCore>> as Writable<NavigatorCore>;
@@ -764,6 +795,9 @@ export class Navigator {
   /**
    * Resolves with the page the visit ended on — undefined if it did not end on a page: the browser took over,
    * a newer visit replaced it (`onCancel`), or it failed (`onException`). It never rejects for a failed request.
+   * A visit whose page or dialog was replaced while a question about it was open (`confirm`, the navigation guard) resolves
+   * with undefined too; before its request, no event fires. A visit overtaken before it sent resolves with undefined without
+   * `onCancel`. A background visit (`async`) is still sent after a yes.
    */
   async visit(url: string, options: VisitOptions = {}): Promise<PageObject | undefined> {
     return this.#visit(undefined, url, options);
@@ -840,6 +874,10 @@ export class Navigator {
 
       return at >= level;
     };
+    // Taken before anything is awaited: the places the visit is sent from — the page mounted, and the one being drawn, whose
+    // draw may still be dropped. One in the background ends only with the document: no newer visit supersedes it.
+    const sentFrom = [this.#mounted, this.#mounting];
+    const gone = () => core.left || (!background && (from ? from.layer.closed : !sentFrom.includes(this.#mounted)));
     const pending: PendingVisit = {
       options,
       method,
@@ -848,6 +886,7 @@ export class Navigator {
       layer: from !== undefined || options.layer === true,
       keeps,
       leaving,
+      gone,
       ignored: options.ignoreGuards ?? [],
       url: '',
       partial: partial !== undefined,
@@ -855,32 +894,44 @@ export class Navigator {
     };
 
     // Its own confirmation first — the core asks, whatever features are attached: a no sends nothing.
-    if (options.confirm !== undefined && !(await core.ask(confirmRequest(options.confirm)))) return undefined;
+    if (options.confirm !== undefined && (!(await core.ask(confirmRequest(options.confirm))) || gone())) return undefined;
     // A feature may stop it (unsaved changes) — asking only when one is concerned: otherwise it starts at once (in the
     // same task).
     for (const hook of this.#hooks.visit ?? []) {
       let go = hook(pending);
 
-      if (go instanceof Promise) go = await go;
+      if (go instanceof Promise) {
+        go = await go;
+        if (gone()) return undefined;
+      }
+
       if (go === false) return undefined;
     }
 
-    // What the guard asked about is not asked again, whatever the answer takes — one that holds only later is asked, only in a
-    // visit that is no page change.
+    // What the guard asked about is not asked again, whatever the answer takes — one that holds only after it went is asked,
+    // only in a visit that is no page change.
     const { ignored } = pending;
 
     // A view transition: its code before the visit starts — the first time (a chunk of its own; one that cannot load: none).
-    if (options.viewTransition ?? core.options.viewTransition) await this.load(loadViewTransitions).catch(() => undefined);
+    const turn = ++this.#turns;
+
+    if (options.viewTransition ?? core.options.viewTransition) {
+      await this.load(loadViewTransitions).catch(() => undefined);
+      // No question lies between, so no decision of the user's: a later sender wins, and a closed dialog ends its visit — also
+      // one an older visit's page closed. That page landing does not end a visit of the page.
+      if (core.left || (!background && (from?.layer.closed || this.#sent > turn))) return undefined;
+    }
+
     // A full load takes every level: to another site (visits only ever read answers of this one), or to a new build that was
     // postponed — on the user's next visit then (a GET — a form is never thrown away). Guards not passed yet ask first; in the
     // background the visit is dropped.
     const elsewhere = target.origin !== core.window.location.origin;
 
     if (elsewhere || (core.documentChange.newVersion !== undefined && !background && method === 'get')) {
-      const may = this.#mayTake(() => true, ignored, background);
+      const may = this.#mayTake(() => true, pending, gone);
 
       if (may !== true && !(await may)) return undefined;
-      // The document was left while the question was open.
+      // A document left already loads nothing else.
       if (core.left) return undefined;
       this.#all('unload');
       this.#away(target.href);
@@ -931,6 +982,8 @@ export class Navigator {
       !prefetched;
     const startedAt = timed ? performance.now() : 0;
 
+    if (!background) this.#sent = turn;
+
     try {
       return await this.#request(visit, options, async (signal, onProgress) => {
         for (const part of parts) part.sending?.(signal);
@@ -964,13 +1017,8 @@ export class Navigator {
           // An answer that makes the browser load another document (another site, no page) takes every level: the ones the
           // visit did not ask about ask now — a plain page visit asked about all of them before it went. A dialog that closed
           // while its request was out, or while the question was open, gets no answer: closing it does not abort its request.
-          const closed = () => from?.layer.closed === true;
-          const leave = async () =>
-            !closed() &&
-            (await this.#mayTake((at) => !asked(at), ignored, background)) &&
-            !signal.aborted &&
-            !core.left &&
-            !closed();
+          const dropped = () => signal.aborted || core.left || from?.layer.closed === true;
+          const leave = async () => !dropped() && (await this.#mayTake((at) => !asked(at), pending, dropped)) && !dropped();
 
           page = await this.#read(response, { replace, failed: true, consented, leave }, visit, options);
         }
@@ -981,10 +1029,12 @@ export class Navigator {
         if (page.layer && !(await this.#needLayers(signal, page.url))) return undefined;
         // A layer that closed while its visit was out (Escape mid-request) gets no answer: it would open the layer again. A
         // request in the background also lands only where it started (the document still here, the page it started from).
-        const gone = () =>
-          (background && (core.left || core.key !== fromKey || core.transitioning)) || from?.layer.closed === true;
+        const lost = () =>
+          signal.aborted ||
+          (background && (core.left || core.key !== fromKey || core.transitioning)) ||
+          from?.layer.closed === true;
 
-        if (gone()) return undefined;
+        if (lost()) return undefined;
         // The answer may take more off the screen than the visit asked about before it went: a reload that keeps the page and its
         // state and a background request asked nobody, a dialog's request only about the dialog. A redirect elsewhere (`back()`
         // without a Referer lands on `/`) asks now, before anything of it lands; in the background it is dropped instead.
@@ -1002,13 +1052,12 @@ export class Navigator {
           },
           core.window.location.href,
         );
-        let may = this.#mayTake((at) => takes(at) && !asked(at), ignored, background);
+        let may = this.#mayTake((at) => takes(at) && !asked(at), pending, lost);
 
         if (may !== true) {
           if (may instanceof Promise) may = await may;
-          if (!may || signal.aborted) return undefined;
           // The visit's layer may have closed meanwhile.
-          if (gone()) return undefined;
+          if (!may || lost()) return undefined;
         }
 
         // The answer replaces what the parts and the patches showed — in the same render (the server's props then, or its errors).
@@ -1133,6 +1182,9 @@ export class Navigator {
     const keep = preserveState && page.component === core.page.component;
     // The entry being left (or replaced): the top layer's, when layers are open — a page replaces them too.
     const top = core.top();
+    const mounting = keep ? undefined : {};
+
+    if (mounting) this.#mounting = mounting;
     // The entry the page goes into: a new one, or the one on screen (then its optimistic patches still show over the answer).
     const key = history === 'push' ? newKey() : top;
     // The page's islands: those of the page on screen when its state is kept (the same component — a partial reload, a
@@ -1181,7 +1233,7 @@ export class Navigator {
       this.#all('page');
       core.scroll.set(key, arrived);
       core.cache.set(key, { page });
-      this.#switchOwner(owner);
+      this.#switchOwner(owner, mounting);
       this.#setPage(page);
       if (!preserveScroll) core.scroll.apply(TOP);
       if (hash) core.window.document?.getElementById(decodeURIComponent(hash.slice(1)))?.scrollIntoView();
@@ -1189,6 +1241,8 @@ export class Navigator {
 
       return page;
     } finally {
+      // Dropped or failed: that page never mounts.
+      if (this.#mounting === mounting) this.#mounting = undefined;
       this.#endDrawing(drawing);
     }
   }
@@ -1264,6 +1318,7 @@ export class Navigator {
   async #traverse(state: HistoryState, own: boolean): Promise<void> {
     const core = this.#core;
 
+    if (!own) this.#sent = ++this.#turns;
     if (state.layer) {
       const loading = this.#layers();
 
@@ -1325,7 +1380,7 @@ export class Navigator {
       // The entry's islands come back with it, from memory — no request (but what their views declare reloads).
       const owner = core.ownerOf(stack.page, true);
 
-      this.#switchOwner(owner);
+      this.#switchOwner(owner, {});
       this.#setPage(base.page);
       this.#all('arrive', stack);
       await this.#arrive(base.page, core.scroll.of(state), owner);
@@ -1405,7 +1460,7 @@ export class Navigator {
     const owner = core.ownerOf(key);
 
     core.cache.set(key, { page });
-    this.#switchOwner(owner);
+    this.#switchOwner(owner, {});
     this.#setPage(page);
     await this.#arrive(page, position, owner, visitSignal);
   }
@@ -1484,18 +1539,16 @@ export class Navigator {
 
   /**
    * Whether a visit's answer may take the levels `unasked` off the screen: at once (no promise) when no guard on them holds or the
-   * visit passes them all (`ignored`). Otherwise a request in the background is dropped, never asked; a visit asks the guard.
+   * visit passes them all (`pending.ignored`). Otherwise a request in the background is dropped, never asked; a visit asks the
+   * guard, and the answer counts unless `gone()`.
    */
-  #mayTake(
-    unasked: (level: number) => boolean,
-    ignored: PendingVisit['ignored'],
-    background: boolean,
-  ): boolean | Promise<boolean> {
+  #mayTake(unasked: (level: number) => boolean, pending: PendingVisit, gone: () => boolean): boolean | Promise<boolean> {
     const core = this.#core;
+    const { ignored } = pending;
 
     if (ignored === true || core.blocking(unasked, ignored).length === 0) return true;
 
-    return background ? false : core.mayLeave(unasked, ignored);
+    return pending.options.async === true ? false : core.mayLeave(unasked, pending, gone);
   }
 
   /**
@@ -1697,9 +1750,18 @@ export class Navigator {
     notify(this.#pageListeners, page);
   }
 
-  /** The page on screen now belongs to `owner`'s entry: the regions of the one before stop (their requests are aborted). */
-  #switchOwner(owner: RegionOwner): void {
+  /**
+   * The page on screen now belongs to `owner`'s entry: the regions of the one before stop (their requests are aborted).
+   * `mounting`: the token of the page that mounts anew with it — undefined: it keeps its state, even in a new entry (a filter
+   * that pushes one), so what was sent from it still holds.
+   */
+  #switchOwner(owner: RegionOwner, mounting: object | undefined): void {
     if (owner === this.#core.owner) return;
+    if (mounting) {
+      this.#mounted = mounting;
+      this.#mounting = undefined;
+    }
+
     this.#core.owner.close();
     this.#core.owner = owner;
   }

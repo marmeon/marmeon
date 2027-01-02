@@ -173,7 +173,10 @@ export default function Search({ results }: PageProps<SearchNotesController>) {
 - **`visit(url, options)`** takes the link options above, plus `method`, `data` and `headers`. It resolves with the page's
   `PageInfo` (the same fields `usePage()` returns; `route`, `locale`, `query` and `flash` are present only when the page has them).
   It resolves with `undefined` when the visit did not land: it was cancelled or superseded by another visit, `confirm` or a
-  guard refused it, it ended in a network or server exception, or the server refused a write with its error page. A page your
+  guard refused it, it ended in a network or server exception, or the server refused a write with its error page. A visit also
+  ends when its page is replaced or mounts anew, or its dialog closes, while a question is open. If that happens before the
+  request is sent, the visit sends nothing, and no event or callback fires. A visit overtaken before it sent resolves with `undefined` without `onCancel`. A
+  background visit (`async`) is still sent after a yes. A page your
   controller returns itself with a 4xx status is a page that landed.
 - **`reload(options)`** asks the server for the page on screen again, keeping the scroll position and the component state. It resolves like `visit()`.
 - **`prefetch(url)`** fetches a page ahead.
@@ -456,6 +459,13 @@ visit to another address asks even with `preserveState`, because the answer may 
 while a partial reload or "load more" is out is asked about when the answer would take its page or dialog. A guard the user
 already chose to leave is not asked about again.
 
+A confirm dialog of your app answers later, so the screen can change while a question is open. A guard that starts to hold
+meanwhile is asked about next, in one more question at most. That bound holds for the questions before the request, and again
+for the questions about its answer. When yet another guard starts to hold during the second question, the navigation stops as
+on Stay. When the page the visit started from is replaced or mounts anew, or its dialog closes, the visit ends and your
+answer changes nothing. A click you make while the next page is already being drawn counts for that page too. The question
+about a new version and the one about a session changed in another tab are about the document, so their yes still loads it.
+
 The guard does not know where in the page it stands. A guard in a layout that stays is asked about too, though its state
 would survive. A dialog visited again at its own address keeps its state with `preserveState` plus `replace`, `only`,
 `except` or `preserveUrl`, or with `layer.reload()`.
@@ -483,7 +493,7 @@ What a page may stop is limited on purpose, so that no page can trap its user:
 - **Back after a recent click or key press** is cancelled. The address bar never changes, and Stay keeps everything.
 - **Back without one**, such as a Back long after the last click or the second of two quick Backs, goes. The guard brings the user
   back to the entry they left at once and then asks. The address bar shows the other entry for a moment.
-- **Leave** goes again, a moment later.
+- **Leave** goes again, a moment later, and only while the entry it was asked on is still shown.
 - **In the fallback**, the browser has always moved already. The guard goes back by the counted number of entries, asks, and goes
   again on Leave.
 
@@ -493,7 +503,8 @@ tab asks before it reloads this one.
 ## A new version of the app
 
 When the server runs a newer build than the tab, its answer to the next visit says so, and the browser loads the page as a whole
-document. With unsaved changes on screen, it asks first. An app can postpone that load and show a notice instead:
+document. With unsaved changes on screen, it asks first. While that question is open, further answers of the new build do not
+ask again. An app can postpone that load and show a notice instead:
 
 ```tsx title="layouts/NewVersionBanner.tsx"
 import { useNewVersion, useRouter } from '@marmeon/react';

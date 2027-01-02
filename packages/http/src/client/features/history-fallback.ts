@@ -5,7 +5,6 @@
  * component, only when `window.navigation` is missing). Every entry it writes is counted (`index`, a position like the scroll):
  * the browser moved already when `popstate` fires, so the navigation guard goes back (`history.go`), asks, and goes again.
  */
-import { DEFAULT_LEAVE_MESSAGE } from '../confirm.ts';
 import { defineFeature } from '../feature.ts';
 import { isHistoryState, type HistoryState } from '../history.ts';
 
@@ -53,17 +52,24 @@ export const historyFallback = /* @__PURE__ */ defineFeature(
 
       if (!own && !redoing && at !== undefined && at !== index) {
         const target = new Set<string>([state.key, ...(state.layer?.below ?? [])]);
-        const blocking = host.blocking((level) => !target.has(level === 0 ? host.key! : host.layers[level - 1]!.entry));
+        const { key, layers } = host;
+        const leaving = (level: number) => !target.has(level === 0 ? key! : layers[level - 1]!.entry);
         const delta = at - index;
 
-        if (blocking.length > 0 && win.history.go) {
-          undoing = host.top();
+        if (host.blocking(leaving).length > 0 && win.history.go) {
+          const { owner } = host;
+          const top = host.top();
+
+          undoing = top;
           win.history.go(-delta);
-          void host.ask({ kind: 'leave', message: blocking[0]!.message ?? DEFAULT_LEAVE_MESSAGE }).then((leave) => {
-            if (!leave || host.left) return;
-            redoing = true;
-            win.history.go!(delta);
-          });
+          // The answer counts only on the entry it was asked on, with its page still mounted (a closed owner: also a document left).
+          void host
+            .mayLeave(leaving, undefined, () => owner.closed || host.top() !== top)
+            .then((leave) => {
+              if (!leave) return;
+              redoing = true;
+              win.history.go!(delta);
+            });
 
           return;
         }

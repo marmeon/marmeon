@@ -266,9 +266,10 @@ export class LayerStack {
     const { ignored } = pending;
 
     if (ignored !== true && this.#core.blocking(unasked, ignored).length > 0) {
-      if (pending.options.async === true || !(await this.#core.mayLeave(unasked, ignored))) return undefined;
       // Escape, Back or a newer visit meanwhile: what is on screen now is not this close's to take.
-      if (visitSignal.aborted || from.layer.closed || this.#core.left) return undefined;
+      const gone = () => visitSignal.aborted || from.layer.closed || this.#core.left;
+
+      if (pending.options.async === true || !(await this.#core.mayLeave(unasked, pending, gone))) return undefined;
     }
 
     await this.#close(from.layer, close, visitSignal);
@@ -322,7 +323,14 @@ export class LayerStack {
     const keep = Math.max(0, index + 1 - Math.max(1, close.layers));
 
     // Unsaved changes in a layer that closes: asked first — Stay keeps it open.
-    if (!(await this.#core.mayLeave((at) => at > keep))) return;
+    if (
+      !(await this.#core.mayLeave(
+        (at) => at > keep,
+        undefined,
+        () => layer.closed,
+      ))
+    )
+      return;
     await this.#close(layer, close);
   }
 
@@ -646,6 +654,8 @@ export class LayerStack {
   /** The page under the layers, reloaded: in place — its entry and the layers' stay, nothing scrolls. */
   async #landPage(page: PageObject, preserveState: boolean, visitSignal: AbortSignal): Promise<PageObject> {
     updatePage(this.#core.cache, this.#core.key!, page);
+    // Before the draw: what the view sends while it mounts anew is the new one's.
+    if (!preserveState) this.#core.remounted();
     this.#core.setPage(page);
     await this.#core.draw(this.#core.paint(this.#core.key!, page), { preserveState }, visitSignal);
     this.#core.props.load();
