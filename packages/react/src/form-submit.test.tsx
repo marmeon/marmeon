@@ -714,6 +714,150 @@ function PortalRows({ links }: { links: { id: string; url: string }[] }) {
   );
 }
 
+/** A custom element that carries its name as a property only. */
+customElements.define(
+  'x-named',
+  class extends HTMLElement {
+    name = '';
+  },
+);
+
+interface PolledRow {
+  readonly id: string;
+  readonly on?: boolean;
+  readonly text?: string;
+}
+
+/** Rows a poll changes, named by position and keyed by their id (`by="revision"`: by id and the page's `version`). */
+function PolledRows({
+  rows,
+  kind,
+  by,
+  version,
+  stamp,
+}: {
+  rows: PolledRow[];
+  kind: string;
+  by?: 'revision';
+  version?: string;
+  stamp?: number;
+}) {
+  const router = useRouter();
+  const [texts, setTexts] = useState<Record<string, string>>({});
+  const [outside, setOutside] = useState<HTMLElement | null>(null);
+  const fields = rows.map((row, index) => {
+    const key = by === 'revision' ? `${row.id}-${version}` : row.id;
+    const id = `row-${row.id}`;
+    const text = `rows[${index}][text]`;
+
+    if (kind === 'ids')
+      return <input key={key} type="checkbox" name="ids[]" value={row.id} defaultChecked={row.on} data-testid={id} />;
+    if (kind === 'tags') return <input key={key} name="tags[]" defaultValue={row.text} data-testid={id} />;
+    // Boxes without a value: only their turn tells them apart.
+    if (kind === 'bare') return <input key={key} type="checkbox" name="done[]" defaultChecked={row.on} data-testid={id} />;
+    if (kind === 'options')
+      return <input key={key} type="radio" name="choice" value={row.id} defaultChecked={row.on} data-testid={id} />;
+    if (kind === 'text') return <input key={key} name={text} defaultValue={row.text} data-testid={id} />;
+    if (kind === 'controlled')
+      return (
+        <input
+          key={key}
+          name={text}
+          value={texts[row.id] ?? row.text}
+          onChange={(event) => setTexts({ ...texts, [row.id]: event.target.value })}
+          data-testid={id}
+        />
+      );
+    if (kind === 'select')
+      return (
+        <select key={key} name={text} defaultValue={row.text} data-testid={id}>
+          <option value="x">x</option>
+          <option value="y">y</option>
+        </select>
+      );
+    if (kind === 'controlled-select')
+      return (
+        <select
+          key={key}
+          name={text}
+          value={texts[row.id] ?? row.text}
+          onChange={(event) => setTexts({ ...texts, [row.id]: event.target.value })}
+          data-testid={id}
+        >
+          <option value="x">x</option>
+          <option value="y">y</option>
+        </select>
+      );
+    if (kind === 'radio')
+      return (
+        <p key={key}>
+          {['x', 'y'].map((option) => (
+            <input
+              key={option}
+              type="radio"
+              name={text}
+              value={option}
+              defaultChecked={row.text === option}
+              data-testid={`${id}-${option}`}
+            />
+          ))}
+        </p>
+      );
+    if (kind === 'custom')
+      return (
+        <p key={key}>
+          <input name={text} hidden defaultValue={row.text} data-testid={id} />
+          {createElement('x-named', { name: text, 'data-testid': `custom-${row.id}` })}
+        </p>
+      );
+
+    return (
+      <input key={key} form="polled" type="checkbox" name={`rows[${index}][done]`} defaultChecked={row.on} data-testid={id} />
+    );
+  });
+
+  return (
+    <>
+      <div ref={setOutside} />
+      <Form route="profile.update" id="polled" guard remember data-testid="form" {...callbacks}>
+        {(form) => (
+          <>
+            <input name="note" defaultValue="n" data-testid="note" />
+            {/* One select for all rows: a row is one of its options. */}
+            {kind === 'multiple' ? (
+              <select
+                multiple
+                name="picks[]"
+                defaultValue={rows.filter((row) => row.on).map((row) => row.id)}
+                data-testid="picks"
+              >
+                {rows.map((row) => (
+                  <option key={row.id} value={row.id}>
+                    {row.id}
+                  </option>
+                ))}
+              </select>
+            ) : kind === 'portal' ? (
+              outside && createPortal(fields, outside)
+            ) : (
+              fields
+            )}
+            <p data-testid="stamp">{stamp}</p>
+            {/* No routes are generated here, so the type knows no field name. */}
+            <p data-testid="dirty-fields">
+              {['rows[0][done]', 'rows[1][done]'].filter((field) => form.isDirty(field as never)).join(',')}
+            </p>
+            <button type="button" data-testid="poll" onClick={() => void router.reload({ async: true })} />
+            <button type="button" data-testid="reset" onClick={() => form.reset()} />
+            <button type="submit" data-testid="save" />
+          </>
+        )}
+      </Form>
+      <Aside />
+    </>
+  );
+}
+
 function Create({ name }: { name: string }) {
   return (
     <Form route="profile.update" guard resetOnSuccess data-testid="form" {...callbacks}>
@@ -813,6 +957,7 @@ const pages: Record<string, PageComponent> = {
   Boxes,
   Rows,
   PortalRows,
+  PolledRows,
   Remounts,
   Freezes,
   Plans,
@@ -1869,6 +2014,498 @@ describe('what a successful submit of <Form> saves', () => {
     await type('name', 'Ada');
     expect(dirty()).toBe(false);
   });
+});
+
+describe('a page that moves the rows of a saved <Form>', () => {
+  const A = { id: 'a', on: true };
+  const B = { id: 'b' };
+  const C = { id: 'c' };
+  const Z = { id: 'z' };
+  const XY = [
+    { id: 'a', text: 'x' },
+    { id: 'b', text: 'y' },
+  ];
+  /** The second row moved into the first one's place, a new one into its own. */
+  const MOVED = [
+    { id: 'b', text: 'y' },
+    { id: 'c', text: 'y' },
+  ];
+  /** The props of the page on screen. */
+  let shown: Record<string, unknown>;
+  let stamps = 0;
+
+  const rowsPage = (rows: PolledRow[], props: Record<string, unknown> = {}) => page('PolledRows', { ...shown, rows, ...props });
+  const open = async (rows: PolledRow[], kind = 'box', props: Record<string, unknown> = {}) => {
+    shown = { kind, ...props };
+    await mount(rowsPage(rows));
+  };
+  /** Answers the submit under way with this page and waits for its end. */
+  const saveAs = async (response: Response) => {
+    const before = finishes();
+
+    await act(async () => server.at(-1)!.answer(response));
+    await until(() => expect(finishes()).toBe(before + 1));
+  };
+  const save = async (rows: PolledRow[], kind?: string, props?: Record<string, unknown>) => {
+    await open(rows, kind, props);
+    await submit();
+    await saveAs(json(rowsPage(rows)));
+    expect(dirty()).toBe(false);
+  };
+  const poll = async (rows: PolledRow[], props: Record<string, unknown> = {}) => {
+    const before = server.length;
+    const stamp = String(++stamps);
+
+    await click('poll');
+    await until(() => expect(server).toHaveLength(before + 1));
+    await act(async () => server[before]!.answer(json(rowsPage(rows, { ...props, stamp: Number(stamp) }))));
+    await until(() => expect($('stamp').textContent).toBe(stamp));
+  };
+  /** An event of a field that stays as it is: the form compares again. */
+  const measureAgain = () => act(async () => $('note').dispatchEvent(new Event('input', { bubbles: true })));
+  const change = (id: string, next: string) =>
+    act(async () => {
+      ($(id) as HTMLSelectElement).value = next;
+      $(id).dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  const expectUnsaved = () => {
+    expect(dirty()).toBe(true);
+    expect(unloadAsks()).toBe(true);
+  };
+  const expectClean = () => {
+    expect(dirty()).toBe(false);
+    expect(unloadAsks()).toBe(false);
+  };
+
+  it("keeps an edit unsaved when its row moves onto a saved value: another field's event does not clear it", async () => {
+    await save([A, B]);
+    await click('row-b');
+    await poll([B, C]);
+    await measureAgain();
+    expectUnsaved();
+    expect($('dirty-fields').textContent).toBe('rows[0][done]');
+  });
+
+  it('keeps an edit made after its row moved unsaved', async () => {
+    await save([A, B]);
+    await poll([B, C]);
+    await click('row-b');
+    expectUnsaved();
+  });
+
+  it('keeps an edit of a new row at a saved place unsaved', async () => {
+    await save([A, B]);
+    await poll([C, B]);
+    await click('row-c');
+    expectUnsaved();
+    await measureAgain();
+    expectUnsaved();
+  });
+
+  it.each([
+    ['a controlled text input', 'controlled', () => type('row-b', 'x')],
+    ['a select', 'select', () => change('row-b', 'x')],
+    ['a radio group', 'radio', () => click('row-b-x')],
+    ['a tags[] input', 'tags', () => type('row-b', 'x')],
+    [
+      'a custom element with its name as a property',
+      'custom',
+      async () => {
+        expect($('custom-b').hasAttribute('name')).toBe(false);
+        await act(async () => {
+          ($('row-b') as HTMLInputElement).value = 'x';
+          $('custom-b').dispatchEvent(new Event('input', { bubbles: true }));
+        });
+      },
+    ],
+  ])('keeps the edit of %s unsaved when its row moves onto a saved value', async (_control, kind, edit) => {
+    await save(XY, kind);
+    await edit();
+    await poll(MOVED);
+    await measureAgain();
+    expectUnsaved();
+  });
+
+  it('keeps the edit of a row outside the form element unsaved when it moves onto a saved value', async () => {
+    await save([A, B], 'portal');
+    await click('row-b');
+    await poll([B, C]);
+    await measureAgain();
+    expectUnsaved();
+  });
+
+  it("keeps a controlled new row unsaved after another field's event", async () => {
+    await save([{ id: 'a', text: 'x' }], 'controlled');
+    await poll([{ id: 'c', text: '' }]);
+    await type('row-c', 'x');
+    await measureAgain();
+    expectUnsaved();
+  });
+
+  it('keeps the edit unsaved after a failed submit', async () => {
+    await save([A, B]);
+    await click('row-b');
+    await submit();
+    await act(async () => server.at(-1)!.fail());
+    await until(() => expect(finishes()).toBe(2));
+    await poll([B, C]);
+    await measureAgain();
+    expectUnsaved();
+  });
+
+  it('keeps the edit unsaved after a conflict', async () => {
+    await save([A, B]);
+    await click('row-b');
+    await poll([B, C]);
+    await submit();
+    await saveAs(json(rowsPage([B, C], { _conflict: { message: 'Edited by Ada.' } })));
+    expect(log).toContain('conflict');
+    await measureAgain();
+    expectUnsaved();
+  });
+
+  it('keeps an edit made during the request unsaved when the answer moves its row and a poll moves it again', async () => {
+    await open([Z, A, B]);
+    await submit();
+    await click('row-b');
+    await saveAs(json(rowsPage([A, B])));
+    expectUnsaved();
+    await poll([B, C]);
+    await measureAgain();
+    expectUnsaved();
+  });
+
+  it('keeps an edit of a tags[] row made during the request unsaved when the answer moves it', async () => {
+    await open(XY, 'tags');
+    await submit();
+    await type('row-b', 'x');
+    await saveAs(json(rowsPage(MOVED)));
+    await measureAgain();
+    expectUnsaved();
+  });
+
+  it.each([
+    ['a poll moved its row', [B, C], 'row-b'],
+    ['a poll brought a new row', [C, B], 'row-c'],
+  ])('keeps an edit unsaved when %s during the request', async (_case, rows, edited) => {
+    await open([A, B]);
+    await submit();
+    const sent = server.length - 1;
+
+    await poll(rows);
+    await click(edited);
+    await act(async () => server[sent]!.answer(json(rowsPage(rows))));
+    await until(() => expect(finishes()).toBe(1));
+    await measureAgain();
+    expectUnsaved();
+  });
+
+  it('remembers an edit whose row moved: it is there after leaving and Back', async () => {
+    await save([A, B]);
+    await click('row-b');
+    await poll([B, C]);
+    await measureAgain();
+    const before = server.length;
+
+    await click('leave');
+    if (dialog()) await act(async () => (dialog()!.querySelector('[data-confirm]') as HTMLElement).click());
+    await until(() => expect(server).toHaveLength(before + 1));
+    await act(async () => server[before]!.answer(json({ ...page('People'), url: '/people' })));
+    await until(() => expect($('people')).not.toBeNull());
+    await act(async () => history.back());
+    await until(() => expect($('row-b')).not.toBeNull());
+    expect(($('row-b') as HTMLInputElement).checked).toBe(true);
+    expectUnsaved();
+  });
+
+  it('keeps a box the answer brought unsaved once unchecked, beside one checked during the request', async () => {
+    await open([A, B], 'ids');
+    await submit();
+    await click('row-b');
+    await saveAs(json(rowsPage([A, B, { id: 'c', on: true }])));
+    await click('row-b');
+    await click('row-c');
+    expectUnsaved();
+  });
+
+  it('keeps an edit of a list unsaved when the saved values stand in another order', async () => {
+    await save(
+      [
+        { id: 'b', text: 'x' },
+        { id: 'a', text: 'y' },
+      ],
+      'tags',
+    );
+    await type('row-b', 'y');
+    await poll([
+      { id: 'b', text: 'x' },
+      { id: 'd', text: 'x' },
+    ]);
+    await measureAgain();
+    expectUnsaved();
+  });
+
+  it('keeps an edit of a new row unsaved once the row has moved', async () => {
+    await save(XY, 'tags');
+    await poll([
+      { id: 'a', text: 'x' },
+      { id: 'c', text: 'y' },
+    ]);
+    await type('row-c', 'x');
+    await poll([
+      { id: 'c', text: 'y' },
+      { id: 'd', text: 'y' },
+    ]);
+    await measureAgain();
+    expectUnsaved();
+  });
+
+  it('keeps a new row with a controlled select unsaved: its default is unknown', async () => {
+    await save([{ id: 'a', text: 'x' }], 'controlled-select');
+    await poll([{ id: 'c', text: 'y' }]);
+    await change('row-c', 'x');
+    expectUnsaved();
+  });
+
+  it('is clean when the choice of a select in a new row is taken back to the option marked as its default', async () => {
+    await save([{ id: 'a', text: 'x' }], 'select');
+    await poll([{ id: 'c', text: 'x' }]);
+    // The test DOM leaves out the attribute a browser shows for `defaultValue`.
+    $('row-c').querySelector('option[value="x"]')!.setAttribute('selected', '');
+    await change('row-c', 'y');
+    expectUnsaved();
+    await change('row-c', 'x');
+    expectClean();
+  });
+
+  it('keeps an edit of a new row unsaved once the row has moved, also when edited again where it stands', async () => {
+    await save(XY, 'tags');
+    await poll([
+      { id: 'a', text: 'x' },
+      { id: 'c', text: 'y' },
+    ]);
+    await type('row-c', 'x');
+    await poll([
+      { id: 'c', text: 'y' },
+      { id: 'd', text: 'y' },
+    ]);
+    await type('row-c', 'x');
+    expectUnsaved();
+  });
+
+  it('keeps an edit of new rows unsaved when only their order differs from the defaults', async () => {
+    await save(XY, 'tags');
+    await poll([
+      { id: 'c', text: 'x' },
+      { id: 'd', text: 'y' },
+    ]);
+    await type('row-c', 'y');
+    await type('row-d', 'x');
+    expectUnsaved();
+  });
+
+  it('keeps an unchecked box unsaved when it moves to a name that has no entry', async () => {
+    await save([A, { id: 'b', on: true }]);
+    await click('row-b');
+    await poll([A, { id: 'c', on: true }, { id: 'b', on: true }]);
+    await measureAgain();
+    expectUnsaved();
+  });
+
+  it('keeps a new row compared with its default at the first edit', async () => {
+    await save([{ id: 'a', text: 'x' }], 'controlled');
+    await poll([{ id: 'c', text: '' }]);
+    await type('row-c', 'x');
+    await act(async () => $('row-c').dispatchEvent(new Event('input', { bubbles: true })));
+    await measureAgain();
+    expectUnsaved();
+  });
+
+  it('keeps an edit of boxes without a value unsaved when one moves into the place of another', async () => {
+    await save([A, B], 'bare');
+    await click('row-a');
+    await click('row-b');
+    await poll([B]);
+    await measureAgain();
+    expectUnsaved();
+  });
+
+  it('is clean when a form that was never saved shows what was typed', async () => {
+    await open([{ id: 'a', text: 'x' }], 'text');
+    await type('row-a', 'z');
+    await poll([{ id: 'a', text: 'z' }]);
+    await measureAgain();
+    expectClean();
+  });
+
+  it('is clean when a radio choice is taken back after an option came above it', async () => {
+    await save([A, B], 'options');
+    await click('row-b');
+    await poll([Z, A, B]);
+    await click('row-a');
+    expectClean();
+  });
+
+  it('is clean once the row is back at its place and the edit is taken back', async () => {
+    await save([A, B]);
+    await click('row-b');
+    await poll([B, C]);
+    await measureAgain();
+    await poll([A, B]);
+    await measureAgain();
+    expectUnsaved();
+    await click('row-b');
+    expectClean();
+  });
+
+  it('is clean when an edit is taken back after a poll changed only values', async () => {
+    await save([A, B]);
+    await click('row-b');
+    await poll([A, { id: 'b', on: true }]);
+    await click('row-b');
+    expectClean();
+  });
+
+  it('is clean when an edit is taken back after a poll remounted the rows by their key', async () => {
+    await save([{ id: 'a', text: 'x' }], 'text', { by: 'revision', version: '1' });
+    await poll([{ id: 'a', text: 'x' }], { version: '2' });
+    await type('row-a', 'q');
+    expectUnsaved();
+    await type('row-a', 'x');
+    expectClean();
+  });
+
+  it('is clean when an edited ids[] box is taken back after a new one came above it', async () => {
+    await save([A, B], 'ids');
+    await click('row-b');
+    await poll([Z, A, B]);
+    await measureAgain();
+    expectUnsaved();
+    await click('row-b');
+    expectClean();
+  });
+
+  it('is clean when an edit is taken back in a list the answer reordered', async () => {
+    await open(XY, 'tags');
+    await submit();
+    await saveAs(json(rowsPage([XY[1]!, XY[0]!])));
+    await type('row-a', 'q');
+    await type('row-a', 'x');
+    expectClean();
+  });
+
+  it('is clean when a box is taken back after the checked ones changed their order', async () => {
+    const on = { id: 'b', on: true };
+
+    await save([A, on, C], 'ids');
+    await click('row-c');
+    await poll([on, A, C]);
+    await click('row-c');
+    expectClean();
+  });
+
+  it('is clean when a choice of a multiple select is taken back after its options changed their order', async () => {
+    // happy-dom's FormData gives one option of a multiple select; a browser gives each selected one.
+    vi.stubGlobal(
+      'FormData',
+      class extends FormData {
+        constructor(form?: HTMLFormElement, submitter?: HTMLElement | null) {
+          super(form, submitter);
+          for (const select of form?.querySelectorAll<HTMLSelectElement>('select[multiple]') ?? []) {
+            this.delete(select.name);
+            for (const option of Array.from(select.options)) if (option.selected) this.append(select.name, option.value);
+          }
+        }
+      },
+    );
+
+    try {
+      const on = { id: 'b', on: true };
+      const pick = (selected: boolean) =>
+        act(async () => {
+          ($('picks') as HTMLSelectElement).options[2]!.selected = selected;
+          $('picks').dispatchEvent(new Event('change', { bubbles: true }));
+        });
+
+      await save([A, on, C], 'multiple');
+      await pick(true);
+      expectUnsaved();
+      await pick(false);
+      await poll([on, A, C]);
+      expect(new FormData($('form') as HTMLFormElement).getAll('picks[]')).toEqual(['b', 'a']);
+      await measureAgain();
+      expectClean();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('is clean when the page removes the edited row', async () => {
+    await save([A, B]);
+    await click('row-b');
+    await poll([A]);
+    await measureAgain();
+    expectClean();
+  });
+
+  it('is clean after saving the moved row', async () => {
+    await save([A, B]);
+    await click('row-b');
+    await poll([B, C]);
+    await submit();
+    await saveAs(json(rowsPage([{ id: 'b', on: true }, C])));
+    await measureAgain();
+    expectClean();
+  });
+
+  it('is clean after reset()', async () => {
+    await save([A, B]);
+    await click('row-b');
+    await poll([B, C]);
+    await measureAgain();
+    await click('reset');
+    await measureAgain();
+    expectClean();
+  });
+
+  it('is clean when a row edited before the last save moves', async () => {
+    await save([A, B]);
+    await click('row-b');
+    await submit();
+    await saveAs(json(rowsPage([A, { id: 'b', on: true }])));
+    await poll([
+      { id: 'b', on: true },
+      { id: 'c', on: true },
+    ]);
+    await measureAgain();
+    expectClean();
+  });
+
+  it.each(['an attribute', 'a property'])(
+    "is clean when a custom element's edit is taken back after a save (name as %s)",
+    async (carried) => {
+      await mount(page('Picker', { name: 'Ada' }));
+      if (carried === 'a property') {
+        $('picker').removeAttribute('name');
+        Object.assign($('picker'), { name: 'name' });
+      }
+
+      const pick = (next: string) =>
+        act(async () => {
+          ($('name') as HTMLInputElement).value = next;
+          $('picker').dispatchEvent(new Event('input', { bubbles: true }));
+        });
+
+      await pick('Picked');
+      await submit();
+      await answer(json(page('Picker', { name: 'Ada' })));
+      expectClean();
+      await pick('X');
+      expectUnsaved();
+      await pick('Picked');
+      expectClean();
+    },
+  );
 });
 
 describe('a validating form after a submit', () => {

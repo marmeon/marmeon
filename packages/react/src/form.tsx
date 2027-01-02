@@ -313,25 +313,57 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
   const saved = useRef<{ readonly sent: [string, string][] | undefined; readonly before: [string, string][] } | undefined>(
     undefined,
   );
+  // A page can move a list's rows, so that a name shows another row's saved value: in doubt the form asks. An edited control that
+  // stands elsewhere than at the last save stays unsaved, as does one whose list (`tags[]`) is in another order. A control new
+  // since that save has no place there: it also stays unsaved while it differs from its defaults or stands elsewhere than at its
+  // first edit. `touched` holds the controls edited since the save, with the place and the defaults of the name at the first edit
+  // (later, React has moved the default of a controlled input along). It outlives a submit, unlike `edited`: a failed one saved
+  // nothing.
+  const touched = useRef(
+    new Map<Element, { readonly first: Place | undefined; readonly defaults: [string, string][] | undefined }>(),
+  );
+  const savedPlaces = useRef<ReadonlyMap<Element, Place>>(new Map());
+  const sentPlaces = useRef<ReadonlyMap<Element, Place>>(new Map());
+  const unsavedNames = useCallback((form: HTMLFormElement): string[] => {
+    const start = baseline.current ?? defaultFormEntries(form);
+    const now = formEntries(form);
+    const moved = new Set<string>();
+
+    if (baseline.current && touched.current.size > 0) {
+      const places = placesOf(form);
+
+      for (const [control, { first, defaults }] of touched.current) {
+        const place = places.get(control);
+
+        if (!place) continue;
+        const known = savedPlaces.current.get(control);
+        const was = known ?? first;
+        const from = known ? entriesOf(start, place.name, '') : defaults;
+
+        if (
+          (was && (was.name !== place.name || was.turn !== place.turn)) ||
+          !from ||
+          differs(from, entriesOf(now, place.name, ''), place.turn)
+        )
+          moved.add(place.name);
+      }
+    }
+
+    return [...new Set([...[...start, ...now].map(([name]) => name), ...moved])].filter(
+      (name) => moved.has(name) || !sameEntries(entriesOf(start, name), entriesOf(now, name)),
+    );
+  }, []);
   const [dirtyNames, setDirtyNames] = useState<readonly string[]>([]);
   const measure = useCallback(() => {
     const form = element.current;
 
     if (!form) return;
-    const start = baseline.current ?? defaultFormEntries(form);
-    const now = formEntries(form);
-    const names = [...new Set([...start, ...now].map(([name]) => name))].filter(
-      (name) =>
-        !sameEntries(
-          start.filter(([n]) => n === name),
-          now.filter(([n]) => n === name),
-        ),
-    );
+    const names = unsavedNames(form);
 
     setDirtyNames((current) =>
       current.length === names.length && current.every((name, index) => name === names[index]) ? current : names,
     );
-  }, []);
+  }, [unsavedNames]);
 
   const dirty = dirtyNames.length > 0 || refilled;
   const guard = useGuard(
@@ -382,10 +414,7 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
           !isSensitiveRememberField(fieldPath(name), remember.include);
         const entries = formEntries(form).filter(([name]) => allowed(name));
         const names = [...new Set(controls.map((control) => control.name).filter((name) => name && allowed(name)))];
-        const unchanged = sameEntries(
-          entries,
-          (baseline.current ?? defaultFormEntries(form)).filter(([name]) => allowed(name)),
-        );
+        const unchanged = !unsavedNames(form).some(allowed);
 
         // Nothing typed and nothing to show: nothing to keep.
         return unchanged && Object.keys(nextErrors).length === 0
@@ -393,7 +422,7 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
           : ({ entries, names, errors: nextErrors } satisfies KeptEntries);
       });
     },
-    [remember?.key, remember?.include.join(','), store, rememberKey],
+    [remember?.key, remember?.include.join(','), store, rememberKey, unsavedNames],
   );
 
   useEffect(() => keep(errors), [keep, errors]);
@@ -409,8 +438,6 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
     if (!form || !saved.current) return false;
     const { sent, before } = saved.current;
     const now = formEntries(form);
-    const of = (entries: [string, string][], name: string, as = name) =>
-      entries.filter(([n]) => n === name).map(([, value]): [string, string] => [as, value]);
     const controls = Array.from(form.elements);
     // The edited fields that were not sent: the name each has now, and the one it had when edited.
     const late = new Map<string, string>();
@@ -418,7 +445,7 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
     for (const [control, name] of edited.current) {
       // A row the answer's page renamed is the same element; a remounted one is found by its name. Else the field is gone and has
       // nothing left to save: the page removed it, or its own edit did. An unchecked box has no entry, but is still there.
-      const found = of(now, name).length > 0 || controls.some((other) => nameOf(other) === name);
+      const found = entriesOf(now, name).length > 0 || controls.some((other) => nameOf(other) === name);
       // Both tests: a control of the form may sit outside its element (a portal), and not every element with a name is a control.
       const here = controls.includes(control) || form.contains(control);
       const current = here ? nameOf(control) : found ? name : null;
@@ -426,19 +453,35 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
       // A field that is still here says more about its name than one that is gone, such as a row that moved into its place.
       if (!here && current && late.has(current)) continue;
 
-      if (current && [name, current].some((from) => sameEntries(of(before, from, current), of(now, current))))
-        late.set(current, name);
+      // A row moved since the request went out was sent under the name it had then.
+      if (current && [name, current].some((from) => sameEntries(entriesOf(before, from, current), entriesOf(now, current))))
+        late.set(current, (here && sentPlaces.current.get(control)?.name) || name);
     }
 
     const unsent = [...late.keys()];
 
     for (const name of locked ? controls.filter((control) => control.matches(':disabled')).map(nameOf) : [])
-      if (name && !late.has(name) && of(now, name).length === 0) late.set(name, name);
+      if (name && !late.has(name) && entriesOf(now, name).length === 0) late.set(name, name);
+
+    const places = placesOf(form);
+
+    // A field that was not sent is saved under its name now with the turn it had when the request went out; one that was not there
+    // then, nowhere.
+    for (const [control, place] of places) {
+      if (!late.has(place.name)) continue;
+      const was = sentPlaces.current.get(control);
+
+      if (was) places.set(control, { ...place, turn: was.turn });
+      else places.delete(control);
+    }
+
+    savedPlaces.current = places;
+    for (const control of touched.current.keys()) if (!edited.current.has(control)) touched.current.delete(control);
 
     saved.current = undefined;
     baseline.current = sent && [
       ...now.filter(([name]) => !late.has(name)),
-      ...[...late].flatMap(([as, from]) => of(sent, from, as)),
+      ...[...late].flatMap(([as, from]) => entriesOf(sent, from, as)),
     ];
     // Here and not at the success: a field `onSuccess` emptied would show an error on the saved form.
     if (sent) for (const name of unsent) live?.changed(fieldPath(name));
@@ -514,6 +557,7 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
     const sent = formEntries(form);
 
     edited.current.clear();
+    sentPlaces.current = placesOf(form);
     setProcessing(true);
     setWasSuccessful(false);
     setConflict(undefined);
@@ -594,6 +638,16 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
       const form = element.current;
       const pending = saved.current;
 
+      if (form && !touched.current.has(control))
+        touched.current.set(control, {
+          first: placesOf(form).get(control),
+          // A controlled `<select>` marks no option as its default: that is unknown, not the first option.
+          defaults:
+            control.matches('select') && !control.querySelector('option[selected]')
+              ? undefined
+              : entriesOf(defaultFormEntries(form), name, ''),
+        });
+
       // Between a success and its commit this is still the user's key, not a callback's change: the snapshot takes it over.
       if (form && pending) {
         const before = pending.before.filter(([n]) => n !== name);
@@ -636,6 +690,7 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
       element.current?.reset();
       baseline.current = undefined;
       edited.current.clear();
+      touched.current.clear();
       setErrors(errorRecord());
       setConflict(undefined);
       live?.reset();
@@ -694,6 +749,40 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
 /** The name of a control: a custom element may carry it as a property or as an attribute only. */
 function nameOf(control: Element & { readonly name?: unknown }): string | null {
   return typeof control.name === 'string' && control.name !== '' ? control.name : control.getAttribute('name');
+}
+
+/** Where a control stands: its name, and its turn among those of that name (0 where the values tell them apart). */
+interface Place {
+  readonly name: string;
+  readonly turn: number;
+}
+
+function placesOf(form: HTMLFormElement): Map<Element, Place> {
+  const places = new Map<Element, Place>();
+  const turns = new Map<string, number>();
+
+  // `elements` has the controls outside the element; `*` finds the custom elements `elements` leaves out.
+  for (const control of new Set<Element>([...Array.from(form.elements), ...form.querySelectorAll('*')])) {
+    const name = nameOf(control);
+
+    if (!name) continue;
+    const turn = control.matches('[type="checkbox"][value], [type="radio"], select[multiple]') ? 0 : (turns.get(name) ?? 0) + 1;
+
+    if (turn > 0) turns.set(name, turn);
+    places.set(control, { name, turn });
+  }
+
+  return places;
+}
+
+/** The entries of one name, under another name if `as` says so. */
+function entriesOf(entries: [string, string][], name: string, as = name): [string, string][] {
+  return entries.filter(([n]) => n === name).map(([, value]) => [as, value]);
+}
+
+/** Whether the values of one name differ. With a turn they are a list, such as `tags[]`, and their order counts. */
+function differs(a: [string, string][], b: [string, string][], turn: number): boolean {
+  return turn > 0 ? a.length !== b.length || a.some(([, value], index) => value !== b[index]![1]) : !sameEntries(a, b);
 }
 
 /** What a remembered `<Form>` keeps: its entries, which names it kept (the others were left out), its errors. */

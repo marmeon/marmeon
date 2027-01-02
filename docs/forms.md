@@ -270,6 +270,21 @@ saved:
   disappears when unchecked. Give each row of a list a `key` from its own id: with the position as the `key`, the form does not
   find an edit in a row that moves up
 
+A new page can also move the rows of a saved list, such as one that [`usePoll()`](deferred-props.md#polling) loads. The form
+compares fields by name, and a moved row takes over the name of another (`links[0][url]`). A field the user edited since the
+last save therefore stays dirty while it has another name than at that save, even if its value matches the saved one. Text
+fields that share a name (`tags[]`) are a list: an edited one also stays dirty while it has another position, or the list
+another order. An edited field in a new row stays dirty while it differs from its default at the first edit, or has moved
+since. An edited `<select>` in a new row stays dirty if no option is marked as selected in its markup, as with a controlled
+one.
+
+Give each row a `key` from its own id here too. With the position as the `key`, what the user typed stays at its position and shows
+in the row that moved there. A field that is removed and shown again is a new field to the form, compared by name only.
+
+A change that fires no `input` or `change` in the form, such as a value your code sets, is compared by name only. After a move, the
+form can look clean although that change is not saved. Send each row's id in a hidden field (`links[0][id]`) if your rows have
+any. After a move, the form is then dirty from the next input in any of its fields on, also without an edit in the row.
+
 `resetOnSuccess` empties the fields again after a success, as a create form wants. It also clears what the user typed while the
 request ran. Disable the fields while `form.processing` to prevent that.
 
