@@ -1,5 +1,5 @@
 import { UserRepository, type User } from '#modules/auth';
-import { EventDispatcher, Logger, type LogContext } from '@marmeon/core';
+import { defineModule, EventDispatcher, Logger, type LogContext } from '@marmeon/core';
 import {
   channels,
   type ChannelName,
@@ -11,7 +11,7 @@ import {
   type QueueJobMessage,
 } from '@marmeon/core/diagnostics';
 import { Database, sql } from '@marmeon/database';
-import { ScheduledTaskFailed } from '@marmeon/scheduler';
+import { defineSchedule, ScheduledTaskFailed } from '@marmeon/scheduler';
 import { createTestApp, type TestApp } from '@marmeon/testing';
 import { beforeAll, describe, expect, it } from 'vitest';
 import application from '../../bootstrap/app.ts';
@@ -175,7 +175,54 @@ describe('Server-Timing in the web app', () => {
   });
 });
 
+/** A command with a secret in its arguments that always fails. */
+class FailingExportCommand {
+  static command = 'test:export';
+  static description = 'Fails';
+  static options = { token: { type: 'string' } } as const;
+  handle() {
+    return 1;
+  }
+}
+
+const exportModule = defineModule({
+  name: 'test-export',
+  commands: [FailingExportCommand],
+  schedule: defineSchedule((s) => void s.command('test:export', ['--token', 't0kenvalue']).daily()),
+});
+
 describe('a failed scheduled task', () => {
+  it('names the task of a real run by its display name in the alert', async () => {
+    const entries: { message: string; context: LogContext }[] = [];
+    const recorder = (bindings: LogContext): Logger => ({
+      debug() {},
+      info() {},
+      warn() {},
+      error: (message, context = {}) => void entries.push({ message, context: { ...bindings, ...context } }),
+      child: (more) => recorder({ ...bindings, ...more }),
+    });
+    const app = await createTestApp(
+      { ...application, modules: [...(application.modules ?? []), exportModule] },
+      { override: (container) => container.instance(Logger, recorder({})) },
+    );
+    const result = await app.schedule.runTask('test:export --token t0kenvalue');
+
+    expect(result.outcome).toBe('failed');
+    expect(entries.filter((entry) => entry.context.alert === true)).toEqual([
+      {
+        message:
+          'The scheduled task test:export --token [redacted] failed: ScheduleError: marmeon test:export --token [redacted] exited with code 1.',
+        context: {
+          channel: 'alerts',
+          alert: true,
+          task: 'test:export --token [redacted]',
+          due: expect.any(String),
+          ms: expect.any(Number),
+        },
+      },
+    ]);
+  });
+
   it("raises one alert: an error with alert: true, the task's name and the message masked by the app's Redactor", async () => {
     const entries: { message: string; context: LogContext }[] = [];
     const recorder = (bindings: LogContext): Logger => ({

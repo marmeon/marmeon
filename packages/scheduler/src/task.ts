@@ -122,7 +122,7 @@ export interface UnscheduledTask<K extends TaskKind> extends Frequencies<K> {
   /**
    * The task's name — in `schedule:list`, `schedule:test <name>`, logs and locks. Default: the job's name, the command with its
    * arguments (`queue:prune-failed --hours=168` — the same command with other arguments is another task, with locks of its own),
-   * or the class name.
+   * or the class name. `schedule:list` and the log show it with secrets masked.
    */
   name(name: string): UnscheduledTask<K>;
   /** A line `schedule:list` shows under the task. */

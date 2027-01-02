@@ -1,7 +1,7 @@
 import type { Application } from './application.ts';
 import { channels, messageBase } from './channels.ts';
 import { REDACTED, Redactor } from './redact.ts';
-import { currentLogContext } from './request-context.ts';
+import { currentLogContext, currentTask } from './request-context.ts';
 import { token } from './token.ts';
 
 export type LogContext = Readonly<Record<string, unknown>>;
@@ -221,13 +221,17 @@ export function redactedLogPart(redactor: Redactor, part: LogContext, probe = fa
 }
 
 /**
- * {@link currentLogContext} with the scheduled task's name masked as text: a command's default name holds its arguments, and
- * the redaction of a context does not look for secrets in a plain string. `currentTask()` keeps the real name.
+ * {@link currentLogContext} with the scheduled task's name as it may be shown: a command's default name holds its arguments,
+ * and the redaction of a context does not look for secrets in a plain string. The scheduler's display name, else the name
+ * masked as text. `currentTask()` keeps the real name.
  */
 function maskedLogContext(redactor: Redactor): LogContext {
   const context = currentLogContext();
 
   if (typeof context.task !== 'string') return context;
+  const displayName = currentTask()?.displayName;
+
+  if (displayName !== undefined) return { ...context, task: displayName };
 
   try {
     return { ...context, task: redactor.text(context.task) };

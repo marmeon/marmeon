@@ -11,6 +11,7 @@ import {
   ConsoleLogger,
   createApplication,
   currentLogContext,
+  currentTask,
   defineModule,
   ErrorReports,
   EventRegistry,
@@ -48,6 +49,7 @@ import { Output } from 'marmeon';
 import { afterEach, assert, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ScheduleError } from './cron.ts';
 import { collectTasks } from './schedule.ts';
+import type { UnscheduledTask } from './task.ts';
 import {
   defineSchedule,
   ScheduledTaskEvent,
@@ -192,6 +194,43 @@ class PruneCommand {
     return options.hours === 'fail' ? 2 : 0;
   }
 }
+
+/** Declares `--token`; a token that starts with `fail` makes it exit with 2, one that starts with `wait` waits for the gate. */
+class TokenCommand {
+  static command = 'fixture:token';
+  static description = 'Takes a token';
+  static options = { token: { type: 'string' } } as const;
+  readonly #runs: Runs;
+  readonly #gate: Gate;
+  constructor(runs: Runs, gate: Gate) {
+    this.#runs = runs;
+    this.#gate = gate;
+  }
+
+  async handle({ options, output }: CommandInput) {
+    this.#runs.entries.push({ task: `token ${String(options.token)}`, at: 0 });
+    if (String(options.token).startsWith('wait')) {
+      this.#gate.running++;
+      await this.#gate.promise;
+    }
+
+    output.success('Used the token');
+
+    return String(options.token).startsWith('fail') ? 2 : 0;
+  }
+}
+
+/** Reads like a sensitive name: `auth:`. */
+class AuthPruneCommand {
+  static command = 'auth:prune-tokens';
+  static description = 'Prunes tokens';
+
+  handle() {
+    return 0;
+  }
+}
+
+const tokenModules = [defineModule({ name: 'tokens', commands: [TokenCommand, AuthPruneCommand] })];
 
 class StatsJob {
   static readonly job = 'fixture.stats';
@@ -1776,6 +1815,105 @@ describe('withoutOverlapping', () => {
     }
   });
 
+  it('names the locks releaseHeld() stops waiting for by the display name', async () => {
+    const shared = new MemoryStore();
+    const release = Promise.withResolvers<boolean>();
+    const { store } = locksOf(shared, { unlock: () => release.promise });
+    const { scheduler, clock, app, gate, log } = await boot(
+      defineSchedule((s) => void s.command('fixture:token', ['--token', 'wait-t0kenvalue']).everyMinute().withoutOverlapping()),
+      { cache: new StoreCache({ store: shared, locks: store }), modules: tokenModules },
+    );
+    const [run] = (await scheduler.tick(clock.now())).runs;
+
+    await vi.waitFor(() => expect(gate.running).toBe(1));
+    await scheduler.releaseHeld(10);
+    expect(log.entries.filter((entry) => entry.level === 'warn').map((entry) => entry.message)).toEqual([
+      'The scheduler stopped without waiting any longer: 1 release (schedule:overlap:fixture:token --token [redacted]) did not answer within 10 ms: the lock stays until it expires',
+    ]);
+    release.resolve(true);
+    gate.open();
+    await run!.done;
+    await app.shutdown();
+  });
+
+  it('names a lock by the display name when releaseHeld() and the end of its run cannot free it', async () => {
+    const shared = new MemoryStore();
+    const { store } = locksOf(shared, { unlock: () => Promise.reject(new Error('connection lost')) });
+    const { scheduler, clock, app, gate, log } = await boot(
+      defineSchedule((s) => void s.command('fixture:token', ['--token', 'wait-t0kenvalue']).everyMinute().withoutOverlapping()),
+      { cache: new StoreCache({ store: shared, locks: store }), modules: tokenModules },
+    );
+    const [run] = (await scheduler.tick(clock.now())).runs;
+    const message = 'The lock schedule:overlap:fixture:token --token [redacted] could not be freed: it may stay until it expires';
+    const warnings = () => log.entries.filter((entry) => entry.level === 'warn').map((entry) => entry.message);
+
+    await vi.waitFor(() => expect(gate.running).toBe(1));
+    await scheduler.releaseHeld();
+    expect(warnings()).toEqual([message]);
+    gate.open();
+    await run!.done;
+    expect(warnings()).toEqual([message, message]);
+    await app.shutdown();
+  });
+
+  it('names the onOneServer() lock of a stopping run by the display name', async () => {
+    const shared = new MemoryStore();
+    const answer = Promise.withResolvers<void>();
+    const asked = Promise.withResolvers<void>();
+    const { store } = locksOf(shared, {
+      lock: async (name, take) => {
+        const taken = await take();
+
+        asked.resolve();
+        await answer.promise;
+
+        return taken;
+      },
+      unlock: () => Promise.reject(new Error('connection lost')),
+    });
+    const { scheduler, app, log } = await boot(
+      defineSchedule(
+        (s) => void s.command('fixture:token', ['--token', 't0kenvalue']).everyMinute().onOneServer().withoutOverlapping(),
+      ),
+      { cache: new StoreCache({ store: shared, locks: store }), modules: tokenModules },
+    );
+    const [run] = (await scheduler.tick(START)).runs;
+
+    await asked.promise;
+    await scheduler.releaseHeld();
+    answer.resolve();
+    await run!.done;
+    expect(log.entries.filter((entry) => entry.level === 'warn').map((entry) => entry.message)).toEqual([
+      'The lock schedule:fixture:token --token [redacted]:2026-10-05T10:00 could not be freed: it may stay until it expires',
+    ]);
+    await app.shutdown();
+  });
+
+  it('names a lock that cannot be freed by the display name', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const shared = new MemoryStore();
+      const { store } = locksOf(shared, { unlock: () => new Promise<boolean>(() => {}) });
+      const { scheduler, clock, app, log } = await boot(
+        defineSchedule((s) => void s.command('fixture:token', ['--token', 't0kenvalue']).everyMinute().withoutOverlapping()),
+        { cache: new StoreCache({ store: shared, locks: store }), modules: tokenModules },
+      );
+      const [run] = (await scheduler.tick(clock.now())).runs;
+
+      await vi.advanceTimersByTimeAsync(2000);
+      await run!.done;
+      expect(unfreedInTime(log.entries)).toEqual([
+        expect.objectContaining({
+          message:
+            'The lock schedule:overlap:fixture:token --token [redacted] could not be freed within 2000 ms: it may stay until it expires',
+        }),
+      ]);
+      await app.shutdown();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('a failing task whose overlap lock does not free: failed after 2 seconds, one Failed event with its own error', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
@@ -2430,22 +2568,102 @@ describe('events', () => {
     await app.shutdown();
   });
 
+  it('masks an argument after its flag in every line of a run, in the task field and in a line the command logs itself', async () => {
+    const { scheduler, app, clock, log, events } = await withEvents(
+      defineSchedule((s) => {
+        s.command('fixture:token', ['--token', 't0kenvalue']).everyMinute().withoutOverlapping();
+        // The command does not declare `--token`: the run fails.
+        s.command('fixture:prune', ['--token', 't0kenvalue']).everyMinute().withoutOverlapping();
+      }),
+      { modules: tokenModules },
+    );
+    const [ran, failed] = (await scheduler.tick(clock.now())).runs;
+    const results = await Promise.all([ran!.done, failed!.done]);
+    const shown = 'fixture:token --token [redacted]';
+
+    expect(results.map((result) => result.outcome)).toEqual(['ran', 'failed']);
+    for (const message of [`Running ${shown}`, 'Used the token', `Done: ${shown}`])
+      expect(log.entries.find((entry) => entry.message === message)?.context.task).toBe(shown);
+    expect(log.entries.find((entry) => entry.message === 'Failed: fixture:prune --token [redacted]')?.context.task).toBe(
+      'fixture:prune --token [redacted]',
+    );
+    expect(JSON.stringify(log.entries)).not.toContain('t0kenvalue');
+    expect(results[0]!.task).toBe('fixture:token --token t0kenvalue');
+    expect(names(events)).toContain('ScheduledTaskStarting fixture:token --token t0kenvalue');
+    await app.shutdown();
+  });
+
+  it('gives a run both names in currentTask(): the real one and the display name', async () => {
+    const seen: unknown[] = [];
+    const { schedule, app } = await boot(
+      defineSchedule(
+        (s) =>
+          void s
+            .command('fixture:token', ['--token', 't0kenvalue'])
+            .everyMinute()
+            .when(() => (seen.push(currentTask()), true)),
+      ),
+      { modules: tokenModules },
+    );
+
+    await schedule.run();
+    expect(seen).toEqual([{ task: 'fixture:token --token t0kenvalue', displayName: 'fixture:token --token [redacted]' }]);
+    await app.shutdown();
+  });
+
+  it('runTask() takes the shown name of a task, and refuses one that two tasks have', async () => {
+    const { schedule, runs, app } = await boot(
+      defineSchedule((s) => {
+        s.command('fixture:token', ['--token', 't0kenvalue']).everyMinute();
+        s.command('fixture:prune', ['--password=a']).everyMinute();
+        s.command('fixture:prune', ['--password=b']).everyMinute();
+      }),
+      { modules: tokenModules },
+    );
+
+    await expect(schedule.runTask('fixture:token --token [redacted]')).resolves.toMatchObject({
+      task: 'fixture:token --token t0kenvalue',
+      outcome: 'ran',
+    });
+    await expect(schedule.runTask('fixture:prune --password=[redacted]')).rejects.toThrow(
+      '[marmeon:Q5] 2 scheduled tasks are shown as "fixture:prune --password=[redacted]". Give each a name of its own with .name(\'…\'), or pass the full name.',
+    );
+    expect(runs.entries.map((entry) => entry.task)).toEqual(['token t0kenvalue']);
+    await app.shutdown();
+  });
+
+  it('the error of a command that exits with a code holds no argument', async () => {
+    const { schedule, app } = await boot(
+      defineSchedule((s) => void s.command('fixture:token', ['--token', 'failt0kenvalue']).everyMinute()),
+      { modules: tokenModules },
+    );
+    const [result] = await schedule.run();
+
+    expect((result!.error as Error).message).toBe('marmeon fixture:token --token [redacted] exited with code 2.');
+    await app.shutdown();
+  });
+
   it('runs a task whose name the redactor cannot judge, and hides the name', async () => {
     const { scheduler, runs, app, clock, log } = await boot(
-      defineSchedule((s) => void s.call(CountRun).everyMinute().name('count')),
+      defineSchedule((s) => {
+        s.call(CountRun).everyMinute().name('count');
+        s.command('fixture:prune', ['--hours=1']).everyMinute();
+      }),
     );
     const text = vi.spyOn(app.container.make(Redactor), 'text').mockImplementation(() => {
       throw new Error('the pattern failed');
     });
 
     try {
-      const [run] = (await scheduler.tick(clock.now())).runs;
+      const [run, command] = (await scheduler.tick(clock.now())).runs;
 
       expect(await run!.done).toMatchObject({ outcome: 'ran' });
+      expect(await command!.done).toMatchObject({ outcome: 'ran' });
       expect(runs.count('count')).toBe(1);
-      expect(log.entries.map((entry) => entry.message)).toEqual(
-        expect.arrayContaining(['Running [redacted]', 'Done: [redacted]']),
-      );
+      const messages = log.entries.map((entry) => entry.message);
+
+      for (const message of ['Running [redacted]', 'Done: [redacted]'])
+        expect(messages.filter((candidate) => candidate === message)).toHaveLength(2);
     } finally {
       text.mockRestore();
     }
@@ -2459,8 +2677,10 @@ describe('events', () => {
       command: 'schedule:run' | 'schedule:test' | 'schedule:list',
       args: string[] = [],
       cache?: Cache,
+      options: Record<string, boolean> = {},
+      ran: string[] = [],
     ) {
-      const { app, scheduler } = await boot(schedule, { cache });
+      const { app, scheduler, runs, log } = await boot(schedule, { cache, modules: tokenModules });
 
       app.container.make(Redactor).addKeys('marmeon_session');
       const out: string[] = [];
@@ -2471,13 +2691,14 @@ describe('events', () => {
         const Command = app.container.make(CommandRegistry).get(command)!;
         const code = await (app.container.make(Command) as { handle(input: unknown): Promise<number> }).handle({
           args,
-          options: {},
+          options,
           output: new Output(),
           root: app.root,
         });
 
-        return { code, text: out.join(''), warning: scheduler.lockWarning() };
+        return { code, text: out.join(''), warning: scheduler.lockWarning(), log: log.entries };
       } finally {
+        ran.push(...runs.entries.map((entry) => entry.task));
         stdout.mockRestore();
         stderr.mockRestore();
         await app.shutdown();
@@ -2570,6 +2791,151 @@ describe('events', () => {
       await expect(print(schedule, 'schedule:test')).rejects.not.toThrow('t0kenvalue');
       await expect(print(schedule, 'schedule:test', ['nope'])).rejects.toThrow(/--token=\[redacted\]/);
       await expect(print(schedule, 'schedule:test', ['nope'])).rejects.not.toThrow('t0kenvalue');
+    });
+
+    describe('arguments after their flag', () => {
+      const split = defineSchedule((s) => void s.command('fixture:token', ['--token', 't0kenvalue']).everyMinute().onOneServer());
+      const shown = 'fixture:token --token [redacted]';
+
+      it.each<['schedule:run' | 'schedule:list', Record<string, boolean>]>([
+        ['schedule:list', {}],
+        ['schedule:list', { json: true }],
+        ['schedule:run', {}],
+      ])('%s %j masks them', async (command, options) => {
+        const { code, text } = await print(split, command, [], undefined, options);
+
+        expect(code).toBe(0);
+        expect(text).toContain(shown);
+        expect(text).not.toContain('t0kenvalue');
+      });
+
+      it('schedule:test masks them in the result line', async () => {
+        const { code, text } = await print(split, 'schedule:test', [shown]);
+
+        expect(code).toBe(0);
+        expect(text).toContain(`${shown}: ran`);
+        expect(text).not.toContain('t0kenvalue');
+      });
+
+      it('schedule:run masks them in the line of a held-back task, and so does the log of the failed write', async () => {
+        const cache = new FlakyCache();
+        const hourly = defineSchedule((s) => void s.command('fixture:token', ['--token', 't0kenvalue']).hourlyAt(0));
+
+        await cache.put(hostKey(), START - MINUTE);
+        cache.failing.add(hostKey());
+        const { text, log } = await print(hourly, 'schedule:run', [], cache);
+
+        expect(text).toContain(`${shown}: held back until the last tick can be written (the cache refused the write)`);
+        expect(text).not.toContain('t0kenvalue');
+        expect(log.map((entry) => entry.message)).toContain(
+          `The scheduler could not write ${hostKey()}. Held until a write of ${hostKey()} succeeds: ${shown}.`,
+        );
+      });
+
+      it('schedule:list masks them in a command scheduled by its class', async () => {
+        const { text } = await print(
+          defineSchedule((s) => void s.command(TokenCommand, ['--token', 't0kenvalue']).daily()),
+          'schedule:list',
+          [],
+          undefined,
+          { json: true },
+        );
+
+        expect(JSON.parse(text).tasks[0]).toMatchObject({ name: shown, does: `command ${shown}` });
+      });
+
+      it('schedule:test escapes control characters in the unknown-name and the ambiguous-name error', async () => {
+        const twins = defineSchedule((s) => {
+          s.command('fixture:prune', ['x\u001b', '--password=a']).everyMinute();
+          s.command('fixture:prune', ['x\u001b', '--password=b']).everyMinute();
+        });
+        const ambiguous = print(twins, 'schedule:test', ['fixture:prune x\u001b --password=[redacted]']);
+
+        await expect(ambiguous).rejects.toThrow('shown as "fixture:prune x\\u001b --password=[redacted]"');
+        await expect(ambiguous).rejects.not.toThrow('\u001b');
+        const unknown = print(split, 'schedule:test', ['no\u001bpe']);
+
+        await expect(unknown).rejects.toThrow('There is no scheduled task "no\\u001bpe".');
+        await expect(unknown).rejects.not.toThrow('\u001b');
+      });
+
+      it('schedule:test masks them in the task list and the unknown-name message', async () => {
+        await expect(print(split, 'schedule:test')).rejects.toThrow(`one of: ${shown}`);
+        await expect(print(split, 'schedule:test', ['nope'])).rejects.toThrow(`Tasks: ${shown}.`);
+        await expect(print(split, 'schedule:test', ['fixture:token', '--token', 'oth3rvalue'])).rejects.toThrow(
+          `There is no scheduled task "${shown}".`,
+        );
+      });
+
+      it('schedule:test masks an unknown name as text too: what was typed need not be a command', async () => {
+        await expect(print(split, 'schedule:test', ['password:t0kenvalue'])).rejects.toThrow(
+          'There is no scheduled task "password:[redacted]".',
+        );
+      });
+
+      it('schedule:list shows a command word that reads like a sensitive name', async () => {
+        const { text } = await print(
+          defineSchedule((s) => void s.command('auth:prune-tokens').daily()),
+          'schedule:list',
+          [],
+          undefined,
+          { json: true },
+        );
+
+        expect(JSON.parse(text).tasks[0]).toMatchObject({ name: 'auth:prune-tokens', does: 'command auth:prune-tokens' });
+      });
+    });
+
+    describe('the name schedule:test takes', () => {
+      it('runs a task by its real name and by the name schedule:list shows', async () => {
+        const schedule = defineSchedule((s) => void s.command('fixture:token', ['--token=t0kenvalue']).everyMinute());
+
+        for (const name of ['fixture:token --token=t0kenvalue', 'fixture:token --token=[redacted]']) {
+          const { code, text } = await print(schedule, 'schedule:test', [name]);
+
+          expect(code, text).toBe(0);
+          expect(text).toContain('fixture:token --token=[redacted]: ran');
+          expect(text).not.toContain('t0kenvalue');
+        }
+      });
+
+      it('refuses a shown name two tasks have, and runs neither; both run by their real names', async () => {
+        const schedule = defineSchedule((s) => {
+          s.command('fixture:token', ['--token=a']).everyMinute();
+          s.command('fixture:token', ['--token=failb']).everyMinute();
+        });
+        const ran: string[] = [];
+
+        await expect(
+          print(schedule, 'schedule:test', ['fixture:token', '--token=[redacted]'], undefined, {}, ran),
+        ).rejects.toThrow(
+          `2 scheduled tasks are shown as "fixture:token --token=[redacted]". Give each a name of its own with .name('…'), or pass the full name.`,
+        );
+        expect(ran).toEqual([]);
+
+        for (const [value, outcome] of [
+          ['a', 'ran'],
+          ['failb', 'failed'],
+        ] as const) {
+          const { text } = await print(schedule, 'schedule:test', [`fixture:token --token=${value}`], undefined, {}, ran);
+
+          expect(text).toContain(`fixture:token --token=[redacted]: ${outcome}`);
+        }
+
+        expect(ran).toEqual(['token a', 'token failb']);
+      });
+
+      it('takes a real name before a name another task is shown as', async () => {
+        const schedule = defineSchedule((s) => {
+          s.command('fixture:token', ['--token=t0kenvalue']).everyMinute();
+          s.call(CountRun).everyMinute().name('fixture:token --token=[redacted]');
+        });
+        const ran: string[] = [];
+        const { code } = await print(schedule, 'schedule:test', ['fixture:token --token=[redacted]'], undefined, {}, ran);
+
+        expect(code).toBe(0);
+        expect(ran).toEqual(['fixture:token --token=[redacted]']);
+      });
     });
 
     describe('the lock warning and the process check in the output of the schedule commands', () => {
@@ -2947,6 +3313,19 @@ describe('s.job()', () => {
       await app.shutdown();
     });
 
+    it('schedule:work names the tasks of its start line by their display names', async () => {
+      const { app } = await boot(
+        defineSchedule((s) => void s.command('fixture:token', ['--token', 't0kenvalue']).daily()),
+        { modules: tokenModules },
+      );
+      const { code, text } = await work(app, { early: true });
+
+      expect(code).toBe(0);
+      expect(text).toContain('Running the schedule every minute: 1 task (fixture:token --token [redacted]) — in ');
+      expect(text).not.toContain('t0kenvalue');
+      await app.shutdown();
+    });
+
     it(
       "an app's own scheduler object with a job task: tasks is read once, the command stops at once and exits 0",
       { timeout: 20_000 },
@@ -2961,6 +3340,7 @@ describe('s.job()', () => {
           },
           tick: async () => ({ runs: [], held: [] }),
           releaseHeld: async () => {},
+          displayName: (task: { name: string }) => task.name,
         } as unknown as Scheduler;
         const { code, text } = await work(app, { scheduler: own, lines: 1, early: true });
 
@@ -3375,6 +3755,52 @@ describe('a schedule set up wrongly', () => {
     ).rejects.toThrow(/SCHEDULE_TIMEZONE/);
   });
 
+  it('masks the arguments of a command in the errors of a schedule set up wrongly', async () => {
+    const command = (frequency: (task: UnscheduledTask<'command'>) => void) =>
+      defineSchedule((s) => frequency(s.command('fixture:prune', ['--token', 't0kenvalue'])));
+    const where = 'The task "fixture:prune --token [redacted]" (schedule of module fixture)';
+
+    await expect(boot(command(() => {}))).rejects.toThrow(
+      `[marmeon:Q5] ${where} has no frequency — add one: .daily(), .everyFifteenMinutes(), .cron('…').`,
+    );
+    await expect(boot(command((task) => void task.cron('*/5 25 * * *')))).rejects.toThrow(
+      `${where}: Invalid cron expression "*/5 25 * * *": the hour field "25" has 25, outside 0–23.`,
+    );
+    await expect(boot(command((task) => void task.daily().timeZone('Europe/Berln')))).rejects.toThrow(where);
+    await expect(
+      boot(
+        defineSchedule((s) => {
+          for (let i = 0; i < 2; i++) s.command('fixture:prune', ['--token', 't0kenvalue']).daily();
+        }),
+      ),
+    ).rejects.toThrow(
+      'Two scheduled tasks are named "fixture:prune --token [redacted]" (modules fixture and fixture) — the name keys their locks',
+    );
+  });
+
+  it('masks the arguments of a command the app does not have, at the check and in the run', async () => {
+    const { scheduler, schedule, app } = await boot(
+      defineSchedule((s) => void s.command('nosuch --token t0kenvalue').everyMinute()),
+    );
+
+    await expect(scheduler.checkProcess()).rejects.toThrow(
+      'runs the command "nosuch --token [redacted]", which the app does not have.',
+    );
+    const [result] = await schedule.run();
+
+    expect((result!.error as Error).message).toBe('The command "nosuch --token [redacted]" does not exist.');
+    await app.shutdown();
+  });
+
+  it('masks a secret in the asked name when the app schedules nothing', async () => {
+    const { scheduler, app } = await boot(defineSchedule(() => {}));
+
+    expect(() => scheduler.task('import --token t0kenvalue')).toThrow(
+      `[marmeon:Q5] There is no scheduled task "import --token [redacted]" — the app's modules schedule none.`,
+    );
+    await app.shutdown();
+  });
+
   it('names an unknown command when the scheduler starts — with the closest one', async () => {
     const { scheduler, app } = await boot(defineSchedule((s) => void s.command('fixture:prnue').daily()));
 
@@ -3661,6 +4087,19 @@ describe('s.job() next to a job named <job>:schedule', () => {
 
     return booted;
   }
+
+  it('masks a secret of a hand-written task name in the key clash error', async () => {
+    const { scheduler, clock, app } = await withJobs(
+      [ReportsJob, ReportsScheduleJob],
+      defineSchedule((s) => void s.job(ReportsJob).everyMinute().name('sync password=h4ndvalue')),
+    );
+    const [run] = (await scheduler.tick(clock.now())).runs;
+    const { error } = await run!.done;
+
+    expect((error as Error).message).toContain('The task "sync password=[redacted]" queues the job "reports"');
+    expect((error as Error).message).not.toContain('h4ndvalue');
+    await app.shutdown();
+  });
 
   it('fails the tick with a ScheduleError that names the task and the job, and not the key', async () => {
     const { scheduler, clock, app } = await withJobs([ReportsJob, ReportsScheduleJob]);

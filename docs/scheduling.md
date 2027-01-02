@@ -103,6 +103,15 @@ arguments, such as `queue:prune-failed --hours=168`, the job's `static job` or t
 so the same command with other arguments is another task, with locks of its own. `.name()` sets another one. Give a class a
 name with its module in front, as above, so it stays unique across modules. `.description('…')` adds a line that `schedule:list` shows under the task, and prints as `description` in its `--json`.
 
+The log, the schedule commands and their errors show the task's **display name**. It is the name with the secrets masked
+([Running the scheduler](#running-the-scheduler) has the rules). Locks, events, `TaskResult` and `currentTask().task` keep the
+name itself, and `currentTask().displayName` holds the display name. Two tasks that differ only in a secret have the same
+display name: give each a name of its own with `.name()`. A name you set with `.name()` is masked as text, so
+`auth:nightly` shows as `auth:[redacted]`.
+
+Error reporters and the devtools' recorded entries get the name masked as text. Traces and the devtools' schedule page get it
+as it is, with every argument readable.
+
 The app does not start when two tasks have one name, when a task has no frequency, or when a cron expression or a time zone is
 invalid.
 
@@ -244,15 +253,32 @@ the runs still going `--stop-timeout` seconds, 30 by default and at most 2073600
 | `schedule:list [--json]` | Lists the tasks, their schedule in their time zone, the next run and their options. |
 | `schedule:test <name>` | Runs one task now, whatever its frequency, filters and environments say. Its overlap lock still counts. |
 
-The schedule commands mask what they print with the app's redactor, as the log does with a task's name and a failed task's error. This covers task names, the error of a failed run, the message for an unknown task name and the lock warning. Where an error quotes a secret, you see `[redacted]`. In the terminal, control characters print escaped (`\n`, `\u001b`), so a task name or an error cannot start a line of its own. `schedule:list --json` prints names masked but unescaped, because JSON escapes them itself.
+The schedule commands mask what they print with the app's redactor, as the log does. This covers task names, which print as their display names, the error of a failed run, the message for an unknown task name and the lock warning. Where an error quotes a secret, you see `[redacted]`. In the terminal, control characters print escaped (`\n`, `\u001b`), so a task name or an error cannot start a line of its own. `schedule:list --json` prints names masked but unescaped, because JSON escapes them itself.
 
 `schedule:list --json` prints the same as a [machine-readable document](console.md#machine-readable-output): `format` (2), `tasks` and
 `warnings`. Each task has `name`, `expression`, `timeZone`, `next` (the next run as a time with its offset, `2026-10-06T03:10+02:00`,
-or `null` when none comes within 400 days), `does` (what the task runs, as in the table's Does column: `call Class`, `job name {payload}` or `command name args`, with secrets masked), `description` (the text of `.description()`, or `null`) and `options`: `oneServer` (a boolean), `overlapSeconds` (the lock's span in seconds, or `null`
+or `null` when none comes within 400 days), `does` (what the task runs, as in the table's Does column: `call Class`, `job name {payload}` or `command name args`, with secrets masked, and `[encrypted]` for the payload of a job with `static encrypted`), `description` (the text of `.description()`, or `null`) and `options`: `oneServer` (a boolean), `overlapSeconds` (the lock's span in seconds, or `null`
 without `withoutOverlapping()`), `catchUp` (`once` or `skip`), `environments` (a list, or `null` for every environment) and
 `filtered` (a boolean: the task has `when()` or `skip()`). The lock warning that the text prints is in `warnings`.
 
-A job's payload and a command's arguments are shown as passed, apart from what the redactor masks (`--password=…`, `"apiKey"`); it does not mask a value that follows its flag after a space, like `--token abc`.
+`schedule:test` takes a task's name as it is or as `schedule:list` shows it. Put it in quotes when it has spaces or brackets:
+`marmeon schedule:test 'queue:prune-failed --hours=168'`. It refuses a display name that two tasks have, and then you pass the
+full name.
+
+A command's arguments are masked one by one, with the names the redactor knows as sensitive, also the ones your app adds:
+
+- `--password=…` and `PASSWORD=…` are masked to the end of the argument.
+- The argument after a sensitive flag is masked, as in `--token abc`, even when it starts with `-`.
+- The command name is shown as it is. An error's text and the `Failed:` message are masked as text once more, so a command
+  word like `auth:prune-tokens` shows there as `auth:[redacted]`, while the `task` field has the display name.
+- The joined line is masked as text on top, so a URL's password and a token by its shape are hidden too.
+
+The cost: after a sensitive flag that takes no value, the next argument is masked too, also after `--no-password`. Some things
+stay readable: the value of a short flag (`-p abc`), a secret inside free text in one argument, and the rest of a value with
+spaces when the command is one string, as in `s.command('import --password=a b')`. Never pass a secret as an argument.
+
+A job's payload is shown with its secrets masked, such as the value of `apiKey`. The payload of a job with `static encrypted`
+shows as `[encrypted]`.
 
 In production, run **one** `schedule:work` per server under a supervisor, next to the web processes and the workers. A task with
 `onOneServer()` then runs once across them. `marmeon make:docker` writes the role as a `scheduler` container and as a systemd unit;
@@ -322,7 +348,7 @@ Every run says what became of it through the app's event dispatcher:
 process, and its error is logged and changes nothing about the run. This one raises an alert for every failed task:
 
 ```ts title="modules/system/listeners/AlertOnFailedTask.ts"
-import { Logger, Redactor } from '@marmeon/core';
+import { currentTask, Logger, Redactor } from '@marmeon/core';
 import type { ScheduledTaskFailed } from '@marmeon/scheduler';
 
 export class AlertOnFailedTask {
@@ -336,8 +362,10 @@ export class AlertOnFailedTask {
 
   handle(event: ScheduledTaskFailed): void {
     const message = event.error instanceof Error ? event.error.message : String(event.error);
-    // The entry's `task` field names the task already: the listener runs inside its run.
-    this.#logger.error(this.#redactor.text(`The scheduled task ${event.task} failed: ${message}`), { alert: true });
+    // The listener runs inside the task's run. The display name masks the arguments of a command.
+    const task = currentTask()?.displayName ?? this.#redactor.text(event.task);
+
+    this.#logger.error(`The scheduled task ${task} failed: ${this.#redactor.text(message)}`, { alert: true });
   }
 }
 ```

@@ -3,11 +3,11 @@ import { Application, Clock, CommandArgumentsError, environment, escapeControls,
 import { environmentChecks, exitAfterShutdown, shownFor } from '@marmeon/core/internal';
 import { ScheduleError } from '../cron.ts';
 import { warnJobNames } from '../job-names.ts';
-import { Scheduler, type TaskResult } from '../scheduler.ts';
+import { Scheduler, type Task, type TaskResult } from '../scheduler.ts';
 import { formatMinute, isoMinute } from '../time.ts';
 import { ScheduleWorker } from '../worker.ts';
 
-/** Text for the terminal: masked like a log line (a name holds a command's arguments, an error may quote a secret), control characters escaped. */
+/** Text for the terminal: masked like a log line (an error may quote a secret), control characters escaped. */
 function shown(redactor: Redactor, text: string): string {
   return escapeControls(redactor.text(text));
 }
@@ -28,6 +28,11 @@ function describe(result: TaskResult, redactor: Redactor): string {
   };
 
   return `skipped — ${why[result.skipped!]}`;
+}
+
+/** A task's name for the terminal: its display name, masked once by the scheduler — masking it as text again would hide a command word. */
+function named(scheduler: Scheduler, task: Task): string {
+  return escapeControls(scheduler.displayName(task));
 }
 
 /**
@@ -112,7 +117,7 @@ export class ScheduleWorkCommand {
     if (fromDotEnv) this.#logger.warn(fromDotEnv);
     // The environment it assumed — `.environments(…)` compares against its APP_ENV (`local`, `testing`, `production` by default).
     output.line(
-      `Running the schedule every minute: ${tasks.length} ${tasks.length === 1 ? 'task' : 'tasks'}${tasks.length > 0 ? ` (${tasks.map((task) => shown(this.#redactor, task.name)).join(', ')})` : ''} — in ${environment.describe()}`,
+      `Running the schedule every minute: ${tasks.length} ${tasks.length === 1 ? 'task' : 'tasks'}${tasks.length > 0 ? ` (${tasks.map((task) => named(this.#scheduler, task)).join(', ')})` : ''} — in ${environment.describe()}`,
     );
     const worker = new ScheduleWorker(this.#scheduler, this.#clock, this.#logger, this.#redactor);
 
@@ -173,11 +178,13 @@ export class ScheduleRunCommand {
 
     for (const result of results)
       output.line(
-        `${shown(this.#redactor, result.task)}${result.reason === 'catch-up' ? ' (missed earlier)' : ''}: ${describe(result, this.#redactor)}`,
+        `${named(this.#scheduler, this.#scheduler.task(result.task))}${result.reason === 'catch-up' ? ' (missed earlier)' : ''}: ${describe(result, this.#redactor)}`,
       );
 
     for (const { task } of held)
-      output.error(`${shown(this.#redactor, task)}: held back until the last tick can be written (the cache refused the write)`);
+      output.error(
+        `${named(this.#scheduler, this.#scheduler.task(task))}: held back until the last tick can be written (the cache refused the write)`,
+      );
 
     return results.some((result) => result.outcome === 'failed') || held.length > 0 ? 1 : 0;
   }
@@ -192,12 +199,10 @@ export class ScheduleListCommand {
 
   readonly #scheduler: Scheduler;
   readonly #clock: Clock;
-  readonly #redactor: Redactor;
 
-  constructor(scheduler: Scheduler, clock: Clock, redactor: Redactor) {
+  constructor(scheduler: Scheduler, clock: Clock) {
     this.#scheduler = scheduler;
     this.#clock = clock;
-    this.#redactor = redactor;
   }
 
   handle({ options, output }: CommandInput): number {
@@ -218,9 +223,8 @@ export class ScheduleListCommand {
 
       return {
         task,
-        // A job's payload and a command's arguments are part of both: masked like a log line.
-        name: this.#redactor.text(task.name),
-        does: this.#redactor.text(task.summary),
+        name: this.#scheduler.displayName(task),
+        does: this.#scheduler.displaySummary(task),
         description: definition.description ?? null,
         next: this.#scheduler.next(task, now),
         options: {
@@ -278,7 +282,10 @@ export class ScheduleListCommand {
   }
 }
 
-/** `marmeon schedule:test <name>`: runs one task now — whatever its frequency, filters and environments say. */
+/**
+ * `marmeon schedule:test <name>`: runs one task now — whatever its frequency, filters and environments say. The name is the
+ * task's own, or the one `schedule:list` shows it as.
+ */
 export class ScheduleTestCommand {
   static command = 'schedule:test';
   static description = 'Run one scheduled task now';
@@ -297,27 +304,28 @@ export class ScheduleTestCommand {
 
     if (name === '') {
       throw new CommandArgumentsError(
-        `Which task? marmeon schedule:test <name> — one of: ${this.#scheduler.tasks.map((task) => shown(this.#redactor, task.name)).join(', ') || '(none)'}`,
+        `Which task? marmeon schedule:test <name> — one of: ${this.#scheduler.tasks.map((task) => named(this.#scheduler, task)).join(', ') || '(none)'}`,
       );
     }
 
     // A test run ignores onOneServer(): no word about where its lock lives.
     if (!(await checked(this.#scheduler, output, this.#redactor, { warn: false }))) return 1;
-    let task;
-
-    try {
-      task = this.#scheduler.task(name);
-    } catch (error) {
-      if (!(error instanceof ScheduleError)) throw error;
-      throw new CommandArgumentsError(shown(this.#redactor, error.message));
-    }
-
+    const task = this.#find(name);
     const result = await this.#scheduler.runNow(task).done;
 
     (result.outcome === 'failed' ? output.error.bind(output) : output.success.bind(output))(
-      `${shown(this.#redactor, task.name)}: ${describe(result, this.#redactor)}`,
+      `${named(this.#scheduler, task)}: ${describe(result, this.#redactor)}`,
     );
 
     return result.outcome === 'failed' ? 1 : 0;
+  }
+
+  #find(name: string): Task {
+    try {
+      return this.#scheduler.task(name);
+    } catch (error) {
+      if (!(error instanceof ScheduleError)) throw error;
+      throw new CommandArgumentsError(escapeControls(error.message));
+    }
   }
 }

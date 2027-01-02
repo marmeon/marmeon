@@ -124,6 +124,7 @@ export interface CurrentRequest {
 // CurrentTask
 export interface CurrentTask {
     readonly task: string;
+    readonly displayName?: string;
 }
 // DefinitionEdit
 export interface DefinitionEdit {

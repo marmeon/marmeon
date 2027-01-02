@@ -32,8 +32,8 @@ of a job, the scheduler for each run of a task. Four functions of `@marmeon/core
 | --- | --- |
 | `currentRequest()` | `{ requestId }` inside a request, else `undefined`. The id is the client's `x-request-id` when it is a sane one, else a generated one. |
 | `currentJob()` | `{ job, jobId, attempt, requestId? }` inside a job, else `undefined`. `jobId` stays the same across retries. |
-| `currentTask()` | `{ task }` inside a scheduled task, else `undefined`. |
-| `currentLogContext()` | What every log entry written now carries: `{ requestId }`, `{ job, jobId, attempt }` or `{ task }`. `task` is the name as you gave it; the framework's loggers mask secrets in it, so a logger of your own does the same with the app's `Redactor`. |
+| `currentTask()` | `{ task, displayName }` inside a scheduled task, else `undefined`. `task` is the name as you gave it. `displayName` has the secrets masked: show that one. |
+| `currentLogContext()` | What every log entry written now carries: `{ requestId }`, `{ job, jobId, attempt }` or `{ task }`. `task` is the name as you gave it. The framework's loggers write the [display name](scheduling.md#names) instead, so a logger of your own does the same with `currentTask()?.displayName`. |
 
 A job's `requestId` names the request that dispatched it, also through jobs dispatched in between. Your logs then lead from a
 failed job back to the request that started it. It is not part of a job's log context, because a job's entries name the job.
