@@ -325,15 +325,21 @@ describe('a request for a server file in development', () => {
 
   it('is refused for a link added to publicDir after the start', async () => {
     await serving(async (server) => {
-      symlinkSync(`../${MIGRATION}`, join(server.root, 'public/late.sql'));
-      // Vite's watcher has to list it before its public middleware sends it.
-      await vi.waitFor(() => expect(server.vite.watcher.getWatched()[join(server.root, 'public')]).toContain('late.sql'), {
-        timeout: 30_000,
-      });
+      const { root, vite, get } = server;
+
+      symlinkSync(`../${MIGRATION}`, join(root, 'public/late.sql'));
+      writeFileSync(join(root, 'public/late.txt'), 'a-late-file');
+
+      // The test reports the files itself: on Linux, Vite's watcher misses a file made between its first read of a directory and its
+      // watch on it, and its `ready` event comes before that watch.
+      for (const name of ['late.sql', 'late.txt']) vite.watcher.emit('add', join(root, 'public', name));
+
+      // Vite's public middleware sends a late file once Vite has handled its event; the link's event came first.
+      await vi.waitFor(async () => expect(await get('/late.txt')).toMatchObject({ status: 200, body: 'a-late-file' }));
 
       await expectRefused(server, '/late.sql');
     });
-  }, 60_000);
+  });
 
   it('names a small server SVG in a style sheet by its URL, which is then refused', async () => {
     const root = app();
