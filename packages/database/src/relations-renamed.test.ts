@@ -27,9 +27,11 @@ import { jsonArrayFrom as mysqlArray, jsonBuildObject as mysqlBuild } from 'kyse
 import { jsonArrayFrom as pgArray, jsonBuildObject as pgBuild } from 'kysely/helpers/postgres';
 import { jsonArrayFrom as sqliteArray, jsonBuildObject as sqliteBuild } from 'kysely/helpers/sqlite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { workspaceTempDir } from '../../../scripts/test/temp-dir.js';
 import { drivers, freshConnections, unfresh } from './__fixtures__/databases.ts';
 import { Migrator, type Connections } from './index.ts';
 
+const root = workspaceTempDir('marmeon-relations-renamed-');
 const modules: ModuleDefinition[] = [
   { name: 'shop', migrations: new URL('./__fixtures__/migrations/relations-renamed/', import.meta.url) },
 ];
@@ -169,7 +171,7 @@ describe.each(drivers)('relations under a plugin that renames, on %s', (driver) 
 
   beforeAll(async () => {
     ({ connections, close } = await freshConnections(driver));
-    await new Migrator({ modules, root: '/' } as unknown as Application, connections).migrate();
+    await new Migrator({ modules, root } as unknown as Application, connections).migrate();
     db = connections.get<any>();
     const owner = {
       is_on: true,
