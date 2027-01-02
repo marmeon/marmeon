@@ -1,7 +1,14 @@
 // @vitest-environment happy-dom
 // @vitest-environment-options { "url": "https://app.test/a" }
 import { loadHistoryFallback } from '@marmeon/http/client/adapter';
-import { ERROR_HEADER, PAGE_HEADER, type PageObject, PROTOCOL_VERSION } from '@marmeon/http/protocol';
+import {
+  ACTION_REDIRECT_HEADER,
+  ERROR_HEADER,
+  PAGE_HEADER,
+  type PageObject,
+  PROTOCOL_VERSION,
+  TURNED_AWAY_HEADER,
+} from '@marmeon/http/protocol';
 import { act, useEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -241,6 +248,28 @@ describe('<Link method>', () => {
     );
     expect($('archive')).not.toBeNull();
     expect(location.pathname).toBe('/a');
+    expect(successes).toEqual([]);
+  });
+});
+
+describe('<Link method> that a middleware turns away', () => {
+  it('shows the page it was sent to and reports no success', async () => {
+    successes.length = 0;
+    vi.mocked(window.fetch).mockImplementation(async (input, init = {}) => {
+      const url = String(input).replace(window.location.origin, '');
+
+      requests.push({ url, headers: { ...(init.headers as Record<string, string>) } });
+
+      return init.method === 'POST'
+        ? new Response(null, { status: 204, headers: { [TURNED_AWAY_HEADER]: '1', [ACTION_REDIRECT_HEADER]: '/login' } })
+        : respond(page('Empty', '/login'));
+    });
+    await mount(page('Poster', '/a'));
+    await act(async () => ($('archive') as HTMLAnchorElement).click());
+    await until(() => expect(container.querySelector('[data-page="empty"]')).not.toBeNull());
+    await wait(10);
+
+    expect(requests.map((request) => request.url)).toEqual(['/archive', '/login']);
     expect(successes).toEqual([]);
   });
 });

@@ -154,6 +154,10 @@ if (!result.ok && result.kind === 'exception') {
 A missing record that a user can run into is an expected answer, not a failure: answer `200` with a field such as `outcome` in
 `this.json(…)` and branch on `result.data.outcome`, so that the page does not parse an error.
 
+An action to a route behind `guest()` ends as `redirect` for a signed-in user, although the controller did not run.
+`authenticate()`, `verified()`, `confirmedPassword()` and the second-factor middleware answer an action with 401, 403 or 423,
+which ends as `exception`.
+
 `data` and `redirect` also carry the call's flash messages. `data`, `redirect` and `conflict` exist only when the controller can answer so. The action itself keeps the state of its last call for rendering:
 
 | Member | What it is |

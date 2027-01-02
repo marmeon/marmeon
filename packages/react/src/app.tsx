@@ -137,7 +137,10 @@ export type ReloadOptions<T = unknown> = Omit<TypedVisitOptions<T>, 'method' | '
 
 /** Programmatic navigation, from {@link useRouter}. */
 export interface ClientRouter<T = unknown> {
-  /** Resolves with the {@link PageInfo} of the page the visit ended on (undefined if it did not end on one). */
+  /**
+   * Resolves with the {@link PageInfo} of the page the visit ended on (undefined if it did not end on one). A page is no
+   * proof of a save: a rejected form and a write a middleware turned away end on one too — use `onSuccess`.
+   */
   visit(url: string, options?: TypedVisitOptions<T>): Promise<PageInfo | undefined>;
   /** The current page again from the server, keeping scroll position and component state — `reload({ only: ['stats'] })`. */
   reload(options?: ReloadOptions<T>): Promise<PageInfo | undefined>;

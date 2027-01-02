@@ -306,7 +306,7 @@ export interface FormSubmitOptions<C = unknown> extends Omit<
   VisitOptions,
   'method' | 'data' | 'onSuccess' | 'onError' | 'onFinish'
 > {
-  /** The save went through — not after a conflict, which is not one. */
+  /** The save went through — not after a conflict, which is not one, or a write a middleware turned away. */
   onSuccess?: () => void;
   /** The controller answered `conflict(current)`: someone else changed the record first. The form keeps its edits. See `docs/forms.md#conflicts`. */
   onConflict?: (conflict: FormConflict<C>) => void;

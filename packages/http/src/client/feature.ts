@@ -120,6 +120,8 @@ export function emptySlots(slots: Map<Slot<unknown>, unknown>): void {
  * @internal
  */
 export interface PendingVisit {
+  /** A middleware turned its write away: the page it was sent to shows, and the visit is no success. */
+  turnedAway: boolean;
   readonly options: VisitOptions;
   readonly method: VisitMethod;
   readonly target: URL;

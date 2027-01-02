@@ -2,12 +2,14 @@
 // @vitest-environment-options { "url": "https://app.test/users/1" }
 import type { RouteManifest } from '@marmeon/http/page';
 import {
+  ACTION_REDIRECT_HEADER,
   ERROR_HEADER,
   LAYER_CLOSE_HEADER,
   PAGE_HEADER,
   REGION_HEADER,
   type PageObject,
   PROTOCOL_VERSION,
+  TURNED_AWAY_HEADER,
 } from '@marmeon/http/protocol';
 import { Suspense, act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -19,6 +21,7 @@ import { Island } from './island.tsx';
 import { LayerDialog } from './layer-dialog.tsx';
 import { useLayer, type LayerState } from './layer.tsx';
 import { Link } from './link.tsx';
+import { Form } from './form.tsx';
 import { resolveModulePages, type PageComponent } from './pages.ts';
 import { loadView } from './views.ts';
 import { loadHistoryFallback } from '@marmeon/http/client/adapter';
@@ -132,7 +135,19 @@ function AsPage() {
   return <p data-testid="as-page">{String(layer.isLayer)}</p>;
 }
 
-const pages: Record<string, PageComponent> = { Profile, Edit, Confirm, Rename, SignIns, AsPage, Done };
+const outcomes: string[] = [];
+
+/** A form that sends `PUT /users/1`. */
+function Saves() {
+  return (
+    <Form route="save" onSuccess={() => outcomes.push('success')} onFinish={() => outcomes.push('finish')}>
+      <input name="name" data-testid="typed" defaultValue="Ada" />
+      <button type="submit" data-testid="submit" />
+    </Form>
+  );
+}
+
+const pages: Record<string, PageComponent> = { Profile, Edit, Confirm, Rename, SignIns, AsPage, Done, Saves };
 const resolve = resolveModulePages(
   Object.fromEntries(
     Object.entries(pages).map(([name, page]) => [`/modules/app/views/${name}.tsx`, async () => ({ default: page })]),
@@ -143,6 +158,7 @@ const routes: RouteManifest = {
   confirm: { method: 'get', path: '/users/1/confirm' },
   rename: { method: 'get', path: '/users/1/rename' },
   'sign-ins': { method: 'get', path: '/islands/sign-ins' },
+  save: { method: 'put', path: '/users/1' },
 };
 const page = (name: string, url: string, props: Record<string, unknown> = {}): PageObject => ({
   component: `app/${name}`,
@@ -748,5 +764,59 @@ describe('Layers in React', () => {
   it('useLayer() outside a layer: not a layer, depth 0 — a view can be both', async () => {
     await mount(page('AsPage', '/users/1'));
     expect($('[data-testid="as-page"]')!.textContent).toBe('false');
+  });
+});
+
+describe('Layers in React — a write a middleware turned away', () => {
+  const turnedAway = (to: string) =>
+    new Response(null, { status: 204, headers: { [TURNED_AWAY_HEADER]: '1', [ACTION_REDIRECT_HEADER]: to } });
+  const type = (text: string) =>
+    act(async () => {
+      const field = $('[data-testid="typed"]') as HTMLInputElement;
+
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, text);
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+  beforeEach(() => void (outcomes.length = 0));
+
+  it('closes the dialog of a form sent to a page, and reports no success', async () => {
+    server = (url, init) => {
+      const { pathname } = new URL(url, location.href);
+
+      if (init.method === 'PUT') return turnedAway('/login');
+
+      return pathname === '/login' ? respond(page('Done', pathname)) : respond(layer('Saves', pathname));
+    };
+
+    await mount(page('Profile', '/users/1', { name: 'Ada' }));
+    await wait();
+    await click('[data-testid="edit"]');
+    await until(() => expect(dialogs()).toHaveLength(1));
+    await click('[data-testid="submit"]');
+    await until(() => expect(outcomes).toContain('finish'));
+
+    expect(dialogs()).toHaveLength(0);
+    expect(container.textContent).toContain('Done');
+    expect(outcomes).toEqual(['finish']);
+  });
+
+  it('keeps the input of the form beneath a dialog it was sent to, which stays dirty', async () => {
+    server = (url, init) => {
+      const { pathname } = new URL(url, location.href);
+
+      return init.method === 'PUT' ? turnedAway('/users/1/confirm') : respond(layer('Confirm', pathname));
+    };
+
+    await mount(page('Saves', '/users/1'));
+    await wait();
+    await type('Mine');
+    await click('[data-testid="submit"]');
+    await until(() => expect(outcomes).toContain('finish'));
+    await until(() => expect(dialogs()).toHaveLength(1));
+
+    expect(($('[data-testid="typed"]') as HTMLInputElement).value).toBe('Mine');
+    expect($('form')!.hasAttribute('data-dirty')).toBe(true);
+    expect(outcomes).toEqual(['finish']);
   });
 });

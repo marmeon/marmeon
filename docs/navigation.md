@@ -177,13 +177,14 @@ export default function Search({ results }: PageProps<SearchNotesController>) {
   ends when its page is replaced or mounts anew, or its dialog closes, while a question is open. If that happens before the
   request is sent, the visit sends nothing, and no event or callback fires. A visit overtaken before it sent resolves with `undefined` without `onCancel`. A
   background visit (`async`) is still sent after a yes. A page your
-  controller returns itself with a 4xx status is a page that landed.
+  controller returns itself with a 4xx status is a page that landed. So is the page of a rejected form, and the page a
+  [middleware sent a write to](forms.md#sending): a page is no proof of a save, so use `onSuccess`.
 - **`reload(options)`** asks the server for the page on screen again, keeping the scroll position and the component state. It resolves like `visit()`.
 - **`prefetch(url)`** fetches a page ahead.
 - **`on(event, listener)`** listens to every visit and returns the function that stops listening. The events are `start`,
   `progress`, `success`, `error` (the answer brought validation errors), `exception` (offline, a server error, or a write the
   server refused), `cancel`,
-  `finish` and `version`. `success` hands the listener the page that landed as `PageInfo`, the fields `usePage()` returns; the
+  `finish` and `version`. A write that a middleware turned away fires `start` and `finish` alone. `success` hands the listener the page that landed as `PageInfo`, the fields `usePage()` returns; the
   `server` kind of `exception` carries the server's error page the same way (`page`), or the plain HTML of an answer from in
   front of the server (`html`).
 

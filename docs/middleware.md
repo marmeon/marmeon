@@ -111,6 +111,38 @@ A middleware object can carry it too:
 `guest()`, `verified()` and `confirmedPassword()` declare
 nothing: none of them limits anything, and `verified()` and `confirmedPassword()` need `authenticate()` before them.
 
+### Redirecting a form away
+
+A middleware that redirects a write, so that the controller never runs, says so on the redirect with `x-marmeon-turned-away: 1`:
+
+```ts title="modules/notes/middleware/RequireSubscription.ts"
+import type { Authenticated } from '@marmeon/auth';
+import type { HttpContext, Next } from '@marmeon/http';
+import { TURNED_AWAY_HEADER } from '@marmeon/http/protocol';
+import { Subscriptions } from '../Subscriptions.ts';
+
+export class RequireSubscription {
+  readonly #subscriptions: Subscriptions;
+
+  constructor(subscriptions: Subscriptions) {
+    this.#subscriptions = subscriptions;
+  }
+
+  async handle(ctx: HttpContext<Authenticated>, next: Next<{}>) {
+    if (await this.#subscriptions.isActive(ctx.user.id)) return next();
+    const read = ctx.request.method === 'GET' || ctx.request.method === 'HEAD';
+    return new Response(null, {
+      status: read ? 302 : 303,
+      headers: { location: '/billing', ...(read ? {} : { [TURNED_AWAY_HEADER]: '1' }) },
+    });
+  }
+}
+```
+
+The browser then shows `/billing`, and the form reports no success, as with [the framework's own middleware](forms.md#sending).
+Without the header the browser cannot tell your redirect from a redirect after a save, and the form reports success.
+`assertRedirect('/billing')` in a test still sees the redirect.
+
 ## Adding to the context
 
 What a middleware passes to `next()` becomes part of the context of everything after it: later middleware and the controller.
