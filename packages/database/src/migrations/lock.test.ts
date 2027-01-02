@@ -62,6 +62,51 @@ describe('--wait of migrate', () => {
   });
 });
 
+describe('a migration lock lost with a driver error that quotes a secret', () => {
+  const password = ['hunter2', 'pass', 'word'].join('-');
+  const token = ['tenant', 'value', '4711'].join('-');
+  // `tenant_ref` is a name the app added: only the app's own redactor knows it. The driver's text ends with its value, so the
+  // advice around it stays whole only when that text alone is masked.
+  const lost = new MigrationLockLostError(
+    `its database connection ended (connect postgres://app:${password}@db.internal/shop refused, tenant_ref=${token})`,
+  );
+  const app = {
+    modules: [],
+    root: '/',
+    container: { has: () => false },
+    definition: { redact: { keys: ['tenant_ref'] } },
+  } as unknown as Application;
+
+  it.each([
+    ['migrate', (m: Migrator) => new MigrateCommand(m, {} as TypeGenerator)],
+    ['migrate:rollback', (m: Migrator) => new MigrateRollbackCommand(m)],
+    ['migrate:reset', (m: Migrator) => new MigrateResetCommand(m)],
+    ['migrate:fresh', (m: Migrator) => new MigrateFreshCommand(m, {} as TypeGenerator, {} as never)],
+  ])('%s masks it and keeps the advice', async (_name, command) => {
+    const migrating = new Migrator(app, {} as Connections);
+
+    vi.spyOn(migrating, 'locked').mockRejectedValue(lost);
+    const { printed, input: given } = input({ force: true, 'no-types': true });
+
+    expect(await command(migrating).handle(given)).toBe(1);
+    expect(printed.filter((line) => line.startsWith('error:'))).toEqual([
+      'error: [marmeon:D22] The migration lock was lost: its database connection ended (connect postgres://app:***@db.internal/shop refused, tenant_ref=[redacted]). The run stops here; look at the database before migrating again.',
+    ]);
+  });
+
+  it('names the holder of a held lock in full, also on a host whose name reads like a secret', async () => {
+    const migrating = new Migrator(app, {} as Connections);
+    const held = new MigrationLockTimeoutError({ owner: 'auth-token-worker-1:4711', since: undefined });
+
+    vi.spyOn(migrating, 'locked').mockRejectedValue(held);
+    const { printed, input: given } = input({ force: true });
+
+    expect(await new MigrateRollbackCommand(migrating).handle(given)).toBe(1);
+    expect(printed.filter((line) => line.startsWith('error:'))).toEqual([`error: ${held.message}`]);
+    expect(held.message).toContain('(auth-token-worker-1:4711)');
+  });
+});
+
 describe.each(otherDrivers)('the migration lock on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;

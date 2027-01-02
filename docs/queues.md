@@ -976,6 +976,9 @@ What `queue:failed` and `queue:retry` print from the failed jobs (an error, a jo
 control, format and line-separator characters written out as escapes (`\u001b`, `\r`, `\u2028`), as the console logger does, so an
 error that quotes what a client sent cannot redraw the terminal.
 
+The error of a store or driver can quote a connection URL. `queue:retry` and `queue:size` mask it with the app's
+[redactor](logging.md#patterns-of-your-own) before they print it.
+
 After `queue:retry` queued a job, it removes the entry it read, unless the entry stays: for a failure in a cancelled batch, for a batch that the read after the push refuses, and for an entry that a newer failure replaced (see below). The `database` store removes it only if it is still that entry, so a failure that a worker wrote after it ran the retried job stays in `queue:failed`, and the command says so. A store from `failedJobDrivers` removes the entry by id, so a failure written between the push and the removal can be lost there, and so can the entry that a worker writes when it counts a retry as failed in a batch cancelled meanwhile. An id you pass twice is queued again once.
 
 Schedule `queue:prune-failed`, as the [task scheduling](scheduling.md#housekeeping-commands) page shows.

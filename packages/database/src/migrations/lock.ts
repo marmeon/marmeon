@@ -91,6 +91,19 @@ export class MigrationLockLostError extends Error {
   }
 }
 
+/** The message of a {@link MigrationLockLostError} that quotes the driver, split around what the driver said. */
+const ENDED = /^(.*?its database connection ended \()(.*)(\)\. The run stops here;.*)$/s;
+
+/**
+ * `message` of a lost lock for a terminal: the driver's text alone goes through `mask`, so a masked value cannot swallow the
+ * advice after it; a message of another form is masked whole. @internal
+ */
+export function maskedLockMessage(message: string, mask: (text: string) => string): string {
+  const [, before, quoted, after] = ENDED.exec(message) ?? [];
+
+  return quoted === undefined ? mask(message) : `${before}${mask(quoted)}${after}`;
+}
+
 /** A lock that is held. */
 export interface HeldLock {
   /** Lets go. */

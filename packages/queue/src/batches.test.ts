@@ -720,6 +720,9 @@ describe.each(kinds)('batches on the %s queue', (kind) => {
     expect(await ctx.queue.size('default')).toBe(0);
   });
 
+  // Only a failure that is printed asks the app, for its redactor: none here.
+  const NO_APP = { definition: {}, container: { has: () => false } } as never;
+
   const retry = async (connections: QueueConnections, ids: string[], clock: QueueUnderTest['clock']) => {
     const lines: string[] = [];
     const output = {
@@ -728,7 +731,7 @@ describe.each(kinds)('batches on the %s queue', (kind) => {
       warn: (line: string) => lines.push(line),
       line: (line = '') => lines.push(line),
     };
-    const code = await new QueueRetryCommand(connections, clock).handle({
+    const code = await new QueueRetryCommand(connections, clock, NO_APP).handle({
       root: tempDir('marmeon-queue-batches-'),
       args: ids,
       options: {},

@@ -2,7 +2,7 @@ import { hash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { Application } from '@marmeon/core';
-import { printable, withCode } from '@marmeon/core/internal';
+import { maskedFor, printable, withCode } from '@marmeon/core/internal';
 import { sql, type Generated, type Kysely } from 'kysely';
 import { Connections } from '../connections.ts';
 import { derivedSchemaOf } from '../derived-schema.ts';
@@ -313,6 +313,11 @@ export class Migrator {
   constructor(app: Application, connections: Connections) {
     this.#app = app;
     this.#connections = connections;
+  }
+
+  /** @internal — `text` masked with the app's redactor, for what the commands print. */
+  masked(text: string): string {
+    return maskedFor(this.#app, text);
   }
 
   /**

@@ -18,6 +18,9 @@ import { DIMENSION_BYTES } from './uploads/dimensions.ts';
 import { TemporaryUploads, type TargetRequest } from './uploads/service.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 
+// A printed failure asks the app for its redactor: this one has none, so the core lists mask.
+const NO_APP = { definition: {}, container: { has: () => false } } as never;
+
 const silent = Object.assign(new ConsoleLogger(), { debug() {}, info() {}, warn() {}, error() {} });
 const MB = 1024 * 1024;
 const LIFETIME = 2 * 3_600_000;
@@ -403,7 +406,7 @@ describe('temporary uploads: what may wait unsent', () => {
     disk.assertCount(1);
     clock.travel({ seconds: 1 });
 
-    const command = new PruneUploadsCommand(service, clock, { lifetimeMinutes: 120 } as never);
+    const command = new PruneUploadsCommand(service, clock, { lifetimeMinutes: 120 } as never, NO_APP);
     const lines: string[] = [];
 
     expect(
@@ -421,7 +424,7 @@ describe('temporary uploads: what may wait unsent', () => {
   it.each(['', '  '])(
     'uploads:prune refuses --hours=%j: a blank value is not 0 hours, which with --force would delete every upload',
     async (hours) => {
-      const command = new PruneUploadsCommand({} as never, new TestClock(), { lifetimeMinutes: 120 } as never);
+      const command = new PruneUploadsCommand({} as never, new TestClock(), { lifetimeMinutes: 120 } as never, NO_APP);
 
       await expect(command.handle({ options: { hours, force: true }, args: [], output: {} } as never)).rejects.toMatchObject({
         name: 'CommandArgumentsError',

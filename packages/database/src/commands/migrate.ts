@@ -3,7 +3,7 @@ import type { CommandInput } from 'marmeon';
 import { CommandArgumentsError, environment } from '@marmeon/core';
 import { printable, withCode } from '@marmeon/core/internal';
 import { confirmed } from './confirm.ts';
-import { MigrationLockLostError, MigrationLockTimeoutError } from '../migrations/lock.ts';
+import { maskedLockMessage, MigrationLockLostError, MigrationLockTimeoutError } from '../migrations/lock.ts';
 import { Migrator, type ChangedMigration, type MigrateOptions, type MigrationRun } from '../migrations/migrator.ts';
 import { TypeGenerator } from '../types-gen/generator.ts';
 import { Seeding } from '../seeders.ts';
@@ -39,7 +39,10 @@ async function underLock(migrator: Migrator, { options, output }: CommandInput, 
     return await migrator.locked(work);
   } catch (error) {
     if (!(error instanceof MigrationLockTimeoutError || error instanceof MigrationLockLostError)) throw error;
-    output.error(error.message);
+    // A lost lock quotes the driver, which may quote the connection URL. A held one names its holder, whom the operator has to find.
+    output.error(
+      error instanceof MigrationLockLostError ? maskedLockMessage(error.message, (text) => migrator.masked(text)) : error.message,
+    );
 
     return 1;
   }
