@@ -3,6 +3,7 @@ import { foldAlias, hint, quotedName } from './names.ts';
 import {
   below,
   combined,
+  holdsAggregate,
   select,
   type CombinedSource,
   type ExpressionNode,
@@ -251,6 +252,34 @@ export function mayHoldWindow(node: ExpressionNode | ParamNode | null | undefine
   if (!node || node.kind === 'param') return false;
 
   return codeHas(node, /\bover\b/i) || below(node).some(mayHoldWindow);
+}
+
+const AGGREGATES =
+  /\b(?:count|sum|avg|min|max|group_concat|json_arrayagg|json_objectagg|bit_and|bit_or|bit_xor|std|stddev|stddev_pop|stddev_samp|var_pop|var_samp|variance|st_collect)\s*\(/i;
+
+/** Whether the part may hold an aggregate, in `sql` of the app too. One that the server loaded itself is not known. */
+export function mayAggregate(node: ExpressionNode | ParamNode | null | undefined): boolean {
+  if (!node || node.kind === 'param') return false;
+
+  return holdsAggregate(node) || codeHas(node, AGGREGATES) || below(node).some(mayAggregate);
+}
+
+/**
+ * Whether the part is the value of a query or of a relation that reads a row outside. Not `exists()`, `has()` or `in()`,
+ * which ask for a row and are never NULL by an aggregate beside them.
+ */
+export function asksOutside(node: ExpressionNode): boolean {
+  switch (node.kind) {
+    case 'select':
+      return namesOutside(node);
+    case 'rows':
+      return namesOutside(node.query);
+    case 'related':
+    case 'count-of':
+      return true;
+    default:
+      return false;
+  }
 }
 
 /**

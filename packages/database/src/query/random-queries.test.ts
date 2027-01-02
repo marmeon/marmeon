@@ -13,7 +13,7 @@ import { joinedStatement, randomStatement } from './__fixtures__/random-queries.
 import { repositoryDiffers } from './__fixtures__/random-repository.ts';
 import { comparerOf, seed } from './__fixtures__/random-run.ts';
 import { migrated } from './__fixtures__/written.ts';
-import { countOf, databaseOf, has, many, related } from './index.ts';
+import { countOf, databaseOf, has, many, one, related, sql as appSql } from './index.ts';
 
 const given = (name: string): number | undefined => {
   const text = process.env[name];
@@ -113,6 +113,8 @@ const FORMS = [
 ];
 /** Each form of the grouped {@link joinedStatement}. */
 const GROUPED = ['many', 'one', 'asValue'].map((read) => `groups with a query, read by ${read}`);
+/** Each form of the {@link joinedStatement} with one row of an aggregate. */
+const ALONE = ['many', 'one', 'asValue'].map((read) => `one row of an aggregate with a query, read by ${read}`);
 /** Each form of the merged {@link joinedStatement}. */
 const MERGED = [
   'condition outside a computed query with an outer join',
@@ -216,6 +218,20 @@ describe.each(drivers)('random statements, on %s', (driver) => {
     expect(GROUPED.filter((form) => (counts.get(form) ?? 0) < 100)).toEqual([]);
   });
 
+  // SECURITY: a query beside an aggregate without groups gives its value, also where the aggregate has no row.
+  it('give what SQL says of a query beside an aggregate without groups', { timeout }, async () => {
+    const { compare, counts, stop } = comparerOf(connections, driver);
+
+    try {
+      await each(seeds(600), (number) => compare(joinedStatement(number, 'alone')));
+    } finally {
+      stop();
+    }
+
+    if (!usual) return;
+    expect(ALONE.filter((form) => (counts.get(form) ?? 0) < 100)).toEqual([]);
+  });
+
   // SECURITY: a relation in a group reads the row of that group.
   it.each<[string, (team: any) => unknown, (read: any) => unknown, (notes: readonly number[]) => unknown]>([
     [
@@ -249,6 +265,28 @@ describe.each(drivers)('random statements, on %s', (driver) => {
 
     expect(read.length).toBeGreaterThan(teams.length);
     expect(read.map(({ notes }) => got(notes))).toEqual(read.map(({ id }) => expected(notesOf(id))));
+  });
+
+  // `in` may stand before it there, which takes no expression around the query.
+  it('leaves a countOf() in sql of the app as it is', async () => {
+    const db = databaseOf(connections) as any;
+    const rows = (await db
+      .from({ o: 'random_notes' })
+      .orderBy(({ o }: any) => o.id)
+      .select(({ o }: any) => ({
+        r: one(
+          db
+            .from({ c: 'random_tags' })
+            .where(({ c }: any) => c.id.lt(0))
+            .select((_: any, f: any) => ({
+              k: f.count(),
+              x: appSql`case when count(*) = 0 and 1 in ${countOf(o, 'tags' as never)} then 1 else 0 end`,
+            })),
+        ),
+      }))
+      .rows()) as { readonly r: { readonly x: unknown } }[];
+
+    expect(rows.map(({ r }) => Number(r.x))).toEqual([0, 0, 1, 1, 0, 0, 1]);
   });
 
   it('keep to an overridden query(), whatever object of the repository is asked', { timeout }, async () => {

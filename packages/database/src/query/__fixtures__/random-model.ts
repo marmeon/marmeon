@@ -29,6 +29,8 @@ export type Expr =
   | { readonly is: 'constant' | 'given'; readonly kind: Kind; readonly value: Value }
   | { readonly is: 'coalesce'; readonly of: Expr; readonly or: Expr }
   | { readonly is: 'count' | 'sum' | 'min' | 'max'; readonly of?: Expr }
+  /** `sql` of the app that gives the value of `of`: `count(*)` written out, and everything else as a part of it. */
+  | { readonly is: 'sql'; readonly of: Expr }
   | { readonly is: 'asValue' | 'exists' | 'many' | 'one'; readonly query: Query }
   | ({ readonly is: 'countOf' | 'has' } & Related)
   | ({
@@ -436,6 +438,8 @@ export function modelOf(tables: Tables, notice: (what: string) => void = () => {
         return expr.value;
       case 'coalesce':
         return of(expr.of) ?? of(expr.or);
+      case 'sql':
+        return of(expr.of);
       case 'count':
       case 'sum':
       case 'min':

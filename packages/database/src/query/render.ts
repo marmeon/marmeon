@@ -108,7 +108,9 @@ import {
   losesRows,
   isBareWhole,
   holdsQuery,
+  asksOutside,
   asksRow,
+  mayAggregate,
   mayHoldWindow,
   joinedTexts,
   eachQuery,
@@ -496,6 +498,8 @@ class Rendering {
   #choice: boolean | undefined;
   /** Whether this select runs once for the statement: the statement itself, and what it reads like a table. */
   #once = false;
+  /** What is written belongs to a value or a `having` with an aggregate, of a select that gives a row where it finds none. */
+  #rowless = false;
   /** How many selects were written: one inside a part shows by it. */
   #selects = 0;
   #appText = false;
@@ -1035,8 +1039,9 @@ class Rendering {
     const [kept, judging, inSql, rejoins] = [this.#kept, this.#judging, this.#inSql, this.#rejoins];
     const { distinct, group, joins, order } = given;
 
-    const runsOnce = this.#once;
+    const [runsOnce, rowless] = [this.#once, this.#rowless];
 
+    this.#rowless = false;
     this.#once = use?.top === true || (use?.read === true && runsOnce);
     this.#outerOn = false;
     // Every select but the statement, and that one where MySQL sorts or groups it in a table of its own.
@@ -1053,6 +1058,7 @@ class Rendering {
       this.#kept = kept;
       this.#rejoins = rejoins;
       this.#once = runsOnce;
+      this.#rowless = rowless;
       this.#judging = judging;
       this.#inSql = inSql;
       this.#outerOn = outerOn;
@@ -1517,11 +1523,13 @@ class Rendering {
 
       scope.having = true;
       try {
+        this.#rowless = this.#isRowless(node) && mayAggregate(node.having);
         const groups = this.#hiding(this.#emptyable > 0, node.having, () => this.#where(node.having, conditions, 'having'));
 
         having = [...(groups ? [groups] : []), ...(scope.grouped ? after() : [])].join(' and ');
       } finally {
         scope.having = false;
+        this.#rowless = false;
       }
 
       const asksGroup = this.#asksGroup(node);
@@ -2321,14 +2329,22 @@ class Rendering {
   }
 
   #outputs(node: SelectNode, position: Position): readonly (Selected & { readonly at: number })[] {
-    if (node.columns !== 'all')
+    if (node.columns !== 'all') {
+      const rowless = this.#isRowless(node);
+
       return node.columns.map((out) => {
         const at = this.#parameters.length;
 
         this.#checkKept(out.name);
-
-        return { name: out.name, piece: this.#expression(out.of, position), at };
+        this.#rowless = rowless;
+        try {
+          return { name: out.name, piece: this.#expression(out.of, position), at };
+        } finally {
+          this.#rowless = false;
+        }
       });
+    }
+
     const { source, alias, reads } = this.#scopes.at(-1)!.sources[0]!;
 
     if (reads.kind === 'derived') {
@@ -2368,7 +2384,42 @@ class Rendering {
     }
   }
 
+  /**
+   * Whether the select stands in another one and gives a row where it finds none, on MySQL: it has no groups and may hold an
+   * aggregate in a column, a `having` or an order.
+   */
+  #isRowless(node: SelectNode): boolean {
+    return (
+      this.#metadata.driver === 'mysql' &&
+      this.#scopes.length > 1 &&
+      !node.group.length &&
+      (this.#scopes.at(-1)!.grouped ||
+        (node.columns !== 'all' && node.columns.some(({ of }) => mayAggregate(of))) ||
+        node.order.some(({ by }) => mayAggregate(by)))
+    );
+  }
+
   #part(node: ExpressionNode, position: Position): Piece {
+    const rowless = this.#rowless;
+    // SECURITY: MySQL gives NULL for a query beside an aggregate that finds no row, in a column and in `having`, and an update
+    // would write it. An expression around the query keeps its value: around a query of the builder, and around `sql` of the app
+    // that may hold one; a row of several values in such `sql` is an error then. Inside `sql` none is added, where `in` may stand
+    // before it, which takes no expression. Held by optimizer.test.ts, "keeps a query beside an aggregate …", and
+    // random-queries.test.ts.
+    const bare = rowless && !this.#inSql && (asksOutside(node) || (node.kind === 'sql' && asksRow(node)));
+
+    // An expression without an aggregate keeps the value of each query in it.
+    this.#rowless = rowless && mayAggregate(node);
+    try {
+      const piece = this.#judged(node, position);
+
+      return bare ? { ...piece, text: `coalesce(${piece.text})` } : piece;
+    } finally {
+      this.#rowless = rowless;
+    }
+  }
+
+  #judged(node: ExpressionNode, position: Position): Piece {
     if (HANDS_ON.has(node.kind) || node.kind === 'sql') return this.#kind(node, position);
     this.#judging++;
     try {

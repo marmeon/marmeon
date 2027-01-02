@@ -1,5 +1,5 @@
 /** Makes a small random query from a number, and builds it with the builder. What it has to give is what `random-model.ts` says. */
-import { and, coalesce, constant, countOf, exists, has, many, not, one, or, related } from '../index.ts';
+import { and, coalesce, constant, countOf, exists, has, many, not, one, or, related, sql } from '../index.ts';
 import {
   RELATIONS,
   TABLES,
@@ -848,8 +848,10 @@ const KEYS = [
  * key, and a join that a query runs once for each row outside. With `merged` they are of forms of a query that MySQL reads
  * through another one instead: a condition outside a query that it computes on its own, and `exists()` of a named query, with
  * an outer join and without. With `grouped` they are groups that are read for each row outside, with a query in each group.
+ * With `alone` they are the one row of an aggregate for each row outside, over some rows or none, with queries beside it
+ * and in its `having`, some of them in `sql` of the app.
  */
-export function joinedStatement(seed: number, of: 'joined' | 'merged' | 'grouped' = 'joined'): Query {
+export function joinedStatement(seed: number, of: 'joined' | 'merged' | 'grouped' | 'alone' = 'joined'): Query {
   const below = numbersFrom(seed);
   const chance = (percent: number) => below(100) < percent;
   const pick = <T>(of: readonly T[]): T => of[below(of.length)]!;
@@ -1371,6 +1373,119 @@ export function joinedStatement(seed: number, of: 'joined' | 'merged' | 'grouped
     return select({ as: outer, read: loose() }, { x: columnOf(outer, 'id'), rows }, { form: `${form} ${rows.is}` });
   }
 
+  /** One row of an aggregate for each row outside, over some rows or none, with queries that read the row outside beside it. */
+  function alone(form: string): Select {
+    const [outer, group, one, whole] = [alias(), alias(), alias(), alias()];
+    const { table, to, by } = pick(KEYS);
+    const inGroup = chance(25);
+    // In a group of it, the row outside is a group: only what it is grouped by can be read.
+    const row = inGroup ? group : outer;
+    const link = (): Expr => columnOf(row, inGroup ? 'id' : pick(['id', 'id', 'n', 'm']));
+    const aggregate = (): Expr =>
+      pick<Expr>([{ is: 'count' }, { is: 'max', of: columnOf(one, 'id') }, { is: 'sum', of: columnOf(one, 'm') }]);
+    /** One value of the row outside. */
+    const value = (): Expr => {
+      const from = alias();
+      const where = [compare(columnOf(from, number()), link(), some())];
+
+      return pick<() => Expr>([
+        () => ({ is: 'countOf', of: row, relation: pick(['replies', 'tags']), as: from, where: [], trashed: false }),
+        () => ({
+          is: 'asValue',
+          query: select({ as: from, read: to }, { x: { is: 'max', of: columnOf(from, 'id') } }, { where }),
+        }),
+        () => ({
+          is: 'asValue',
+          query: select(
+            { as: from, read: to },
+            { x: columnOf(from, number()) },
+            { where, order: [{ by: columnOf(from, 'id'), direction: 'desc' }], limit: 1 },
+          ),
+        }),
+      ])();
+    };
+    const list = (): Expr => {
+      const from = alias();
+      const related: Expr = {
+        is: 'related',
+        of: row,
+        relation: pick(['replies', 'tags']),
+        as: from,
+        where: [],
+        trashed: false,
+        order: [],
+        select: { x: columnOf(from, 'id') },
+      };
+
+      return chance(50)
+        ? related
+        : {
+            is: pick(['many', 'one'] as const),
+            query: select(
+              { as: from, read: to },
+              { x: columnOf(from, 'id') },
+              {
+                where: [compare(columnOf(from, number()), link(), some())],
+                order: [{ by: columnOf(from, 'id'), direction: 'asc' }],
+              },
+            ),
+          };
+    };
+    const linked = compare(columnOf(one, pick(['id', by])), link());
+    const never = [3, 2].map((id) => compare(columnOf(one, 'id'), { is: 'given', kind: 'int', value: id }));
+    const inSql = (of: Expr, percent: number): Expr => (chance(percent) ? { is: 'sql', of } : of);
+    /** A comparison of an aggregate with a query, or the two in comparisons of their own. */
+    const having = (): Expr => {
+      const left = inSql(aggregate(), 25);
+      const query = inSql(value(), 25);
+
+      return chance(60)
+        ? compare(left, query, some())
+        : { is: 'and', parts: [compare(left, int(), some()), compare(query, int(), some())] };
+    };
+    const counted = (more: Select['select'] = {}): Select =>
+      select(
+        { as: one, read: table },
+        {
+          k: aggregate(),
+          y: inSql(value(), 25),
+          ...(chance(40) ? { z: { is: 'coalesce', of: aggregate(), or: inSql(value(), 25) } as const } : {}),
+          ...more,
+        },
+        { where: pick([[linked], [linked], never, [linked, ...never]]), ...(chance(30) ? { having: having() } : {}) },
+      );
+    const listed = (): Select['select'] => (chance(40) ? { l: list() } : {});
+    const rows = pick<() => Expr>([
+      () => ({ is: 'many', query: counted(listed()) }),
+      () => ({ is: 'one', query: counted(listed()) }),
+      () => ({
+        is: 'asValue',
+        query: select({ as: whole, read: counted() }, { x: { is: 'max', of: columnOf(whole, 'y') } }),
+      }),
+    ])();
+    const named = { form: `${form} ${rows.is}` };
+    const selects = { x: columnOf(row, 'id'), rows };
+
+    if (!inGroup) return select({ as: outer, read: 'random_notes' }, selects, named);
+
+    return select(
+      { as: outer, read: loose() },
+      {
+        x: columnOf(outer, 'id'),
+        groups: {
+          is: 'many',
+          query: select({ as: group, read: 'random_notes' }, selects, {
+            where: [compare(columnOf(group, 'm'), columnOf(outer, 'm'), some())],
+            group: [columnOf(group, 'id')],
+            order: [{ by: columnOf(group, 'id'), direction: 'asc' }],
+          }),
+        },
+      },
+      named,
+    );
+  }
+
+  if (of === 'alone') return alone('one row of an aggregate with a query, read by');
   if (of === 'grouped') return grouped('groups with a query, read by');
   if (of === 'merged')
     return pick<() => Query>([
@@ -1540,6 +1655,8 @@ export function builderOn(base: any, used: (what: string) => void = () => {}) {
         return plainly(of.kind, of.value);
       case 'coalesce':
         return coalesce(inner(of.of), inner(of.or));
+      case 'sql':
+        return of.of.is === 'count' && !of.of.of ? sql`count(*)` : sql`${inner(of.of)}`;
       case 'count':
       case 'sum':
       case 'min':
