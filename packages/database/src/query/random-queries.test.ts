@@ -116,6 +116,8 @@ const FORMS = [
 const GROUPED = ['many', 'one', 'asValue'].map((read) => `groups with a query, read by ${read}`);
 /** Each form of the {@link joinedStatement} with one row of an aggregate. */
 const ALONE = ['many', 'one', 'asValue'].map((read) => `one row of an aggregate with a query, read by ${read}`);
+/** Each form of the {@link joinedStatement} with one row of an aggregate by a key. */
+const BY_KEY = ['many', 'one', 'asValue'].map((read) => `one row of an aggregate by a key, read by ${read}`);
 /** Each form of the {@link joinedStatement} with pages of groups, by what its first order is. */
 const PAGED = [
   'sum',
@@ -244,6 +246,20 @@ describe.each(drivers)('random statements, on %s', (driver) => {
 
     if (!usual) return;
     expect(ALONE.filter((form) => (counts.get(form) ?? 0) < 100)).toEqual([]);
+  });
+
+  // SECURITY: a limit of 1 beside an aggregate without groups leaves each row outside its own.
+  it('give what SQL says of one row of an aggregate beside a condition on a key', { timeout }, async () => {
+    const { compare, counts, stop } = comparerOf(connections, driver);
+
+    try {
+      await each(seeds(600), (number) => compare(joinedStatement(number, 'key')));
+    } finally {
+      stop();
+    }
+
+    if (!usual) return;
+    expect(BY_KEY.filter((form) => (counts.get(form) ?? 0) < 100)).toEqual([]);
   });
 
   // The statement without its pages too: its `having` is then the app's alone.

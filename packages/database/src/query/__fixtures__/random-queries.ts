@@ -849,10 +849,11 @@ const KEYS = [
  * through another one instead: a condition outside a query that it computes on its own, and `exists()` of a named query, with
  * an outer join and without. With `grouped` they are groups that are read for each row outside, with a query in each group.
  * With `alone` they are the one row of an aggregate for each row outside, over some rows or none, with queries beside it
- * and in its `having`, some of them in `sql` of the app. With `paged` they are groups in the order of a page, which is by what
+ * and in its `having`, some of them in `sql` of the app. With `key` they are those rows with a condition on the primary key
+ * beside the link, and with a limit of 1 or none. With `paged` they are groups in the order of a page, which is by what
  * is computed from grouped columns and from queries that read the group.
  */
-export function joinedStatement(seed: number, of: 'joined' | 'merged' | 'grouped' | 'alone' | 'paged' = 'joined'): Query {
+export function joinedStatement(seed: number, of: 'joined' | 'merged' | 'grouped' | 'alone' | 'key' | 'paged' = 'joined'): Query {
   const below = numbersFrom(seed);
   const chance = (percent: number) => below(100) < percent;
   const pick = <T>(of: readonly T[]): T => of[below(of.length)]!;
@@ -1375,7 +1376,7 @@ export function joinedStatement(seed: number, of: 'joined' | 'merged' | 'grouped
   }
 
   /** One row of an aggregate for each row outside, over some rows or none, with queries that read the row outside beside it. */
-  function alone(form: string): Select {
+  function alone(form: string, byKey = false): Select {
     const [outer, group, one, whole] = [alias(), alias(), alias(), alias()];
     const { table, to, by } = pick(KEYS);
     const inGroup = chance(25);
@@ -1433,6 +1434,8 @@ export function joinedStatement(seed: number, of: 'joined' | 'merged' | 'grouped
           };
     };
     const linked = compare(columnOf(one, pick(['id', by])), link());
+    // By a condition on the primary key, MySQL may see that it finds no row before it reads one.
+    const found = byKey ? [linked, compare(columnOf(one, 'id'), int(), some())] : [linked];
     const never = [3, 2].map((id) => compare(columnOf(one, 'id'), { is: 'given', kind: 'int', value: id }));
     const inSql = (of: Expr, percent: number): Expr => (chance(percent) ? { is: 'sql', of } : of);
     /** A comparison of an aggregate with a query, or the two in comparisons of their own. */
@@ -1444,8 +1447,8 @@ export function joinedStatement(seed: number, of: 'joined' | 'merged' | 'grouped
         ? compare(left, query, some())
         : { is: 'and', parts: [compare(left, int(), some()), compare(query, int(), some())] };
     };
-    const counted = (more: Select['select'] = {}): Select =>
-      select(
+    const counted = (more: Select['select'] = {}): Select => {
+      const made = select(
         { as: one, read: table },
         {
           k: aggregate(),
@@ -1453,8 +1456,21 @@ export function joinedStatement(seed: number, of: 'joined' | 'merged' | 'grouped
           ...(chance(40) ? { z: { is: 'coalesce', of: aggregate(), or: inSql(value(), 25) } as const } : {}),
           ...more,
         },
-        { where: pick([[linked], [linked], never, [linked, ...never]]), ...(chance(30) ? { having: having() } : {}) },
+        { where: pick([found, found, never, [...found, ...never]]), ...(chance(30) ? { having: having() } : {}) },
       );
+
+      if (!byKey) return made;
+      // `sql` that is one aggregate and no more. Beside a `having` the query may have none of `fn`, which is refused.
+      const columns = { ...made.select };
+
+      // No other column aggregates then, so the `sql` alone says that the query has one row.
+      if (!made.having && chance(40)) {
+        columns.k = { is: 'sql', of: { is: 'count' } };
+        delete columns.z;
+      }
+
+      return { ...made, select: columns, ...pick([{}, { limit: 1 }, { limit: 1, offset: 0 }]) };
+    };
     const listed = (): Select['select'] => (chance(40) ? { l: list() } : {});
     const rows = pick<() => Expr>([
       () => ({ is: 'many', query: counted(listed()) }),
@@ -1593,6 +1609,7 @@ export function joinedStatement(seed: number, of: 'joined' | 'merged' | 'grouped
 
   if (of === 'paged') return paged('pages of groups by');
   if (of === 'alone') return alone('one row of an aggregate with a query, read by');
+  if (of === 'key') return alone('one row of an aggregate by a key, read by', true);
   if (of === 'grouped') return grouped('groups with a query, read by');
   if (of === 'merged')
     return pick<() => Query>([

@@ -1577,8 +1577,17 @@ The databases do not compare everything alike:
 - On MySQL 8.4, a query inside one [`sql`](#your-own-sql) with an aggregate, as in ``sql`coalesce(sum(${c.n}), ${query})` ``,
   can give `NULL` in `select()` and `having()`. That happens in a query inside another one that has no `groupBy()` and finds no
   row, for example where its `where()` looks up a key that is not there. With a window over the query in `sql`, as in
-  ``sql`sum(${query}) over ()` `` beside an aggregate, it happens on every version. Put `coalesce()` around the query inside
-  the `sql`, as in ``sql`coalesce(sum(${c.n}), ${coalesce(query.asValue(), 0)})` ``, or use `coalesce()` and `fn`.
+  ``sql`sum(${query}) over ()` `` beside an aggregate, it happens on every version. Write it with `coalesce()` and `fn`, as in
+  `coalesce(fn.sum(c.n), coalesce(query.asValue(), 0))`. `fn` has no window: there, put `coalesce()` around the query inside
+  the `sql`, as in ``sql`sum(${coalesce(query.asValue(), 0)}) over ()` ``.
+- On MySQL, an aggregate of `sql` can count wrongly in a query inside another one with `one()` or `limit(1)`, no `groupBy()`
+  and a condition on a key. Right are `fn.count()`, `sql` that is one call as a whole: `count(*)`, or over a column given as a
+  value, as in ``sql`max(${c.n})` ``, and `fn` over a column, or over `sql` with a column given as a value, as in
+  ``fn.count(sql`case when ${c.n} > ${10} then 1 end`)``, as [what you write with `sql`](#what-you-write-with-sql) has it. A
+  column written as text, as in ``sql`max(t.n)` `` or ``fn.max(sql`t.n`)``, is not enough, nor is a call of `sql` with an
+  expression around it, as in ``sql`coalesce(sum(${c.n}), 0)` ``, or `fn` over a query.
+- On MySQL, `in()` over a query with an aggregate and no `groupBy()`, and `exists()` over such a query with `having()`, can
+  answer wrongly where that query has a condition on a key. Compare with its value instead, as in `o.total.eq(query.asValue())`.
 - In a [tree](#trees), text is compared letter for letter on every database, whatever the collation of its column, except where `start` gives `sql` and
   `next` gives `sql` or `constant(null)`: that compares by its own collation. On MySQL, a text there takes at
   most 1048576 characters. A longer one is an error of the database and is never cut. A value in `sql` has the limit of a query

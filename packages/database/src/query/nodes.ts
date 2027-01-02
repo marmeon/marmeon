@@ -497,6 +497,13 @@ export function below(node: ExpressionNode): readonly Below[] {
   }
 }
 
+/**
+ * Whether the text holds nothing of what the node has below it: the renderer writes a condition that holds always or never. The
+ * renderer and `surelyAggregates()` both go by this, so a node that is left out proves nothing.
+ */
+export const writesNoOperand = (node: ExpressionNode): boolean =>
+  (node.kind === 'in' && !node.values.length) || (node.kind === 'contains' && node.text === '');
+
 /** Whether an aggregate stands in the expression, so that it is computed from many rows. The text of the app's SQL is not read. */
 export const holdsAggregate = (node: Below): boolean => holds(node, 'aggregate');
 
