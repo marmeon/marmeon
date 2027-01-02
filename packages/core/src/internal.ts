@@ -4,7 +4,7 @@
  * @internal
  */
 export { CLUSTER_WORKER, configDefinitions, DISCOVERY_SAID } from './application.ts';
-export { messageBase, publishEnded, trace } from './channels.ts';
+export { messageBase, observe, publishEnded, trace } from './channels.ts';
 export { originalOf, showInstead, shownFor, standsFor } from './shown-errors.ts';
 export { describeKey } from './token.ts';
 export { CSP_NONCE_PLACEHOLDER } from './csp.ts';

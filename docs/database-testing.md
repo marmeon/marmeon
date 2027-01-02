@@ -367,6 +367,8 @@ it('asks for the bookings of all workshops at once', async () => {
 });
 ```
 
+Assert after the request, as here. An `expect()` inside the listener is only a process warning when it fails.
+
 Count the statements that mention a table rather than all of them: `begin`, `commit`, `savepoint` and the queries of the
 session and of the authenticated user arrive at the listener too. Five workshops show a query per row, which one workshop would
 hide.

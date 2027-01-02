@@ -6,9 +6,11 @@ import {
   bindTransaction,
   guardedLog,
   messageBase,
+  observe,
   publishEnded,
   rollBackOnErr,
   runTransaction,
+  stackOf,
   transactionOf,
   withCode,
   type TransactionFrame,
@@ -374,7 +376,11 @@ export class Connections {
 
   readonly #used = new Set<string>(['default']);
 
-  /** Listens to every query on every connection. Returns a function that stops listening. */
+  /**
+   * Listens to every query on every connection, after it ran. Returns a function that stops listening. A listener that throws, or
+   * an `async` one that rejects, is reported as a process warning; the query keeps its outcome. See
+   * docs/observability.md#queries-and-secret-columns.
+   */
   onQuery(listener: (query: QueryEvent) => void): () => void {
     this.#listeners.add(listener);
 
@@ -624,6 +630,14 @@ export class Connections {
     return options.driver === 'sqlite' && options.database !== ':memory:' ? this.#sqlitePath(options.database) : undefined;
   }
 
+  /** One function for all listeners: `#log` runs per query. */
+  readonly #listenerFailed = (error: unknown): void => {
+    process.emitWarning(
+      `A listener of connections.onQuery() failed: ${this.#redactor.text(stackOf(error))}`,
+      'MarmeonDiagnosticsWarning',
+    );
+  };
+
   #sqlitePath(database: string): string {
     return database === ':memory:' || isAbsolute(database) ? database : join(this.#root, database);
   }
@@ -650,7 +664,8 @@ export class Connections {
         durationMs: Math.round(query.durationMs * 100) / 100,
       }),
     );
-    for (const listener of this.#listeners) listener(query);
+    // As for the logger: what a listener throws would be the query's error, in place of the database's own.
+    for (const listener of this.#listeners) observe(listener, query, this.#listenerFailed);
     // Called where the query was awaited: the request's or job's context is the current one.
     if (this.#app && queries.hasSubscribers) {
       const message: DbQueryMessage = {
