@@ -266,8 +266,10 @@ full name.
 
 A command's arguments are masked one by one, with the names the redactor knows as sensitive, also the ones your app adds:
 
-- `--password=…` and `PASSWORD=…` are masked to the end of the argument.
-- The argument after a sensitive flag is masked, as in `--token abc`, even when it starts with `-`.
+- `--password=…` and `PASSWORD=…` are masked to the end of the argument. A name with brackets counts as well
+  (`--user[password]=…`).
+- The argument after a sensitive flag is masked, as in `--token abc`, even when it starts with `-`. This holds for
+  `--user[password] abc` too.
 - The command name is shown as it is. An error's text, the `Failed:` message and the name an error reporter gets are masked as
   text once more, so a command word like `auth:prune-tokens` shows there as `auth:[redacted]`, while the `task` field of the
   log has the display name.

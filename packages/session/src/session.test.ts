@@ -843,6 +843,14 @@ describe('Session', () => {
       expect(session.old()).toEqual({ born: '2000-01-02T00:00:00.000Z' });
     });
 
+    it('reads a name with brackets by its steps', async () => {
+      const session = sessionWith(new Redactor({ keys: ['national_id'] }));
+
+      await session.start(undefined);
+      session.flashData('_old_input', { 'x[national]_id': 'X', 'x[city]': 'Z' });
+      expect(session.old()).toEqual({ 'x[city]': 'Z' });
+    });
+
     it('changes nothing without added names, and does not use the core list', async () => {
       for (const redactor of [undefined, new Redactor()]) {
         const session = sessionWith(redactor);

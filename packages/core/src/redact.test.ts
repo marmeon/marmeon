@@ -1256,6 +1256,26 @@ describe('describeError: the code of an error', () => {
     expect(text).toContain('{"code":"postgres://app:***@db/x"}');
   });
 
+  it.each([
+    ['user[password]=S3CRET', 'user[password]=[redacted]'],
+    ['user%5Bapi%5D_key=S3CRET', 'user%5Bapi%5D_key=[redacted]'],
+    ['x[ib]an: S3CRET', 'x[ib]an: [redacted]'],
+  ])('masks the value under a name with brackets in it: %s', (code, shown) => {
+    expect(describeError(coded(code), new Redactor({ keys: ['iban'] }))).toContain(`{"code":${JSON.stringify(shown)}}`);
+  });
+
+  it.each(['user[password]=', 'user[password]: ', 'user[password]="', '/x?user[code]='])(
+    'keeps it when the message before it ends with %s',
+    (message) => {
+      const error = Object.assign(coded('ECONNREFUSED'), { stack: `Error: ${message}` });
+      const text = describeError(Object.assign(new Error('outer', { cause: error }), { code: 23505 }), redactor);
+
+      expect(text).toContain('"code":23505}');
+      expect(text).toContain('"code":"ECONNREFUSED"}');
+      expect(text).not.toContain('@@');
+    },
+  );
+
   it('cuts a very long one', () => {
     expect(describeError(coded('x'.repeat(200_000)), redactor).length).toBeLessThan(2 * MAX_ENTRY_BYTES);
   });
@@ -2120,5 +2140,243 @@ describe('Redactor.log: how many values one call writes', () => {
     expect(text).toContain('RangeError: refused\n    at ');
     expect(text).toContain('"code":"23505"');
     expect(text).toContain(CUT);
+  });
+});
+
+describe('a name with brackets', () => {
+  const NAMES = [
+    'user[api]_key',
+    'user[session]_id',
+    'x[sms]_code',
+    'x[p]assword',
+    'api[]_key',
+    'user[api]]_key',
+    'api]_key',
+    'x[o]tp',
+    'user[code]',
+    'user[code]x',
+    'user[otp]',
+    'user[auth]',
+  ];
+  const READABLE = [
+    'a[api][key]',
+    'a[session][id]',
+    'user[zip_code]',
+    'user[zip]_code',
+    'user[status]_code',
+    'links[0][url]',
+    'items[0][title]',
+    'user[footprint]',
+    'user[foo]tprint',
+    'address[state]',
+    'user[author]',
+    'tags[]',
+    'a[b][]',
+  ];
+  // The names of the issue, and one well-formed name of each kind.
+  const SENT = ['user[api]_key', 'user[session]_id', 'x[sms]_code', 'x[p]assword', 'user[password]', 'user[code]'];
+  // `code` counts in text only in a query and before a JSON quote, as it does without brackets.
+  const IN_TEXT = SENT.filter((name) => name !== 'user[code]');
+
+  it.each(NAMES)('hides the value under %s, as a key at any depth', (name) => {
+    const redactor = new Redactor();
+    const secret = { [name]: 'S3CRET' };
+    const hidden = { [name]: REDACTED };
+
+    expect(redactor.isSensitive(name)).toBe(true);
+    expect(redactor.value({ a: [secret] })).toEqual({ a: [hidden] });
+    expect(redactor.log({ list: [secret] })).toEqual({ list: [hidden] });
+    expect(redactor.log({ map: new Map([[name, 'S3CRET']]) })).toEqual({ map: hidden });
+    expect(redactor.log({ error: Object.assign(new Error('x'), secret) }).error).toMatchObject(hidden);
+    expect(describeError(Object.assign(new Error('x'), secret), redactor)).toContain(`{"${name}":"[redacted]"}`);
+    expect(redactor.headers(secret)).toEqual(hidden);
+  });
+
+  it.each(READABLE)('keeps the value under %s readable', (name) => {
+    const redactor = new Redactor();
+
+    expect(redactor.value({ [name]: 'seen' })).toEqual({ [name]: 'seen' });
+    expect(redactor.url(`/x?${name}=seen&b=1`)).toBe(`/x?${name}=seen&b=1`);
+    expect(redactor.text(`${name}=seen {"${name}":"seen"}`)).toBe(`${name}=seen {"${name}":"seen"}`);
+  });
+
+  it.each(SENT)('masks %s in a URL, raw and percent-encoded', (name) => {
+    const redactor = new Redactor();
+    const encoded = String(new URLSearchParams([[name, '']])).slice(0, -1);
+
+    for (const sent of [name, encoded, encoded.toLowerCase()]) {
+      const masked = `${sent}=[redacted]&b=1`;
+
+      expect(redactor.url(`/x?${sent}=S3CRET&b=1`)).toBe(`/x?${masked}`);
+      expect(redactor.queryText(`${sent}=S3CRET&b=1`)).toBe(masked);
+      expect(redactor.headers({ referer: `https://h/x?${sent}=S3CRET&b=1` })).toEqual({ referer: `https://h/x?${masked}` });
+      expect(redactor.text(`GET /x?a=1&amp;${sent}=S3CRET`)).toBe(`GET /x?a=1&amp;${sent}=[redacted]`);
+    }
+
+    expect(redactor.value(new URLSearchParams(`${encoded}=S3CRET&b=1`))).toBe(`${encoded}=[redacted]&b=1`);
+    expect(redactor.log({ query: new URLSearchParams(`${encoded}=S3CRET&b=1`) })).toEqual({
+      query: `${encoded}=[redacted]&b=1`,
+    });
+    expect(redactor.log({ at: new URL(`https://h/x?${encoded}=S3CRET&b=1`) })).toEqual({
+      at: `https://h/x?${encoded}=[redacted]&b=1`,
+    });
+  });
+
+  it.each(IN_TEXT)('masks %s in text', (name) => {
+    const redactor = new Redactor();
+
+    expect(redactor.text(`${name}=S3CRET b`)).toBe(`${name}=[redacted] b`);
+    expect(redactor.text(`${name}: S3CRET, b`)).toBe(`${name}: [redacted], b`);
+    expect(redactor.text(JSON.stringify({ [name]: 'a b c', d: 1 }))).toBe(`{"${name}":"[redacted]","d":1}`);
+    expect(redactor.text(JSON.stringify({ error: JSON.stringify({ [name]: 'x y' }) }))).toBe(
+      JSON.stringify({ error: JSON.stringify({ [name]: REDACTED }) }),
+    );
+    expect(redactor.text(`{ '${name}': 'a b c' }`)).toBe(`{ '${name}': '[redacted]' }`);
+    expect(redactor.text(`${name}="a b c" d`)).toBe(`${name}="[redacted]" d`);
+    expect(redactor.text(`${name}: Bearer abc.def`)).toBe(`${name}: Bearer [redacted]`);
+    for (const placeholder of [`${name} = ?`, `${name} = $1`, `/x?${name}=?`])
+      expect(redactor.text(placeholder)).toBe(placeholder);
+  });
+
+  it('counts `code` before a JSON quote, as without brackets', () => {
+    expect(redactText('{"user[code]":"S3CRET"}')).toBe('{"user[code]":"[redacted]"}');
+  });
+
+  it('masks the whole password hash under a name with brackets', () => {
+    expect(redactText(`user[password]: ${HASH}`)).toBe('user[password]: [redacted]');
+  });
+
+  it('finds a name inside the value of a harmless one', () => {
+    expect(redactText('/x?next=/y?user[password]=abc&b=1')).toBe('/x?next=/y?user[password]=[redacted]&b=1');
+    expect(redactText('arr[1]="user[password]=abc" x')).toBe('arr[1]="user[password]=[redacted]" x');
+  });
+
+  it('keeps the markup after a masked link', () => {
+    expect(redactText('https://h/?user[password]=ab</a> z')).toBe('https://h/?user[password]=[redacted]</a> z');
+    expect(redactText('(https://h/?user[password]=ab)')).toBe('(https://h/?user[password]=[redacted])');
+  });
+
+  it('leaves log text with brackets as it is', () => {
+    for (const text of [
+      '[auth]: user logged in',
+      'Loading [session]: ok',
+      '][token]: retrying',
+      '[[a]][auth]: user logged in',
+      '[expired token]: retrying',
+      'exit[code]: 1',
+      'sshd[1234]: Failed',
+      'error[E0308]: mismatched',
+      'http://[::1]:3000/x',
+    ])
+      expect(redactText(text)).toBe(text);
+  });
+
+  it('masks an added name cut by brackets', () => {
+    const redactor = new Redactor({ keys: ['iban', 'pin'] });
+
+    for (const name of ['x[ib]an', 'user[iban]', 'iban[]', 'x[p]in']) {
+      expect(redactor.isAddedKey(name), name).toBe(true);
+      expect(redactor.value({ [name]: 'S3CRET' })).toEqual({ [name]: REDACTED });
+      expect(redactor.url(`/x?${name}=S3CRET&b=1`)).toBe(`/x?${name}=[redacted]&b=1`);
+      expect(redactor.queryText(`${name}=S3CRET&b=1`)).toBe(`${name}=[redacted]&b=1`);
+      expect(redactor.text(`${name}=S3CRET b`)).toBe(`${name}=[redacted] b`);
+      expect(redactor.text(`${name}: S3CRET b`)).toBe(`${name}: [redacted] b`);
+    }
+
+    expect(new Redactor({ keys: ['x[y]'] }).isAddedKey('x[y]')).toBe(true);
+    expect(new Redactor({ keys: ['x[y]'] }).text('x[y]=S3CRET')).toBe('x[y]=[redacted]');
+    expect(new Redactor().isSensitive('x[p]in')).toBe(false);
+    expect(new Redactor().text('x[p]in=12')).toBe('x[p]in=12');
+  });
+
+  it.each([
+    ['app[auth]: password: hunter2'],
+    ['app[auth]: password="correct horse"'],
+    ['app[token]:\npassword: hunter2'],
+    ['app[auth]: iban: hunter2'],
+  ])('does not swallow the name after a sensitive tag: %j', (text) => {
+    expect(new Redactor({ keys: ['iban'] }).text(text)).not.toMatch(/hunter2|correct|horse/);
+  });
+
+  it('loses the value of a name whose start `Bearer` took', () => {
+    for (const redactor of [new Redactor(), new Redactor({ keys: ['iban'] })])
+      expect(redactor.text('Bearer a[token]=S3CRET b')).toBe('Bearer [redacted][token]=[redacted] b');
+    expect(redactText('Bearer a[token]=S3CRET b')).toBe('Bearer [redacted][token]=[redacted] b');
+  });
+
+  it('takes a `code` in a query as far as without brackets, also after a `;`', () => {
+    expect(redactText('/x?user[code]=ab,hunter2&b=1')).toBe('/x?user[code]=[redacted]&b=1');
+    expect(redactText('/x?a=1;user[code]=ab;c}d')).toBe('/x?a=1;user[code]=[redacted]');
+    expect(new Redactor().queryText('user[code]=ab,hunter2&b=1')).toBe('user[code]=[redacted]&b=1');
+    expect(redactText('Host=h;user[zip_code]=12')).toBe('Host=h;user[zip_code]=12');
+  });
+
+  it('takes the rest of a value whose start a pattern of the app masked', () => {
+    const redactor = new Redactor({ patterns: [/\d{6}/] });
+
+    for (const [text, expected] of [
+      ['user[password]=123456hunter2', 'user[password]=[redacted]'],
+      ['user[password]: Bearer 123456hunter2', 'user[password]: Bearer [redacted]'],
+      ['/x?user[password]=123456hunter2&b=1', '/x?user[password]=[redacted]&b=1'],
+    ] as const) {
+      expect(redactor.text(text)).toBe(expected);
+      expect(redactor.text(expected)).toBe(expected);
+    }
+  });
+
+  it('takes a `code` behind a `#`', () => {
+    expect(redactText('/cb#user[code]=S3CRET')).toBe('/cb#user[code]=[redacted]');
+  });
+
+  it('hides an added `code` wherever it stands', () => {
+    const redactor = new Redactor({ keys: ['code'] });
+
+    expect(redactor.text('user[code]=S3CRET b')).toBe('user[code]=[redacted] b');
+    expect(redactor.text('user[code]: S3CRET')).toBe('user[code]: [redacted]');
+  });
+
+  it.each([
+    ['Invalid body [user[password]=hunter2, b=1]', 'Invalid body [user[password]=[redacted], b=1]'],
+    ['[info]user[password]=hunter2', '[info]user[password]=[redacted]'],
+    ['[user[iban]=hunter2]', '[user[iban]=[redacted]'],
+    ['[a][b]user[password]: hunter2', '[a][b]user[password]: [redacted]'],
+    ['run --user[password]=S3CRET b', 'run --user[password]=[redacted] b'],
+    ['-user[password]: S3CRET', '-user[password]: [redacted]'],
+    ['/x?[password]=S3CRET&b=1', '/x?[password]=[redacted]&b=1'],
+    ['a[token]="x b[token]=y" z', 'a[token]="[redacted]" z'],
+  ])('reads the name in %j', (text, expected) => {
+    expect(new Redactor({ keys: ['iban'] }).text(text)).toBe(expected);
+  });
+
+  it.each([
+    ['user[$token]=S3CRET b', 'user[$token]=[redacted] b'],
+    ['{"user[schlüssel_token]":"S3CRET"}', '{"user[schlüssel_token]":"[redacted]"}'],
+    ['schlüssel[password]=S3CRET', 'schlüssel[password]=[redacted]'],
+  ])('reads a name with `$` or a letter beyond ASCII: %j', (text, expected) => {
+    expect(redactText(text)).toBe(expected);
+  });
+
+  it('never shows what a plain name hides, whatever a bracket name in front of it takes', () => {
+    const redactor = new Redactor({ keys: ['iban'] });
+    const tags = ['app[auth]:', 'app[token]:\n', 'x[password]=', '[user[password]]:', 'Bearer a[token]=', 'a[api]_key:'];
+    const names = ['password', 'token', 'api_key', 'iban'];
+    const values = ['S3CRET', '"S3CRET horse"', "'horse S3CRET'", 'Bearer S3CRET', '"horse \\"S3CRET"'];
+    const shown: string[] = [];
+
+    for (const tag of tags) {
+      for (const name of names) {
+        for (const text of values.flatMap((value) => [
+          `${tag} ${name}: ${value}`,
+          `${tag} ${name}=${value}`,
+          `${tag}${name}:\n${value}`,
+          `${tag} {"${name}":${value}}`,
+        ])) {
+          if (/S3CRET|horse/.test(redactor.text(text))) shown.push(text);
+          if (name !== 'iban' && /S3CRET|horse/.test(redactText(text))) shown.push(text);
+        }
+      }
+    }
+
+    expect(shown).toEqual([]);
   });
 });

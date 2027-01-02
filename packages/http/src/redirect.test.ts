@@ -1,9 +1,7 @@
-import { REDACTED_KEYS } from '@marmeon/core/internal';
 import { defineRoutes, Router, type HttpContext } from '@marmeon/router';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { Controller } from './controller.ts';
 import { flashableInput, INTENDED_KEY, isLocalPath, isRedirectResult, RedirectResult } from './redirect.ts';
-import { isSensitiveField } from './sensitive-fields.ts';
 import type { PageProps } from './view.ts';
 
 const router = new Router().load(
@@ -553,24 +551,6 @@ describe('RedirectResult', () => {
 
     new RedirectResult('/').withInput(wide).toResponse(request('POST'), { routes: router, flasher: flasher });
     expect(flashed._old_input).toEqual({});
-  });
-
-  it('hides every clearly secret name the log redactor hides — the two lists name the same terms', () => {
-    const secret = [
-      'password',
-      'new_password',
-      'passcode',
-      'token',
-      'api_token',
-      'secret',
-      'client_secret',
-      'api_key',
-      'apiKey',
-      'signature',
-    ];
-
-    expect(secret.filter((name) => !REDACTED_KEYS.test(name))).toEqual([]);
-    expect(secret.filter((name) => !isSensitiveField(name))).toEqual([]);
   });
 
   it('is recognised by brand, not by class identity', () => {

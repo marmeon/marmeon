@@ -14,7 +14,7 @@ export { environmentChecks } from './environment.ts';
 export { exitAfterShutdown } from './exit-after-shutdown.ts';
 export { FirstUseCheck, type CheckAnswer } from './first-use-check.ts';
 export { withCode, withoutCode } from './error-codes.ts';
-export { describeError, maskUrlPasswords, REDACTED_KEYS, redactorFor } from './redact.ts';
+export { describeError, maskUrlPasswords, redactorFor } from './redact.ts';
 export { errorOf, isThrown, messageOf, namedMessageOf, stackOf, thrownName } from './thrown-name.ts';
 export { ownIssue } from './config/config.ts';
 export { collectDrivers } from './drivers.ts';

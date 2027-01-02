@@ -4,7 +4,8 @@ import { messageOf, thrownName } from './thrown-name.ts';
 
 /**
  * Keys whose values never reach a log (or a stored error): passwords, tokens, secrets, credentials, keys, one-time codes,
- * session ids, recovery codes, card data and cookies. `code` and `auth` count only as the whole name, and `otp` only as a word of its
+ * session ids, recovery codes, card data and cookies. `code` and `auth` count only as the whole name, or as a whole step of a name
+ * with brackets (`user[code]`), and `otp` only as a word of its
  * own (`otp`, `totp_code`, `otpCode`, `user_otp` — not `footprint`; `userOtp` is told by {@link Redactor.isSensitive}); an error's
  * own `code` (`ECONNREFUSED`) is never hidden.
  */
@@ -12,6 +13,11 @@ export const REDACTED_KEYS =
   /pass(word)?|secret|token|authorization|cookie|remember|api[-_]?key|signature|credential|private[-_]?key|app[-_]?(?:previous[-_]?)?keys?|encryption[-_]?key|session[-_]?id|jwt|dsn|recovery|cvv|cvc|card[-_]?number|(?:mfa|2fa|two[-_]?factor|verification|sms|auth)[-_]?code|(?:^|[-_])t?otp|^(?:x-)?auth$|^code$/i;
 // `userOtp`, `totpSecret`: an `otp` at a camel-case boundary — told from `footprint` by its capital, which `REDACTED_KEYS` ignores.
 const CAMEL_OTP = /[a-z](?:Otp|Totp)/;
+
+const BRACKET = /[[\]]/;
+const isCoreName = (name: string): boolean => REDACTED_KEYS.test(name) || CAMEL_OTP.test(name);
+// A name with brackets is also read by its parts between them, and with `[` alone starting a step (`user[api]_key` → `api_key`).
+const steps = (key: string): string[] => [...key.split(/[[\]]+/), ...key.replaceAll('[]', '').replaceAll(']', '').split('[')];
 
 /**
  * The fields of a Postgres error that quote values: `Failing row contains (…)`, `JSON data, line 1: {…`, and the statement a database
@@ -108,7 +114,10 @@ const VALUE_STOPS = String.raw`"'&,;}`;
 // A `?`/`$1` placeholder is the whole value when whitespace, a delimiter, the end or a `)` that is itself followed by one of
 // those (or another `)`) comes next: `(password = ?)` keeps it, `?)secret` and `$1</td>` are masked.
 const PLACEHOLDER_END = String.raw`(?![^\s"'&,;)}]|\)(?![\s"'&,;})]|$))`;
-const VALUE_TAIL = String.raw`(?:(["']?\s*[:=]\s*)(?:${quoted('"')}|${quoted("'")}|("?)(?!\[redacted\]|(?:\?|\$\d+)${PLACEHOLDER_END})((?:Bearer|Basic)\s+)?[^\s"'&,;}]+)|((?:\\?["'])?\s*[:=]\s*)\\"(?!\[redacted\]\\")(?=[^"\\\n]|\\[^"\n])([^"\\\n]*(?:\\(?:[^"\\\n]|\\\\[^\n]|\\[^"\\\n])[^"\\\n]*)*)(\\"|(?=["\\\n]|$)))`;
+const valueTail = (taken: string): string =>
+  String.raw`(?:(["']?\s*[:=]\s*)(?:${quoted('"')}|${quoted("'")}|("?)(?!${taken}(?:\?|\$\d+)${PLACEHOLDER_END})((?:Bearer|Basic)\s+)?[^\s"'&,;}]+)|((?:\\?["'])?\s*[:=]\s*)\\"(?!\[redacted\]\\")(?=[^"\\\n]|\\[^"\n])([^"\\\n]*(?:\\(?:[^"\\\n]|\\\\[^\n]|\\[^"\\\n])[^"\\\n]*)*)(\\"|(?=["\\\n]|$)))`;
+// A value without quotes that starts with `[redacted]` is left alone: a pass before this one took it.
+const VALUE_TAIL = valueTail(String.raw`\[redacted\]|`);
 // Groups after the name (group 1): 2 separator, 3 and 5 the text inside double and single quotes, 4 and 6 the closing quote or
 // nothing, 7 an opening quote without a closing one, 8 `Bearer `/`Basic `; 9 the separator of a stringified value, 10 its text,
 // 11 its closing `\"` or nothing.
@@ -127,6 +136,88 @@ const queryPattern = (name: string): RegExp =>
 const KEY_NAMES = String.raw`(?:(?:x-)?auth(?![\w-])|[\w-]{0,64}(?:pass(?:word)?|secret|token|authorization|cookie|remember|api[-_]?key|signature|credential|private[-_]?key|app[-_]?(?:previous[-_]?)?keys?|encryption[-_]?key|session[-_]?id|jwt|dsn|recovery|cvv|cvc|card[-_]?number|(?:mfa|2fa|two[-_]?factor|verification|sms|auth)[-_]?code)[\w-]{0,64}|[\w-]{0,64}[-_]t?otp[\w-]{0,64}|[\w-]{0,64}(?-i:[a-z](?:Otp|Totp))[\w-]{0,64}|t?otp[\w-]{0,64})`;
 const KEY_VALUE = keyValuePattern(KEY_NAMES, String.raw`(?<![\w-])`);
 const KEY_QUERY = queryPattern(KEY_NAMES);
+
+// Names with brackets, in text and in a query (`user[api]_key=…`, `user%5Bpassword%5D=…`): the patterns above stop at a bracket.
+// A name is one flat run of these characters, brackets included, and starts where the run does (the lookbehind: linear).
+const NAME_CHARACTERS = String.raw`\w\p{L}\p{M}\p{N}$\-.+%[\]`;
+const MAYBE_BRACKET_NAME = /\[|%5B/i;
+const BRACKET_NAME = new RegExp(String.raw`(?<![${NAME_CHARACTERS}])[${NAME_CHARACTERS}]+(?=(?:\\?["'])?\s*[:=])`, 'giu');
+// Outside a query the brackets a run starts with are not its name (`[auth]: user` is a log tag, `[info]user[password]` is
+// `user[password]`). `[redacted]` in front of a bracket stays: it stands where a masking before this one took the name's start.
+const LEADING_TAG = /(?!\[redacted\]\[)\[(?:[^[\]]*\])?|\]/y;
+// Takes such a value too: a pattern of the app may have masked only its start (`[redacted]hunter2`).
+const BRACKET_TAIL = new RegExp(valueTail(''), 'iy');
+const BRACKET_QUERY_TAIL = new RegExp(
+  String.raw`=(?!(?:Bearer|Basic)\s|(?:\?|\$\d+)${PLACEHOLDER_END})${queryValue(VALUE_STOPS)}`,
+  'iy',
+);
+
+function withoutLeadingTags(name: string): string {
+  let start = 0;
+
+  LEADING_TAG.lastIndex = 0;
+  while (LEADING_TAG.test(name)) start = LEADING_TAG.lastIndex;
+
+  return name.slice(start);
+}
+
+/**
+ * `text` with the values of names with brackets masked where a step of the name is one of the core's or `isAdded`. It only takes
+ * away, and runs after every other masking: a value it takes can hold the next name, whose own value would then stay. The core's
+ * `code` counts only where it does without brackets, in a query and before a JSON quote. `inQuery`: the text starts with a
+ * query parameter.
+ */
+function maskBracketNames(text: string, isAdded?: (step: string) => boolean, inQuery = false): string {
+  if (!MAYBE_BRACKET_NAME.test(text)) return text;
+  let masked = '';
+  let done = 0;
+
+  for (const match of text.matchAll(BRACKET_NAME)) {
+    const [sent] = match;
+    const start = match.index;
+
+    if (start < done) continue;
+    const front = text.slice(Math.max(0, start - 5), start);
+    const query = (inQuery && start === 0) || /(?:[?&#]|&amp;)$/i.test(front);
+    const decoded = sent.replace(/%5B/gi, '[').replace(/%5D/gi, ']');
+    const name = query ? decoded : withoutLeadingTags(decoded);
+
+    if (!name.includes('[')) continue;
+    const end = start + sent.length;
+    // A `;` is the front of a `code` too, as `CODE_PARAM` reads it.
+    const codeInQuery = query || front.endsWith(';');
+    const coded = codeInQuery || text[end] === '"';
+    const parts = steps(name);
+    const isCode = coded && parts.some((step) => step.toLowerCase() === 'code');
+    const sensitive = parts.some((step) => (step.toLowerCase() !== 'code' && isCoreName(step)) || isAdded?.(step));
+
+    // A harmless name's value is not consumed: a name inside it is still found.
+    if (!isCode && !sensitive) continue;
+    let replaced: string | undefined;
+    let next = end;
+    const tail = isCode && codeInQuery ? CODE_TAIL : query ? BRACKET_QUERY_TAIL : undefined;
+
+    if (tail) tail.lastIndex = end;
+    if (tail?.test(text)) {
+      replaced = `${sent}=${REDACTED}`;
+      next = tail.lastIndex;
+    } else {
+      BRACKET_TAIL.lastIndex = end;
+      const value = BRACKET_TAIL.exec(text);
+
+      if (value) {
+        replaced = maskValue('', sent, ...value.slice(1));
+        next = BRACKET_TAIL.lastIndex;
+      }
+    }
+
+    if (replaced === undefined) continue;
+    masked += text.slice(done, start) + replaced;
+    done = next;
+  }
+
+  return masked + text.slice(done);
+}
 
 /** Replaces the value `KEY_VALUE` or an added name found, keeping the key, the separator, the quotes and a `Bearer ` scheme. */
 function maskValue(_match: string, key: string, ...groups: (string | undefined)[]): string {
@@ -182,6 +273,8 @@ const PARAM_STOPS = String.raw`"'&#`;
 // `;` or `}` is part of it, as the URL parser reads it: taking more of a sentence is the safe side. No lookahead for an already masked
 // value: `state=[redacted]abc` must not keep `abc`, and masking `[redacted]` again gives `[redacted]`.
 const CODE_PARAM = new RegExp(String.raw`([?&#;]code=)${queryValue(PARAM_STOPS)}`, 'gi');
+// The same value behind a name with brackets that holds a `code` (`?user[code]=…`).
+const CODE_TAIL = new RegExp(`=${queryValue(PARAM_STOPS)}`, 'iy');
 // `state=…` in the same places: it ties a browser to a pending sign-in (an OAuth callback or authorize URL), and a reader of the log
 // must not get it. Only as a query parameter — a JSON key or a log field named `state` is ordinary data.
 const STATE_PARAM = new RegExp(String.raw`([?&#;]state=)${queryValue(PARAM_STOPS)}`, 'gi');
@@ -243,7 +336,7 @@ export function maskUrlPasswords(text: string): string {
  */
 export function redactText(text: string): string {
   try {
-    return maskText(text);
+    return maskBracketNames(maskText(text));
   } catch (error) {
     // A text too long for the regex engine's stack (a single word of megabytes): all of it goes, never an error from the code that
     // reports an error.
@@ -452,9 +545,17 @@ export class Redactor {
     return this;
   }
 
-  /** @internal Whether `key` is a name an app or a package added — not one of the core's own list. */
+  /**
+   * @internal
+   * Whether `key` is a name an app or a package added — not one of the core's own list: the exact name, or a step of a name with
+   * brackets (`user[iban]`).
+   */
   isAddedKey(key: string): boolean {
-    return this.#keys.has(key.toLowerCase());
+    return this.#isAdded(key) || (BRACKET.test(key) && steps(key).some((step) => this.#isAdded(step)));
+  }
+
+  #isAdded(name: string): boolean {
+    return this.#keys.has(name.toLowerCase());
   }
 
   /** @internal Whether an app or a package added any name. */
@@ -464,7 +565,7 @@ export class Redactor {
 
   /** Whether the value under `key` is never shown. */
   isSensitive(key: string): boolean {
-    return REDACTED_KEYS.test(key) || CAMEL_OTP.test(key) || this.#keys.has(key.toLowerCase());
+    return isCoreName(key) || (BRACKET.test(key) && steps(key).some(isCoreName)) || this.isAddedKey(key);
   }
 
   /**
@@ -545,9 +646,9 @@ export class Redactor {
    */
   queryText(query: string): string {
     try {
-      const masked = this.#queried(redactText(`?${query}`));
+      const masked = this.#queried(maskText(`?${query}`));
 
-      return this.#finish(masked.startsWith('?') ? masked.slice(1) : masked, false);
+      return this.#finish(masked.startsWith('?') ? masked.slice(1) : masked, true);
     } catch (error) {
       if (error instanceof RangeError) return REDACTED;
       throw error;
@@ -694,10 +795,13 @@ export class Redactor {
   }
 
   /** What the app adds to a text the core has masked: the added names' values and patterns' matches, cut at {@link MAX_ENTRY_BYTES}. */
-  #finish(masked: string, query = true): string {
-    const queried = query ? this.#queried(masked) : masked;
+  #finish(masked: string, inQuery = false): string {
+    // `queryText` has run the query pass, with the `?` in front that it needs.
+    const queried = inQuery ? masked : this.#queried(masked);
+    const named = this.#appPatterns(this.#text ? queried.replace(this.#text, maskValue) : queried);
+    const added = this.#keys.size > 0 ? (step: string) => this.#isAdded(step) : undefined;
 
-    return truncate(this.#appPatterns(this.#text ? queried.replace(this.#text, maskValue) : queried));
+    return truncate(maskBracketNames(named, added, inQuery));
   }
 
   /**
@@ -707,7 +811,7 @@ export class Redactor {
   text(text: string): string {
     if (this.#patterns.length === 0 && text.length <= MAX_ENTRY_BYTES && !MAYBE_SECRET.test(text)) return text;
     try {
-      return this.#finish(redactText(text));
+      return this.#finish(maskText(text));
     } catch (error) {
       // As in `redactText`: the added names' pattern or an app's pattern may overflow on a huge value; nothing of it stays.
       if (error instanceof RangeError) return REDACTED;
