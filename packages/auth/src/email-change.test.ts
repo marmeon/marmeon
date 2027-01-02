@@ -6,7 +6,7 @@ import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { Controller, HttpServiceProvider, type HttpContext } from '@marmeon/http';
 import { createHttpKernel, ServerServiceProvider } from '@marmeon/server';
 import { CsrfProtection, Session, SessionServiceProvider } from '@marmeon/session';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Auth, AUTH_SESSION_KEYS } from './auth.ts';
 import {
   AuthServiceProvider,
@@ -265,7 +265,7 @@ async function boot(options: Options = {}) {
     await db.updateTable('users').set({ session_key: to }).where('id', '=', 1).execute();
   };
 
-  return { browser, rows, clock, rotate, application };
+  return { browser, rows, clock, rotate, users, application };
 }
 
 describe('EmailChange.request()', () => {
@@ -395,32 +395,64 @@ describe('EmailChange.request()', () => {
     expect(await rows()).toEqual([{ user_id: 1, email: 'new@example.com' }]);
   });
 
+  it.each([true, false])(
+    'answers invalid-password when the key changes before the password is checked (private registration: %s)',
+    async (privateRegistration) => {
+      const { browser, rows, rotate } = await boot({ key: 'k-old', privateRegistration, factors: true });
+      const first = await browser(1);
+
+      await first.prove();
+      world.factors = true;
+      world.onFactors = async () => {
+        world.onFactors = undefined;
+        await rotate('k-new'); // a new password or the end of the sessions, after the user was resolved
+      };
+
+      expect(await first.request('new@example.com')).toEqual({ result: { ok: false, error: { kind: 'invalid-password' } } });
+      expect(await rows()).toEqual([]);
+      expect(world.delivered).toEqual([]);
+      expect(world.applied).toEqual([]);
+      expect((await first.request('new@example.com')).threw).toMatch(/needs a signed-in user/);
+    },
+  );
+
   it('ends the session and stores nothing when the key changes before the change is stored', async () => {
-    const { browser, rows, rotate } = await boot({ key: 'k-old', factors: true });
+    const { browser, rows, rotate } = await boot({ key: 'k-old' });
     const first = await browser(1);
+    const waiting = DatabaseEmailChanges.prototype.waiting;
+    // Runs after the password check and before the transaction opens, which holds the one SQLite connection.
+    const spy = vi.spyOn(DatabaseEmailChanges.prototype, 'waiting').mockImplementation(async function (
+      this: DatabaseEmailChanges,
+      id,
+    ) {
+      const found = await waiting.call(this, id);
 
-    await first.prove();
-    world.factors = true;
-    world.onFactors = async () => {
-      world.onFactors = undefined;
-      await rotate('k-new'); // a new password or the end of the sessions, after the user was resolved
-    };
+      await rotate('k-new');
 
-    expect((await first.request('new@example.com')).threw).toMatch(/ended/);
+      return found;
+    });
+
+    try {
+      expect((await first.request('new@example.com')).threw).toMatch(/ended/);
+    } finally {
+      spy.mockRestore();
+    }
+
     expect(await rows()).toEqual([]);
     expect(world.delivered).toEqual([]);
     expect((await first.request('new@example.com')).threw).toMatch(/needs a signed-in user/);
   });
 
   it('ends the session and writes nothing without private registration when the key changed', async () => {
-    const { browser, rotate } = await boot({ key: 'k-old', privateRegistration: false, factors: true });
+    const { browser, users } = await boot({ key: 'k-old', privateRegistration: false });
     const first = await browser(1);
+    const claim = users.updateSessionKey.bind(users);
 
-    await first.prove();
-    world.factors = true;
-    world.onFactors = async () => {
-      world.onFactors = undefined;
-      await rotate('k-new');
+    // The claim is the only caller: the password was checked, the address is not yet written.
+    users.updateSessionKey = (id, key, expected) => {
+      users.rows.get(1)!.key = 'k-new';
+
+      return claim(id, key, expected);
     };
 
     expect((await first.request('new@example.com')).threw).toMatch(/ended/);

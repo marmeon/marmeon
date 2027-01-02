@@ -486,7 +486,7 @@ export class TwoFactor {
 
   /**
    * Turns the authenticator off — only with the account's password typed now, counted like every password check (see
-   * `Auth.checkPassword()`). A wrong or held-up password is an `err` and nothing changes; with the right one it is `ok`, also when only
+   * `Auth.checkPassword()`). A wrong or held-up password is an `err` and nothing changes; with an accepted one it is `ok`, also when only
    * an unfinished setup existed (that is removed). The recovery codes go with the last factor.
    */
   async disable(password: string): Promise<Result<void, PasswordCheckError>> {

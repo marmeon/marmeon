@@ -3197,14 +3197,61 @@ describe('Passkeys: managing', () => {
     const { b } = await enrolled(booted);
 
     await addPasskey(b, device('EdDSA'), 'Phone');
-    const answers = await Promise.all([
-      b.pk('remove', { id: 1, password: 'secret' }),
-      b.pk('remove', { id: 2, password: 'secret' }),
-    ]);
+    // Both pass the password check before either removes: the first removal writes a new session key, which refuses a later check.
+    const both = Promise.withResolvers<void>();
+    const remove = PasskeyStore.prototype.remove;
+    let arrived = 0;
+    const spy = vi.spyOn(PasskeyStore.prototype, 'remove').mockImplementation(async function (this: PasskeyStore, ...args) {
+      if (++arrived === 2) both.resolve();
+      await both.promise;
+
+      return remove.apply(this, args);
+    });
+    let answers: any[];
+
+    try {
+      // A request that answers without having reached the store opens the gate too, so that a refused one cannot hang the other.
+      answers = await Promise.all([1, 2].map((id) => b.pk('remove', { id, password: 'secret' }).finally(() => both.resolve())));
+    } finally {
+      both.resolve();
+      spy.mockRestore();
+    }
 
     expect(answers.filter((answer) => answer.ok)).toHaveLength(2);
     expect(await rows(booted, PASSKEYS_TABLE)).toHaveLength(0);
     expect(await rows(booted, RECOVERY_CODES_TABLE)).toHaveLength(0);
+  });
+
+  it('refuses a removal that another one of the same browser overtook before the password check; the retry works', async () => {
+    const booted = await boot();
+    const { b } = await enrolled(booted);
+
+    await addPasskey(b, device('EdDSA'), 'Phone');
+    const arrived = Promise.withResolvers<void>();
+    const go = Promise.withResolvers<void>();
+    const check = Auth.prototype.checkPassword;
+    const spy = vi.spyOn(Auth.prototype, 'checkPassword').mockImplementationOnce(async function (this: Auth, password) {
+      arrived.resolve();
+      await go.promise;
+
+      return check.call(this, password);
+    });
+
+    try {
+      const overtaken = b.pk('remove', { id: 1, password: 'secret' });
+
+      await arrived.promise;
+      expect(await b.pk('remove', { id: 2, password: 'secret' })).toMatchObject({ ok: true });
+      go.resolve();
+      expect(await overtaken).toEqual({ ok: false, kind: 'invalid-password' });
+    } finally {
+      go.resolve();
+      spy.mockRestore();
+    }
+
+    expect(await rows(booted, PASSKEYS_TABLE)).toMatchObject([{ id: 1 }]);
+    expect(await b.send('/pk/who')).toEqual({ id: 1 });
+    expect(await b.pk('remove', { id: 1, password: 'secret' })).toMatchObject({ ok: true });
   });
 
   it('takes an empty password for none: nothing is counted against the throttle', async () => {

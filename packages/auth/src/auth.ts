@@ -638,22 +638,37 @@ export class Auth {
    * answered without hashing, also for the right password. An empty password is `invalid-password` and counts nothing: there is
    * nothing to guess. Takes as long when there is no password. A right password gives the session a new id (the data stays): an id
    * that leaked earlier does not reach the confirmation. Throws without a signed-in user.
+   *
+   * Also `invalid-password`, with nothing confirmed, when the account's session key was replaced elsewhere since this request looked its
+   * user up, or the account is gone; the session is not ended here. See `docs/authentication.md#how-password-checks-are-counted` and,
+   * for a transaction of the app, `docs/authentication.md#inside-a-transaction-of-your-own`.
    */
   async checkPassword(password: string): Promise<Result<void, PasswordCheckError>> {
     const user = await this.#requireUser('checkPassword');
 
     if (password === '') return err({ kind: 'invalid-password' });
+    // Invariant: the hash checked below is from this read, whose session key is the one this session was checked against, so an older
+    // session never tests a newer password. Before the count: a session from before a new key uses up none of the account's checks.
+    // Do not read the hash again.
+    const verified = this.#requireVerified();
+    const credentials = await this.#current(verified);
+
+    // Not ended here: the key may be the one this very sign-in wrote in another tab, and then the session lives on. One that is over ends
+    // at its next request.
+    if (credentials === undefined) return err({ kind: 'invalid-password' });
     const scope = this.passwordCheckScope();
     const held = await takeGuardPasswordCheck(this.#limiter, scope, idOf(user), this.#guard.names);
 
     if (held !== undefined) return err(held);
-    const credentials = await this.#current();
-    const right = credentials?.passwordHash
+    const right = credentials.passwordHash
       ? await this.#hasher.verify(password, credentials.passwordHash)
       : await this.#hasher.dummyVerify(password);
 
     if (!right) return err({ kind: 'invalid-password' });
     await clearGuardPasswordCheck(this.#limiter, scope, this.#guard.names);
+    // The hash took its time, and callers act on `ok` without a claim of their own: nothing is awaited between this comparison and the
+    // confirmation. Clearing the minute of a right password is harmless even when it is then refused.
+    if (!(await this.#fits(verified))) return err({ kind: 'invalid-password' });
     // A session id leaked before the confirmation must not ride into the window it opens (`throttleKey` stays, so the counts do).
     this.#session.regenerate();
     this.#write('confirmedAt', this.#now());
@@ -970,10 +985,15 @@ export class Auth {
     return this.#guard.fingerprints.sameState(current, credentials);
   }
 
-  async #fits(verified: Credentials): Promise<boolean> {
+  /** The account read afresh while it still is what this request checked its session against: `undefined` once it is gone or has another session key. */
+  async #current(verified: Credentials): Promise<Credentials | undefined> {
     const found = await this.#guard.users().findById(idOf(verified.user) as never);
 
-    return found !== undefined && this.#guard.fingerprints.sameState(found, verified);
+    return found !== undefined && this.#guard.fingerprints.sameState(found, verified) ? found : undefined;
+  }
+
+  async #fits(verified: Credentials): Promise<boolean> {
+    return (await this.#current(verified)) !== undefined;
   }
 
   /**
@@ -1858,12 +1878,6 @@ export class Auth {
 
   #now(): number {
     return Math.floor(this.#clock.now() / 1000);
-  }
-
-  async #current(): Promise<Credentials | undefined> {
-    const user = await this.user();
-
-    return user === undefined ? undefined : this.#guard.users().findById(idOf(user) as never);
   }
 
   /**

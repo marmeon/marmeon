@@ -628,7 +628,7 @@ that holds a session cookie in a variable takes the new one from the response (`
 streams that other tabs of the browser hold end until the tab navigates, and a request that still carries the old cookie (a double
 submit, a parallel `fetch`) is a guest. It answers a
 `Result`: `ok`, or `invalid-password`, or `throttled` ([below](#how-password-checks-are-counted)). For a user without a password it takes as long and answers
-`invalid-password`. A user with a passkey can confirm with it instead:
+`invalid-password`. It also answers `invalid-password`, even for the right password, when the account got a new session key while the request ran, or is gone ([why](#how-password-checks-are-counted)). A user with a passkey can confirm with it instead:
 [`passkeys.confirm()`](passkeys.md#confirming-sudo-mode) notes the time the same way, and a [passwordless sign-in](passkeys.md#passwordless-sign-in)
 counts as a fresh confirmation, since the passkey was proven just now. `attempt()` notes the time as well (for an account with a
 second factor, dated when the password was typed, not when the factor was proven); `signIn()` does not, since nobody proved anything, and it forgets a
@@ -846,7 +846,25 @@ with a typed password, also for the account (twenty an hour across all such sign
 devices", e-mail change and new API token call it, and `TwoFactor` and `Passkeys` call it for their own password checks. A stolen session must not become a way to guess the password, and a passkey-only session
 that uses up the account's count must not lock out the owner, who typed the password to sign in: the account's hourly count never applies to a sign-in made by `attempt()`.
 On top of both, one generous cap holds for every sign-in of the account, typed or not: 100 checks a day. Stolen sessions cannot add up their own limits past it, whatever `AUTH_SESSION_MAX_HOURS` allows. It too answers `throttled` with `account: true`.
-A completed [password reset](passwords.md#resetting-the-password) starts both counts of the account over, the hourly and the daily one: the guesses were at the old password, and every session of the account ended. So choose a new password, not the old one again. The reset does not start the counts of second-factor codes over. A request already running when the reset completes can still make a check.
+A completed [password reset](passwords.md#resetting-the-password) starts both counts of the account over, the hourly and the daily one: the guesses were at the old password, and every session of the account ended. So choose a new password, not the old one again. The reset does not start the counts of second-factor codes over.
+
+A request that was already running when the reset completed cannot check the new password. `checkPassword()` compares the account's session key
+with the one this request checked its session against. When the key has changed, or the account is gone, it answers `invalid-password`, counts
+nothing and hashes nothing. It compares once more after a right password, so a reset that lands while the password is hashed leaves no
+confirmation. This remains:
+
+- A check that had passed the first comparison when the reset was committed can still count into the new day. It is a guess at the old
+  password.
+- A request whose password was accepted before the reset can
+  [finish as the signed-in user](session.md#signing-out-while-requests-run).
+- A check [inside a transaction of yours](#inside-a-transaction-of-your-own) may not see the reset.
+- `takePasswordCheck()` for a secret of your own has no session to compare, so a request from before the reset still counts into the
+  account's hour and day.
+
+The same answer comes when another request of the same browser wrote a new session key while this one ran: it changed the password, signed out
+the other devices, turned an authenticator on, registered a passkey as the account's first second factor or removed a passkey. That session
+stays signed in, and the next try works, with the new password after a change.
+
 When the account's count is what holds a check up, `checkPassword()` answers `throttled` with `account: true`, and the starter kit then says how long to wait, that you can sign out and reset your password instead, and that signing in with the password may be enough, since it passes the hourly count. An empty password is `invalid-password` and counts nothing, since there is nothing to guess.
 
 No method of `Auth` checks a password without counting. `checkPassword()` answers a `Result`, which is an object even for a wrong password: test `.ok`, never its truthiness. `auth.passwordCheckScope()` says whose checks these are (the sign-in's own random key, which a new session id within the sign-in keeps, and whether it began with a typed
@@ -1070,7 +1088,8 @@ What `EmailChange` decides, so that your controllers do not have to:
   minutes. Put the route behind `confirmedSecondFactor()`; the check is repeated in the service, so a route added by hand cannot skip it.
 - **The password, throttled.** `request()` checks the password with `checkPassword()`, so a wrong one is counted like every other
   [password check](#how-password-checks-are-counted) and the `err` is its (`invalid-password`, `throttled`). A passkey alone can confirm
-  sudo mode, and a hijacked session must not take the account over by changing the address and then resetting the password.
+  sudo mode, and a hijacked session must not take the account over by changing the address and then resetting the password. When the account got
+  a new session key before the password was checked (a new password, `AccountSessions.end()`), you get `invalid-password` as well.
 - **The same answer for every address.** With private registration, `request()` stores the change and calls `deliver` in one transaction,
   whether the address is free or belongs to another account, and never asks. If `deliver` throws, nothing is stored. Your mail job
   decides what the owner of a taken address is sent.
@@ -2452,6 +2471,11 @@ seen, also not through a repository bound to it with `using(trx)`, and the call 
 [`SocialAccounts.signIn()`](oauth.md#signing-users-in) takes no claim and throws in the same places for another reason: its check that the
 account still exists and has the address holds only after a commit of its own. Call it before your transaction or after it, too.
 [`SocialAccounts.confirm()`](oauth.md#opening-the-confirmation-window) joins your transaction.
+
+`checkPassword()` works inside your transaction, but at `REPEATABLE READ`, MySQL's default, or `SERIALIZABLE` it may read a snapshot from before
+a password reset. It then checks the old password, never the new one, and accepts a right old one. Call it before your transaction.
+`TwoFactor.disable()`, `Passkeys.remove()` and `Passkeys.release()` check the password with it and do not refuse a transaction: at those
+isolation levels, call them outside one.
 
 ### MySQL
 
