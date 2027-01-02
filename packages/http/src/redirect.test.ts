@@ -2,6 +2,7 @@ import { defineRoutes, Router, type HttpContext } from '@marmeon/router';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { Controller } from './controller.ts';
 import { flashableInput, INTENDED_KEY, isLocalPath, isRedirectResult, RedirectResult } from './redirect.ts';
+import { usedHeap } from './test-helpers/used-heap.ts';
 import type { PageProps } from './view.ts';
 
 const router = new Router().load(
@@ -643,6 +644,162 @@ describe('RedirectResult: the name of the form sent back', () => {
 
     new RedirectResult().back().toResponse(request('POST'), { routes: router, flasher, formName: 'newsletter' });
     expect(records).toEqual([]);
+  });
+});
+
+describe('flashableInput: what a refused form keeps', () => {
+  const MAX = 64 * 1024;
+  const bytes = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).byteLength;
+
+  class Account {
+    name = 'Ada';
+    #secret = 'private';
+    get display(): string {
+      return this.#secret;
+    }
+  }
+
+  const twice = { a: 1 };
+
+  it.each<[string, () => Record<string, unknown>, unknown]>([
+    [
+      'the order of the keys',
+      () => Object.fromEntries(['b', '1000', 'a', '7', '01', '-1', '4294967294', '4294967295', '5000'].map((key) => [key, 0])),
+      Object.fromEntries(['7', '1000', '5000', '4294967294', 'b', 'a', '01', '-1', '4294967295'].map((key) => [key, 0])),
+    ],
+    [
+      'no own __proto__ at any depth',
+      () => JSON.parse('{"__proto__":1,"a":{"__proto__":2,"3":4},"b":[{"__proto__":5}]}') as Record<string, unknown>,
+      { a: { '3': 4 }, b: [{}] },
+    ],
+    [
+      'objects without a prototype as plain ones',
+      () => ({ a: Object.assign(Object.create(null), { '1': 2 }) }),
+      { a: { '1': 2 } },
+    ],
+    [
+      'lists without their holes, undefined and files',
+      // Index 1 is a hole.
+      () => ({ a: Object.assign([1], { 2: undefined, 3: new File(['x'], 'a'), 4: null, 5: [], 6: [[]] }) }),
+      { a: [1, null, [], [[]]] },
+    ],
+    [
+      'no undefined, file or too long field',
+      () => ({ a: undefined, b: new File(['x'], 'b'), c: 'x'.repeat(MAX + 1), d: 1 }),
+      { d: 1 },
+    ],
+    [
+      'what toJSON() answers, cleaned too',
+      () => ({
+        date: new Date(0),
+        url: new URL('http://app.test/'),
+        none: { toJSON: () => undefined },
+        own: { toJSON: () => ({ password: 'x', ok: 1 }) },
+      }),
+      { date: '1970-01-01T00:00:00.000Z', url: 'http://app.test/', own: { ok: 1 } },
+    ],
+    ['no call of toJSON() on the input itself', () => ({ a: 1, toJSON: 'field' }), { a: 1, toJSON: 'field' }],
+    [
+      'Map, Set, RegExp and Blob as empty objects',
+      () => ({ m: new Map([[1, 2]]), s: new Set([1]), r: /a/, b: new Blob(['x']) }),
+      { m: {}, s: {}, r: {}, b: {} },
+    ],
+    ['the own enumerable fields of an instance', () => ({ account: new Account() }), { account: { name: 'Ada' } }],
+    [
+      'an Uint8Array and a String object by index',
+      () => ({ bytes: new Uint8Array([5, 6]), text: new String('ab') }),
+      { bytes: { '0': 5, '1': 6 }, text: { '0': 'a', '1': 'b' } },
+    ],
+    ['no symbol key', () => ({ a: 1, [Symbol('b')]: 2 }), { a: 1 }],
+    ['NaN, -0 and Infinity as they are', () => ({ a: NaN, b: -0, c: Infinity }), { a: NaN, b: -0, c: Infinity }],
+    ['the same object twice', () => ({ a: twice, b: twice }), { a: { a: 1 }, b: { a: 1 } }],
+    ['a nested _back', () => ({ a: { _back: 1, _form: 2 }, _form: 'f' }), { a: { _back: 1, _form: 2 } }],
+  ])('keeps %s', (_name, input, expected) => {
+    const kept = flashableInput(input());
+
+    expect(kept).toStrictEqual(expected);
+    expect(Object.keys(kept)).toEqual(Object.keys(expected as object));
+  });
+
+  it('keeps a function and a symbol as values, reads a getter once and throws on a BigInt', () => {
+    const run = () => 1;
+    const mark = Symbol('mark');
+    let reads = 0;
+    const kept = flashableInput({
+      run,
+      mark,
+      get once() {
+        reads++;
+
+        return 'x';
+      },
+    });
+
+    expect(kept).toEqual({ run, mark, once: 'x' });
+    expect(reads).toBe(1);
+    expect(() => flashableInput({ a: 1n })).toThrow(TypeError);
+  });
+
+  it.each<[string, unknown, number]>([
+    ['numbers', 0, 30_000],
+    ['empty texts', '', 20_000],
+    ['texts of € signs', '€'.repeat(10), 1_900],
+    ['nested objects with numeric keys', { '1': 0 }, 8_000],
+  ])('keeps input of exactly 64 KiB as JSON and none of one byte more: a list of %s', (_name, item, count) => {
+    const list = Array.from({ length: count }, () => item);
+    const pad = MAX - bytes({ list, pad: '' });
+
+    expect(pad).toBeGreaterThanOrEqual(0);
+    const exact = { list, pad: 'x'.repeat(pad) };
+
+    expect(bytes(exact)).toBe(MAX);
+    expect(flashableInput(exact)).toEqual(exact);
+    expect(flashableInput({ list, pad: 'x'.repeat(pad + 1) })).toEqual({});
+  });
+
+  it('does not count what it removes: secrets, a too long text and files', () => {
+    const files = Array.from({ length: 2000 }, () => new File(['x'], 'a'));
+    const kept = flashableInput({
+      token: 'x'.repeat(60_000),
+      big: 'y'.repeat(70_000),
+      files,
+      nested: { api_token: 'x'.repeat(60_000), ok: 'a'.repeat(5_000) },
+      last: 'z'.repeat(60_000),
+    });
+
+    expect(kept).toEqual({ files: [], nested: { ok: 'a'.repeat(5_000) }, last: 'z'.repeat(60_000) });
+  });
+
+  it('stops reading once more than 64 KiB would be kept', () => {
+    let calls = 0;
+    const item = { toJSON: () => (calls++, 0) };
+
+    expect(flashableInput({ rows: Array.from({ length: 200_000 }, () => item) })).toEqual({});
+    expect(calls).toBeLessThanOrEqual(MAX);
+  });
+
+  it('stops reading the keys of an object once more than 64 KiB would be kept', () => {
+    let calls = 0;
+    const item = { toJSON: () => (calls++, 0) };
+
+    expect(flashableInput({ rows: Object.fromEntries(Array.from({ length: 200_000 }, (_, i) => [`k${i}`, item])) })).toEqual({});
+    expect(calls).toBeLessThanOrEqual(MAX);
+  });
+
+  it('does not count the keys of functions, which JSON leaves out', () => {
+    const run = () => 1;
+    const actions = Object.fromEntries(Array.from({ length: 5_000 }, (_, i) => [`action_number_${i}`, run]));
+
+    expect(Object.keys((flashableInput({ actions }).actions ?? {}) as object)).toHaveLength(5_000);
+  });
+
+  it('reserves no room for the indexes the rows do not have', () => {
+    const input = JSON.parse(`{"rows":[${Array(2000).fill('{"1000":0}').join(',')}]}`) as Record<string, unknown>;
+    const before = usedHeap();
+    const kept = flashableInput(input);
+
+    expect(usedHeap() - before).toBeLessThan(4 * 1024 * 1024);
+    expect(kept.rows).toHaveLength(2000);
   });
 });
 

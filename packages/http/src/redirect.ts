@@ -1,4 +1,5 @@
 import { token } from '@marmeon/core';
+import { objectFromEntries } from '@marmeon/core/internal';
 import { localLocation, routeLabel, type LabeledRoute, type RouteLookup } from '@marmeon/router/internal';
 import {
   ownResponse,
@@ -388,11 +389,10 @@ function formPage(value: unknown): string | undefined {
  * without files, at every depth; over 64 KiB as JSON none is kept (`docs/session.md#flash-data`). `redirect().withInput()`, the failed form and `Session.flashInput()` all flash through it.
  */
 export function flashableInput(input: Record<string, unknown>): Record<string, unknown> {
-  const { [BACK_FIELD]: _back, [FORM_NAME_FIELD]: _form, ...rest } = input;
-  const result = stripInput(rest);
+  const result = keptInput(input);
 
   // A form refills from the session, it does not keep documents: over the cap nothing is kept (never a cut-off half that looks valid).
-  return jsonBytes(result) > MAX_FLASHED_INPUT_BYTES ? {} : result;
+  return result === undefined || jsonBytes(result) > MAX_FLASHED_INPUT_BYTES ? {} : result;
 }
 
 /** What the session keeps of one failed request's input, and of its errors, each as UTF-8 JSON. */
@@ -484,7 +484,12 @@ function errorsOf(value: unknown): Record<string, string[]> | undefined {
   return Object.fromEntries(Object.entries(bounded).map(([field, list]) => [field, [...list]]));
 }
 
-function stripInput(input: Record<string, unknown>): Record<string, unknown> {
+/** What is left of `input` to keep, or `undefined` once that is certainly over 64 KiB as JSON: the walk stops there. */
+function keptInput(input: Record<string, unknown>): Record<string, unknown> | undefined {
+  // Taken only for what is kept, and never more than its UTF-8 JSON (commas are not counted): the walk stops only where
+  // measuring the whole result would refuse it too.
+  let room = MAX_FLASHED_INPUT_BYTES;
+
   const clean = (given: unknown): unknown => {
     // What JSON would make of it: a verified upload is nothing — neither its token nor its file go into the session.
     const value =
@@ -492,29 +497,58 @@ function stripInput(input: Record<string, unknown>): Record<string, unknown> {
 
     if (typeof value === 'string') {
       // UTF-16 units undercount UTF-8 JSON (`€` three bytes, a control character six): measure what could be too big.
-      return value.length > MAX_FLASHED_INPUT_BYTES || (value.length > 10_922 && jsonBytes(value) > MAX_FLASHED_INPUT_BYTES)
-        ? undefined
-        : value;
+      if (value.length > MAX_FLASHED_INPUT_BYTES || (value.length > 10_922 && jsonBytes(value) > MAX_FLASHED_INPUT_BYTES))
+        return undefined;
+      room -= value.length + 2;
+
+      return value;
     }
 
-    if (typeof value === 'object' && value !== null && !(value instanceof File)) {
-      if (Array.isArray(value)) return value.map(clean).filter((item) => item !== undefined);
+    if (value instanceof File) return undefined;
+    if (typeof value === 'object' && value !== null)
+      return Array.isArray(value) ? list(value) : fields(value as Record<string, unknown>, false);
+    if (typeof value === 'number' || typeof value === 'boolean' || value === null) room -= 1;
 
-      return stripInput(value as Record<string, unknown>);
-    }
-
-    return value instanceof File ? undefined : value;
+    return value;
   };
-  const kept: [string, unknown][] = [];
 
-  for (const [key, value] of Object.entries(input)) {
-    if (isSensitiveField(key) || key === '_token' || key === '__proto__') continue; // `__proto__` is dropped like the form parser does
-    const cleaned = clean(value);
+  const list = (items: readonly unknown[]): unknown[] => {
+    const kept: unknown[] = [];
 
-    if (cleaned !== undefined) kept.push([key, cleaned]);
-  }
+    room -= 2;
 
-  return Object.fromEntries(kept);
+    for (let index = 0; index < items.length && room >= 0; index++) {
+      const item = clean(items[index]);
+
+      if (item !== undefined) kept.push(item);
+    }
+
+    return kept;
+  };
+
+  const fields = (given: Record<string, unknown>, top: boolean): Record<string, unknown> => {
+    const kept: [string, unknown][] = [];
+
+    room -= 2;
+
+    for (const key of Object.keys(given)) {
+      if (room < 0) break;
+      if (isSensitiveField(key) || key === '_token' || key === '__proto__') continue; // `__proto__` is dropped like the form parser does
+      if (top && (key === BACK_FIELD || key === FORM_NAME_FIELD)) continue;
+      const value = clean(given[key]);
+
+      if (value === undefined) continue;
+      // JSON leaves a function and a symbol out, with their key.
+      if (typeof value !== 'function' && typeof value !== 'symbol') room -= key.length + 3;
+      kept.push([key, value]);
+    }
+
+    return objectFromEntries(kept);
+  };
+
+  const kept = fields(input, true);
+
+  return room < 0 ? undefined : kept;
 }
 
 export function isRedirectResult(value: unknown): value is RedirectResult {

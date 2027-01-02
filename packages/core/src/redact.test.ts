@@ -1,6 +1,8 @@
 import { randomBytes } from 'node:crypto';
+import { getHeapStatistics } from 'node:v8';
 import { describe, expect, it, vi } from 'vitest';
 import { describeError, ENCRYPTED, maskUrlPasswords, MAX_ENTRY_BYTES, REDACTED, Redactor, redactText } from './redact.ts';
+import { usedHeap } from './test-helpers/used-heap.ts';
 
 const HASH = '$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHRzYWx0$aGFzaGhhc2hoYXNoaGFzaGhhc2hoYXNoaGFzaA';
 const SCRYPT = '$scrypt$ln=15,r=8,p=1$c2FsdA$aGFzaA';
@@ -2378,5 +2380,90 @@ describe('a name with brackets', () => {
     }
 
     expect(shown).toEqual([]);
+  });
+});
+
+describe('Redactor: the copies of data with numeric keys', () => {
+  const rows = (): unknown[] => JSON.parse(`[${Array(2000).fill('{"1000":0}').join(',')}]`) as unknown[];
+  const redactor = new Redactor();
+
+  it.each<[string, () => unknown[], (items: unknown[]) => unknown]>([
+    ['value()', rows, (items) => redactor.value({ items: [items.slice(0, 1000), items.slice(1000)] })],
+    ['value() of maps', () => Array.from({ length: 1000 }, () => new Map([[1000, 0]])), (items) => redactor.value(items)],
+    ['log()', rows, (items) => redactor.log({ items })],
+    ['log() of maps', () => Array.from({ length: 2000 }, () => new Map([[1000, 0]])), (items) => redactor.log({ items })],
+    [
+      'fit()',
+      rows,
+      (items) => {
+        const lists = Array.from({ length: 20 }, (_, i) => items.slice(i * 100, (i + 1) * 100));
+
+        return redactor.fit({ lists, long: 'x'.repeat(40_000) }, 40_000);
+      },
+    ],
+  ])('%s reserves no room for the indexes an object does not have', (_name, input, copy) => {
+    const items = input();
+    const before = usedHeap();
+    const copied = copy(items);
+
+    expect(usedHeap() - before).toBeLessThan(4 * 1024 * 1024);
+    expect(JSON.stringify(copied)).toContain('{"1000":0}');
+  });
+
+  it('reads a map without that room either, although it drops what it read', () => {
+    const maps = Array.from({ length: 1000 }, () => new Map([[1000, 0]]));
+    const before = getHeapStatistics().total_allocated_bytes;
+
+    redactor.value(maps);
+
+    // About 4 MB; 28 MB with `Object.fromEntries()`.
+    expect(getHeapStatistics().total_allocated_bytes - before).toBeLessThan(12 * 1024 * 1024);
+  });
+
+  it('copies a map whose keys are no text as Object.fromEntries() names them', () => {
+    const map = new Map<unknown, unknown>([
+      [1000, 'a'],
+      [7, 'b'],
+      [{}, 'c'],
+      [Symbol('s'), 'd'],
+      [null, 'e'],
+      ['7', 'f'],
+      [4294967294, 'g'],
+    ]);
+    const expected = { '7': 'f', '1000': 'a', '4294967294': 'g', '[object Object]': 'c', null: 'e' };
+
+    for (const copy of [redactor.value(map), redactor.log({ map }).map]) {
+      expect(copy).toStrictEqual(expected);
+      expect(Object.keys(copy as object)).toEqual(Object.keys(expected));
+    }
+  });
+
+  it('copies a map with a key that becomes a symbol, which has no text', () => {
+    const map = new Map<unknown, unknown>([
+      [Object(Symbol('s')), 1],
+      ['1000', 2],
+    ]);
+
+    expect(redactor.value(map)).toEqual({ '1000': 2 });
+    expect(redactor.log({ map, other: 1 })).toEqual({ map: { '1000': 2 }, other: 1 });
+  });
+
+  it('keeps the order of the keys, and a __proto__ as the prototype it became', () => {
+    const keys = ['b', '1000', 'password', '7', '01', '-1', '4294967294', '4294967295', '5000'];
+    const entries = keys.map((key): [string, unknown] => [key, 0]);
+    const expected = Object.keys(Object.fromEntries(entries));
+    const data = Object.fromEntries(entries);
+
+    for (const copy of [redactor.value(data), redactor.log(data)]) {
+      expect(Object.keys(copy as object)).toEqual(expected);
+      expect(copy).toMatchObject({ password: REDACTED, '1000': 0 });
+    }
+
+    const sent = JSON.parse('{"__proto__":{"a":1},"3":2}') as Record<string, unknown>;
+
+    for (const copy of [redactor.value(sent), redactor.log(sent)]) {
+      expect(Object.keys(copy as object)).toEqual(['3']);
+      expect(Object.getPrototypeOf(copy)).toEqual({ a: 1 });
+    }
   });
 });

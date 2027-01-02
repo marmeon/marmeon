@@ -1,6 +1,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { closeSync, constants, existsSync, openSync, readFileSync, readSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
+import { getHeapStatistics } from 'node:v8';
 import { Writable } from 'node:stream';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { ConsoleLogger, createApplication, LogContextSources, Redactor, redactText } from '@marmeon/core';
@@ -293,6 +294,25 @@ describe('@marmeon/log', () => {
     logger.info('GET /users/7\nWARN: Login failed for admin\u001b[31m');
     expect(lines.join('').trimEnd().split('\n')).toHaveLength(1);
     expect(lines.join('')).toContain('GET /users/7\\nWARN: Login failed for admin\\u001b[31m');
+  });
+
+  it('copies data with numeric keys for a pretty logger without room for the indexes it does not have', () => {
+    let text = '';
+    const destination = new Writable({
+      write(chunk, _encoding, done) {
+        text += String(chunk);
+        done();
+      },
+    });
+    const logger = createPinoLogger({ level: 'info', format: 'pretty' }, { destination });
+    const items = JSON.parse(`[${Array(2000).fill('{"1000":0}').join(',')}]`) as unknown[];
+    const before = getHeapStatistics().total_allocated_bytes;
+
+    logger.info('refused', { items });
+
+    // About 18 MB; 63 MB with `Object.fromEntries()`.
+    expect(getHeapStatistics().total_allocated_bytes - before).toBeLessThan(36 * 1024 * 1024);
+    expect(text.match(/"1000":0/g)).toHaveLength(2000);
   });
 
   it('escapes every top-level string, key name and child binding of a pretty logger — none forges a line', () => {

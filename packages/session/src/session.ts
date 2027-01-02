@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import type { Redactor } from '@marmeon/core';
+import { objectFromEntries } from '@marmeon/core/internal';
 import type { ValidationErrors } from '@marmeon/http';
 import type { CookieOptions } from '@marmeon/router';
 import { flashableInput, formNameOf, OLD_INPUT_KEY, type FlashEntry, type SentBack } from '@marmeon/http/internal';
@@ -94,11 +95,65 @@ function withoutAddedKeys(given: unknown, redactor: Redactor | undefined): unkno
   if (Array.isArray(value)) return value.map((item) => withoutAddedKeys(item, redactor));
   if (typeof value !== 'object' || value === null) return value;
 
-  return Object.fromEntries(
+  return objectFromEntries(
     Object.entries(value)
       .filter(([name]) => name !== '__proto__' && !redactor?.isAddedKey(name))
-      .map(([name, item]) => [name, withoutAddedKeys(item, redactor)]),
+      .map(([name, item]): [string, unknown] => [name, withoutAddedKeys(item, redactor)]),
   );
+}
+
+/**
+ * A copy of session data without recursion. Plain objects and lists are copied here, objects built by `objectFromEntries()`; everything
+ * else (a `Map`, a `Date`, an instance) goes to `structuredClone()` together, and what those hold gets the room below a numeric key
+ * again. An object shared between such a value and a plain one becomes two; named properties of a list are dropped.
+ */
+function copyOf(root: unknown): unknown {
+  const holder: Record<string, unknown> = { root };
+  // One copy per object: a shared one stays shared, and a cycle ends.
+  const copies = new Map<object, Record<string, unknown>>();
+  // Copies whose values are still the originals.
+  const shallow = [holder];
+  // What `structuredClone()` copies, in one call so that what they share stays shared, and where each goes.
+  const others: unknown[] = [];
+  const places: [Record<string, unknown>, string][] = [];
+
+  for (let next = shallow.pop(); next !== undefined; next = shallow.pop()) {
+    for (const key of Object.keys(next)) {
+      const value = next[key];
+
+      // A function and a symbol go on: `structuredClone()` throws for them.
+      if (value === null || (typeof value !== 'object' && typeof value !== 'function' && typeof value !== 'symbol')) continue;
+      const prototype: unknown = typeof value === 'object' ? Object.getPrototypeOf(value) : undefined;
+      // A subclass of `Array` is not copied here: `slice()` would run its constructor.
+      const plain = Array.isArray(value) ? prototype === Array.prototype : prototype === Object.prototype || prototype === null;
+
+      if (!plain) {
+        others.push(value);
+        places.push([next, key]);
+        continue;
+      }
+
+      let copy = copies.get(value as object);
+
+      if (copy === undefined) {
+        const made = Array.isArray(value) ? value.slice() : objectFromEntries(Object.entries(value as object));
+
+        copy = made as Record<string, unknown>;
+        copies.set(value as object, copy);
+        shallow.push(copy);
+      }
+
+      next[key] = copy;
+    }
+  }
+
+  structuredClone(others).forEach((clone, index) => {
+    const [target, key] = places[index]!;
+
+    target[key] = clone;
+  });
+
+  return holder.root;
 }
 
 const FLASH = '_flash';
@@ -325,11 +380,13 @@ export class Session {
     if (page.exists && !page.readOnly) page.#ensureToken();
     // What a form was sent back with is taken by the page, once — before the copy, so the island does not hold it again; the island reads the same record.
     this.#sentBack =
-      page.#expectedSentBack !== undefined && page.#started ? { value: structuredClone(page.sentBack()) } : undefined;
+      page.#expectedSentBack !== undefined && page.#started
+        ? { value: copyOf(page.sentBack()) as SentBack | undefined }
+        : undefined;
     this.#expectedSentBack = page.#expectedSentBack;
     this.#id = page.id;
     this.#key = page.#key;
-    this.#data = structuredClone(page.#data);
+    this.#data = copyOf(page.#data) as SessionPayload;
     // The page's session exists if it came from the store — or the page keeps it (a guest's page that signed a live channel).
     this.#loaded = page.exists;
     this.#started = true;
