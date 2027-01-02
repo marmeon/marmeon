@@ -97,7 +97,7 @@ export class PruneUploadsCommand {
     }
 
     const { pruned, waiting, failed, error, elsewhere, orphans } = await this.#uploads.prune(this.#clock.now() - hours * HOUR);
-    // What a disk threw may quote its URL or key, so the app's redactor masks it.
+    // What a disk threw may quote its URL or an access key, so the app's redactor masks it.
     const reasonOf = (thrown: unknown): string => maskedFor(this.#app, messageOf(thrown));
 
     output.success(`Pruned ${pruned} temporary ${pruned === 1 ? 'upload' : 'uploads'}.`);

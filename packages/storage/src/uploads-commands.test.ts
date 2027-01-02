@@ -109,6 +109,12 @@ describe('uploads:prune with a disk whose error quotes a secret', () => {
     ]);
   });
 
+  it('names an error without a string form', async () => {
+    expect(await prune({ failed: 1, error: Object.create(null) })).toEqual([
+      '✗ 1 temporary upload keeps its row: its file could not be deleted (an error). The next uploads:prune tries again.',
+    ]);
+  });
+
   it('masks it for a file without a row it could not delete', async () => {
     expect(await prune({ orphans: { ...clean, failed: 1, error: thrown } })).toEqual([
       `✗ 1 file without a row stays on the uploads disk: its age could not be read or it could not be deleted (${masked}). The next uploads:prune tries again.`,
