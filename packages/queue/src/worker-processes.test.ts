@@ -691,6 +691,37 @@ describe.each(processKinds)('queue:work processes on %s', (kind) => {
   );
 });
 
+// A worker that runs normally and then ends through an error nobody handles. The output is the same on every driver.
+describe('queue:work and an error nobody handles', () => {
+  it.each([
+    ['rejection', '✗ Unhandled rejection, the process ends:'],
+    ['exception', '✗ Uncaught exception, the process ends:'],
+  ])('queue:work masks an unhandled %s and ends with 1', { timeout: 60_000 }, async (kind, line) => {
+    await withFixture('sqlite', async (fixture) => {
+      const preload = new URL('../../cli/src/__fixtures__/crash-preload.mjs', import.meta.url).href;
+      const worker = fixture.worker(['--sleep=0.01'], {
+        NODE_OPTIONS: `--import ${preload}`,
+        CRASH: kind,
+        CRASH_ON: 'Processing jobs of the',
+      });
+
+      expect(await worker.exited(20_000)).toBe(1);
+      // The exit can come before the last of the output is read.
+      await worker.waitFor(/^Node\.js v/);
+      expect(worker.lines).toContain(line);
+      const output = worker.lines.join('\n');
+
+      // Joined as the preload joins them.
+      expect(output).not.toContain(['ROW', 'MARKER'].join(''));
+      expect(output).not.toContain(['CAUSE', 'PASSWORD'].join(''));
+      expect(output).toContain('duplicate key value violates unique constraint "users_email"');
+      expect(output).toContain('"detail":"[redacted]"');
+      expect(output).toContain('"password":"[redacted]"');
+      expect(output).toContain('Caused by: ');
+    });
+  });
+});
+
 describe.runIf(Boolean(REDIS_URL))('queue:work --block on redis', () => {
   it(
     'takes a pushed job at once although --sleep is 30 seconds, and ends on SIGTERM while it waits',

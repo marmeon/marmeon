@@ -33,4 +33,9 @@ describe('the entry points of the CLI', () => {
     expect(main).toHaveProperty('run');
     expect(cli).not.toHaveProperty('run');
   });
+
+  it('gives the launcher its entry: ./main masks the error that ends a process', () => {
+    expect(main).toHaveProperty('maskFatalErrors');
+    expect(cli).not.toHaveProperty('maskFatalErrors');
+  });
 });

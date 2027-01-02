@@ -964,13 +964,15 @@ function fullDescription(error: unknown, redactor: Redactor): string {
   for (let depth = 0; current instanceof Error && depth < 5; depth++) {
     const own = Object.fromEntries(Object.entries(current).filter(([key]) => key !== 'cause'));
     // The error's own `code` (`EAUTH`, `23505`) says what failed and stays, unlike a `code` in a log context or in text: it
-    // passes the masking of the whole text as a placeholder.
+    // passes the masking of the whole text as a placeholder. A string is masked by itself: it may hold a URL or a key all the same.
     const shown = redactor.log(own);
 
     if (typeof own.code === 'string' || typeof own.code === 'number') {
+      const code = typeof own.code === 'string' ? truncate(redactor.text(own.code)) : own.code;
+
       delete shown.code;
       shown[`@@code-${nonce}-${depth}@@`] = '@@';
-      codes.set(`"@@code-${nonce}-${depth}@@":"@@"`, `"code":${JSON.stringify(own.code)}`);
+      codes.set(`"@@code-${nonce}-${depth}@@":"@@"`, `"code":${JSON.stringify(code)}`);
     }
 
     const properties = Object.keys(own).length > 0 ? `\n${safeJson(shown)}` : '';
