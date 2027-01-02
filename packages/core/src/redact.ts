@@ -38,6 +38,40 @@ const MAX_DEPTH = 6;
 const MAX_CAUSES = 5;
 /** Written for a value whose `toJSON` cannot be run. A constant, never the error: its message may quote the value. */
 const UNSERIALIZABLE = '[unserializable]';
+/** Written where {@link Redactor.log} leaves a value out: too deep, or past what one call writes. */
+const CUT = '[…]';
+// How many values one call of `Redactor.log` writes: 1,000 rows of 18 fields fit, objects that refer to each other many times do not.
+const MAX_VALUES = 20_000;
+// What each error a message and stack name (an error and its causes) takes of them: a stack is much longer than a field.
+const ERROR_VALUES = 20;
+// How many errors directly in the context are written with no room left: the logged error must not get lost, but a context may
+// hold thousands of them (errors by id).
+const SPARE_ERRORS = 10;
+
+/** How many values a call of `Redactor.log` still writes. Per call: a `toJSON` of the app may log while the call runs. */
+interface Budget {
+  left: number;
+  spareErrors: number;
+}
+
+/** The first items of `list` that `budget` has room for, taken from it; `more` says that the list holds others. */
+function take<T>(list: Iterable<T>, budget: Budget): { items: T[]; more: boolean } {
+  const items: T[] = [];
+  let more = false;
+
+  for (const item of list) {
+    if (items.length === budget.left) {
+      more = true;
+      break;
+    }
+
+    items.push(item);
+  }
+
+  budget.left -= items.length;
+
+  return { items, more };
+}
 
 // What follows a name, for the core's own names and the ones an app adds alike (one source, so the two cannot drift apart): the
 // separator (`=`, `: `, `":` of JSON, `': ` of `util.inspect`) and the value. A value in quotes goes to its closing quote of the
@@ -452,6 +486,7 @@ export class Redactor {
    *
    * - **by key**, at any depth: the values of sensitive keys ({@link isSensitive}: the core's list and the added names) replaced,
    *   also inside lists, maps and sets; deeper than six levels, a value is written as `[…]`;
+   * - **20,000 values** at most in one call, the rest as `[…]`; see docs/logging.md#keeping-secrets-out-of-the-log for what stays;
    * - **errors under any key** as `{ type, message, stack, …own fields }` — the message and stack name the causes
    *   (`: cause`, `caused by: …`), are masked as text ({@link text}) and their own fields are redacted by key; an aggregate
    *   error's errors go to `aggregateErrors`; a string there or as a cause is masked as text like a message;
@@ -463,18 +498,43 @@ export class Redactor {
    * - the `detail`, `where` and `internalQuery` of a **Postgres error** or a copy of one, which quote values, replaced.
    */
   log(context: Readonly<Record<string, unknown>>): Record<string, unknown> {
-    return this.#logObject(context, 0);
+    return this.#logObject(context, 0, { left: MAX_VALUES, spareErrors: SPARE_ERRORS });
   }
 
-  #logObject(context: Readonly<Record<string, unknown>>, depth: number): Record<string, unknown> {
+  #logObject(context: Readonly<Record<string, unknown>>, depth: number, budget: Budget): Record<string, unknown> {
+    const entries = Object.entries(context)
+      .filter(([key, value]) => !isOwnToJSON(key, value))
+      .map(([key, value]) => ({ key, value, hidden: this.isSensitive(key) || quotesRow(context, key, value) }));
+    // All places of this level are taken before anything is walked. Errors come first, so that they are among the chosen when
+    // there are too many keys, and no large value beside one takes the room for its own fields. A hidden value is not looked
+    // at: `instanceof` throws on a revoked proxy.
+    const isError = (entry: (typeof entries)[number]): number => Number(!entry.hidden && entry.value instanceof Error);
+    const chosen = take(
+      entries.toSorted((a, b) => isError(b) - isError(a)),
+      budget,
+    );
+    const written = new Map<string, unknown>();
     const out: Record<string, unknown> = {};
 
-    for (const [key, value] of Object.entries(context)) {
-      if (isOwnToJSON(key, value)) continue;
-      out[key] = this.isSensitive(key) || quotesRow(context, key, value) ? REDACTED : this.#logValue(value, depth, key);
-    }
+    for (const { key, value, hidden } of chosen.items)
+      written.set(key, hidden ? REDACTED : this.#logValue(value, depth, budget, key));
+
+    for (const { key } of entries) if (written.has(key)) out[key] = written.get(key);
+    if (chosen.more) out[CUT] = CUT;
 
     return out;
+  }
+
+  /** The items of a list, each as `show` writes it; those without room in `budget` as one `[…]`. */
+  #logList(list: Iterable<unknown>, budget: Budget, show: (item: unknown, key: string) => unknown): unknown {
+    if (budget.left === 0) return CUT;
+    // All of the room is taken before the first item is walked: what hangs below one item costs no later item its place.
+    const { items, more } = take(list, budget);
+    const shown = items.map((item, index) => show(item, String(index)));
+
+    if (more) shown.push(CUT);
+
+    return shown;
   }
 
   /**
@@ -498,7 +558,7 @@ export class Redactor {
    * A value inside a log context (`depth`: the level of the object holding it; `key`: what `JSON.stringify` would give its
    * `toJSON`; `converted`: it is what a `toJSON` returned, whose own one JSON does not run again).
    */
-  #logValue(value: unknown, depth: number, key = '', converted = false): unknown {
+  #logValue(value: unknown, depth: number, budget: Budget, key = '', converted = false): unknown {
     // A URL-shaped string under a harmless key (`{ target: 'postgres://u:p@h/db?password=x' }`) is masked like text.
     // The patterns of the app reach every string; the core's own only a URL.
     if (typeof value === 'string')
@@ -508,11 +568,25 @@ export class Redactor {
 
     if (value === null || (typeof value !== 'object' && !callable)) return value;
     if (!callable) {
-      if (depth >= MAX_DEPTH) return '[…]';
-      if (value instanceof Error) return this.#logError(value, depth + 1, new Set());
+      if (depth >= MAX_DEPTH) return CUT;
+      // An error directly in the context gets its type, message and stack with no room left too, the first few of them.
+      if (value instanceof Error)
+        return budget.left > 0 || (depth === 0 && budget.spareErrors-- > 0)
+          ? this.#logError(value, depth + 1, budget, new Set())
+          : CUT;
       if (Array.isArray(value) || value instanceof Set)
-        return [...(value as Iterable<unknown>)].map((item, index) => this.#logValue(item, depth + 1, String(index)));
-      if (value instanceof Map) return this.#logObject(Object.fromEntries(value), depth + 1);
+        return this.#logList(value as Iterable<unknown>, budget, (item, index) => this.#logValue(item, depth + 1, budget, index));
+      if (value instanceof Map) {
+        if (budget.left === 0) return CUT;
+        // Read whole: whether a field is hidden depends on the others (a Postgres error's `routine`).
+        const fields = Object.fromEntries(value);
+
+        // Entries whose keys become the same text (`[object Object]`) were read too, each time something refers to the map.
+        budget.left = Math.max(0, budget.left - (value.size - Object.keys(fields).length));
+
+        return this.#logObject(fields, depth + 1, budget);
+      }
+
       // A URL is text with a query (`?token=…`) and a path (`/reset-password/<token>`): masked like text, never written as it is.
       if (value instanceof URL) return this.text(String(value));
       if (value instanceof URLSearchParams) return this.queryText(String(value));
@@ -526,7 +600,7 @@ export class Redactor {
 
         // Run once, here: what it returns is redacted, and a throw costs this value alone.
         if (typeof toJSON === 'function')
-          return callable && depth >= MAX_DEPTH ? '[…]' : this.#logValue(toJSON.call(value, key), depth, key, true);
+          return callable && depth >= MAX_DEPTH ? CUT : this.#logValue(toJSON.call(value, key), depth, budget, key, true);
       } catch {
         return UNSERIALIZABLE;
       }
@@ -538,15 +612,15 @@ export class Redactor {
     // JSON writes a boxed primitive as its primitive and raw JSON as its text, neither by its fields.
     const primitive = unboxed(value);
 
-    if (primitive !== undefined) return this.#logValue(primitive, depth);
+    if (primitive !== undefined) return this.#logValue(primitive, depth, budget);
     // A string in raw JSON may be a URL with a password: it passes the rules for strings.
-    if (isRawJSON(value)) return value.rawJSON.startsWith('"') ? this.#logValue(JSON.parse(value.rawJSON), depth) : value;
+    if (isRawJSON(value)) return value.rawJSON.startsWith('"') ? this.#logValue(JSON.parse(value.rawJSON), depth, budget) : value;
 
-    return this.#logObject(value as Record<string, unknown>, depth + 1);
+    return budget.left === 0 ? CUT : this.#logObject(value as Record<string, unknown>, depth + 1, budget);
   }
 
   /** An error as a logger writes it: its type, message and stack with the causes', masked; its own fields redacted by key. */
-  #logError(error: Error, depth: number, seen: Set<Error>): Record<string, unknown> {
+  #logError(error: Error, depth: number, budget: Budget, seen: Set<Error>): Record<string, unknown> {
     seen.add(error);
     const causes: Error[] = [];
 
@@ -565,10 +639,10 @@ export class Redactor {
     };
     const nested = (value: unknown, key: string): unknown =>
       value instanceof Error
-        ? seen.has(value) || depth >= MAX_DEPTH
-          ? '[…]'
-          : this.#logError(value, depth + 1, seen)
-        : this.#logValue(value, depth, key);
+        ? seen.has(value) || depth >= MAX_DEPTH || budget.left === 0
+          ? CUT
+          : this.#logError(value, depth + 1, budget, seen)
+        : this.#logValue(value, depth, budget, key);
     // Where an error's message sits (a cause, an aggregate's item), a string is a message too: masked as text, not only when it is a URL.
     const asMessage = (value: unknown, key: string): unknown => {
       // Also a string that a `toJSON` returns.
@@ -578,14 +652,28 @@ export class Redactor {
     };
     const errors = (error as { errors?: unknown }).errors;
 
-    if (Array.isArray(errors)) out.aggregateErrors = errors.map((item, index) => asMessage(item, String(index)));
+    budget.left = Math.max(0, budget.left - ERROR_VALUES * (causes.length + 1));
+    // The error's own fields (`code`, `constraint`) take their room before the errors of an aggregate and the cause are walked.
+    const fields = take(
+      Object.entries(error).filter(
+        ([key, value]) =>
+          !(
+            key in out ||
+            key === 'cause' ||
+            (Array.isArray(errors) && (key === 'errors' || key === 'aggregateErrors')) ||
+            isOwnToJSON(key, value)
+          ),
+      ),
+      budget,
+    );
+
+    if (Array.isArray(errors)) out.aggregateErrors = this.#logList(errors, budget, asMessage);
     // A cause that is no error is not in the message: written as a field.
     if (error.cause !== undefined && !(error.cause instanceof Error))
       out.cause = this.isSensitive('cause') ? REDACTED : asMessage(error.cause, 'cause');
-    for (const [key, value] of Object.entries(error)) {
-      if (key in out || key === 'cause' || (key === 'errors' && Array.isArray(errors)) || isOwnToJSON(key, value)) continue;
+    for (const [key, value] of fields.items)
       out[key] = this.#isSensitiveField(key, value) || quotesRow(error, key, value) ? REDACTED : nested(value, key);
-    }
+    if (fields.more) out[CUT] = CUT;
 
     return out;
   }

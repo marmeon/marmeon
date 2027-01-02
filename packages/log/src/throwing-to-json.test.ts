@@ -1,5 +1,6 @@
 import { Writable } from 'node:stream';
-import { ConsoleLogger, type Logger } from '@marmeon/core';
+import { ConsoleLogger, createApplication, LogContextSources, type Logger } from '@marmeon/core';
+import { runWithRequest } from '@marmeon/core/internal';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createPinoLogger } from './index.ts';
 
@@ -13,7 +14,10 @@ const bad = {
 };
 
 /** What each of the two loggers wrote for `write`: its one line and the data on it. */
-function written(write: (logger: Logger) => void): { line: string; data: Record<string, unknown> }[] {
+function written(
+  write: (logger: Logger) => void,
+  app?: Awaited<ReturnType<typeof createApplication>>,
+): { line: string; data: Record<string, unknown> }[] {
   const raw: string[] = [];
   const destination = new Writable({
     write(chunk, _encoding, done) {
@@ -22,12 +26,12 @@ function written(write: (logger: Logger) => void): { line: string; data: Record<
     },
   });
 
-  write(createPinoLogger({ level: 'info', format: 'json' }, { destination }));
+  write(createPinoLogger({ level: 'info', format: 'json' }, { destination, app }));
   const printed: string[] = [];
   const spy = vi.spyOn(console, 'error').mockImplementation((...line: unknown[]) => void printed.push(line.join(' ')));
 
   onTestFinished(() => spy.mockRestore());
-  write(new ConsoleLogger());
+  write(new ConsoleLogger({}, app));
   spy.mockRestore();
   expect(raw).toHaveLength(1);
   expect(printed).toHaveLength(1);
@@ -126,5 +130,41 @@ describe('a value whose toJSON throws, in both loggers', () => {
     // One line of each of the two loggers.
     expect(toJSON).toHaveBeenCalledTimes(2);
     expect(self).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('a value that refers to itself many times, in both loggers', () => {
+  it('leaves the request, the bindings, the message and the head of the error on a bounded line', async () => {
+    const all: Record<string, unknown>[] = [];
+
+    for (let id = 0; id < 100; id++) all.push({ id, near: all });
+    // More than one limit holds, in the bindings and in a source: each part of the line has a limit of its own.
+    const large = () => Array<number>(30_000).fill(0);
+    const app = await createApplication({ root: import.meta.dirname, discover: false }, { env: {} });
+
+    app.container.make(LogContextSources).add(() => ({ spans: large() }));
+    const lines = written(
+      (logger) =>
+        runWithRequest({ requestId: 'req-1' }, () =>
+          logger
+            .child({ channel: 'billing', history: large() })
+            .error('charge refused', { graph: all, error: new RangeError('refused'), userId: 7 }),
+        ),
+      app,
+    );
+
+    for (const { line, data } of lines) {
+      expect(line.length).toBeLessThan(4 * 1024 * 1024);
+      expect(line).toContain('charge refused');
+      expect(data).toMatchObject({
+        requestId: 'req-1',
+        channel: 'billing',
+        userId: 7,
+        history: expect.any(Array),
+        spans: expect.any(Array),
+        error: { type: 'RangeError', message: 'refused', stack: expect.stringContaining('RangeError: refused') },
+      });
+      expect(line).toContain('[…]');
+    }
   });
 });
