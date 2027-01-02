@@ -12,6 +12,8 @@ export {
 } from './reauthentication.ts';
 export { onAccountForgotten } from './forget-hooks.ts';
 export { onPasswordReset } from './reset-hooks.ts';
+/** The app's passkey store, the one `Passkeys.signIn()` reads; unbound without `PasskeyServiceProvider`. */
+export { APP_PASSKEY_STORE, type AppPasskeys } from './app-guard-context.ts';
 export { idOf } from './user.ts';
 /**
  * How a package that stores something for the signed-in account claims it: inside one transaction, `await auth[CLAIM_ACCOUNT]()` first

@@ -648,9 +648,15 @@ tokens, as a sign-in does.
 
 `unlink()` answers `Result<void, SocialUnlinkError>`. Besides `signed-out` and `confirmation-required`, it answers `not-found` when the
 user has no account at that provider, and `last-method` when it would be the last way in. The account goes only if the user still has
-a password, a passkey (`TwoFactorState` must know passkeys: without a bound source no passkey counts) or an account at a provider that is
+a password, a passkey that is not [suspended](passkeys.md#counter-and-cloned-keys) or an account at a provider that is
 active. An account at a provider that is not active, or that the app no longer registers, is no way in. Nothing is deleted when the
 answer is `last-method`.
+
+A passkey counts only when `TwoFactorState` knows passkeys: without a bound source no passkey counts. Where you register
+`PasskeyServiceProvider`, only a passkey in its store that is not suspended counts; one that your own `TwoFactorState` keeps elsewhere
+does not. Without the provider, every passkey that the bound `TwoFactorState`
+reports counts, whether or not it still signs in: one of your own state, and one of a `PasskeyStore` you left in `combineFactors()`. A stored
+passkey whose [key the sign-in no longer accepts](passkeys.md#managing-passkeys) counts as well, since nothing marks it as suspended.
 
 The summary of each account carries `canConfirm`: `true` for an active [`oidc()`](#openid-connect-providers) provider, the only kind that can be
 offered for a [confirmation](#opening-the-confirmation-window); a provider that sends no `auth_time` still fails it. An account without a password
@@ -891,8 +897,9 @@ UPDATE social_accounts SET access_token = NULL, refresh_token = NULL, token_expi
 `remove(userId, provider, otherMethod)` unlinks an account in one transaction that locks the user's rows. It resolves with the removed
 account, with `not-found` when the user has none at the provider, or with `last-method` (changing nothing) when `otherMethod` says no. It
 always asks `otherMethod(remaining)`, with the user's remaining accounts, so the caller decides what counts as a way in: a password, a
-passkey, or an account at a provider that is still active. A passkey removed at the same moment is outside that lock; the
-[password reset](passwords.md) remains the way back in.
+passkey, or an account at a provider that is still active. Your `otherMethod` has to leave suspended passkeys out
+(`PasskeyStore.forUser()`, `suspendedAt === null`), because `factors()` counts them. A passkey removed or suspended at the same
+moment is outside that lock; the [password reset](passwords.md) remains the way back in.
 Two unlinks of one user at once queue behind each other on every driver, and the second decides on what the first left: `not-found` when the first took the same account, `last-method` only when `otherMethod` says no for the accounts that remain. The locked rows are only that user's; on MySQL the lock also holds the index gap next to them, so a link of another user that sorts there waits until the unlink ends.
 
 Every read and delete by user checks the user of the rows the database matched, on every driver: `'05'` is not user 5, and a call with a form that
@@ -919,7 +926,8 @@ The store checks its table on first use, before the first statement that writes 
 Inside a transaction of your own, `find()` (which the confirmation uses) locks the account's row (`FOR UPDATE`, since the account is usually
 written next), and `tokens()` takes a share lock, so an unlink that committed after the transaction's first read is seen even at MySQL's
 repeatable-read level. A link that committed after it is not seen by `find()`, and a following `create()` answers `taken`. What `unlink()`
-reads there from your `UserProvider` and the passkeys, to look for another way in, is the snapshot of that transaction. `signIn()` and `link()` refuse to run inside one.
+reads there from your `UserProvider` and the passkeys, to look for another way in, is the snapshot of that transaction. A passkey
+suspended after that snapshot still counts there, so call `unlink()` outside a transaction of your own. `signIn()` and `link()` refuse to run inside one.
 On MySQL, two parallel `create()` of an account whose row was deleted, or whose insert was rolled back, a moment ago can meet in a deadlock error, and so can
 `create()` and an unlink of the same account (when a unique violation does not name `provider_id`, `create()` reads the account under a lock). The claim of
 `link()` and a `create()` outside any transaction run again, up to three times in all, when InnoDB picks them as the victim: they write only the database. The sign-in's own

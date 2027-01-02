@@ -16,15 +16,20 @@ import { SignInThrottle } from './sign-in-throttle.ts';
 import { AccessTokenStore } from './tokens.ts';
 import { SecondFactorPasskeys, TwoFactorState } from './two-factor/state.ts';
 import { TwoFactorStore } from './two-factor/store.ts';
-import { UserProvider } from './user.ts';
+import { UserProvider, type AuthUserId } from './user.ts';
+
+/** What another package reads of the app's passkeys. Structural: the main entry may not import `PasskeyStore`, even for a type. @internal */
+export interface AppPasskeys {
+  forUser(userId: AuthUserId): Promise<readonly { readonly suspendedAt: Date | null }[]>;
+}
 
 /**
- * Where `PasskeyServiceProvider` hands the app's `PasskeyStore` to the app guard. A token of its own, because the main entry may not
+ * Where `PasskeyServiceProvider` hands the app's `PasskeyStore` to the app guard, and to a package that asks about the app's passkeys. A token of its own, because the main entry may not
  * import the store (the passkeys subpath stays out of it, even for a type); without the provider nothing is bound and the guard has no passkeys.
  *
  * @internal
  */
-export const APP_PASSKEY_STORE = token<object>('AppPasskeyStore');
+export const APP_PASSKEY_STORE = token<AppPasskeys>('AppPasskeyStore');
 
 /**
  * The app's guard: every part is the service the container holds under the framework's own token, looked up on first use, so a binding

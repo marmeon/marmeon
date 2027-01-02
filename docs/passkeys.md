@@ -274,6 +274,7 @@ the password and another factor. Its API tokens stay, so an integration does not
 counter gave it away, so the owner's mail tells them to check and revoke their API tokens. Inside your own database transaction the event comes first and the sessions end once the outermost transaction is over,
 whether it committed or rolled back. A rollback of the transaction or savepoint the sign-in ran in, or of one around it (a returned `err` rolls back too), also takes the suspension back, so it is written again
 before the sessions end: the copy was seen all the same. A response that fails for any other reason, such as a bad signature, ends nothing. A suspended passkey signs nobody in, neither on its own nor as a second factor, and the list shows it as suspended.
+The account still counts as having a second factor, so the password alone does not sign it in. [`SocialAccounts.unlink()`](oauth.md#linking-and-unlinking) does not count a suspended passkey as a way in.
 Only its owner can lift that: `release()` and `remove()` of a suspended passkey need the password typed now, so someone who holds a stolen
 session cannot tidy the evidence away. Synchronised passkeys report 0 every time, which is allowed. The new count is written with a conditional `UPDATE`, so two
 sign-ins with one count cannot both succeed. The challenge makes a replay of a response impossible in the first place.

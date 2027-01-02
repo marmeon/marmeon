@@ -342,11 +342,11 @@ export class SocialAccountStore {
   /**
    * Unlinks the user's account at `provider`: `not-found` when there is none, `last-method` when `otherMethod` says the user could not
    * sign in without it. `otherMethod` is always asked, inside the transaction after the account is deleted, with the user's remaining
-   * accounts (none when it was the last one), so the caller decides what counts as a way in: a password, a passkey, an account at a
-   * provider that is still active. `false` rolls the delete back; so does an `otherMethod` that throws.
+   * accounts (none when it was the last one), so the caller decides what counts as a way in: a password, a passkey that is not
+   * suspended (`TwoFactorState.factors()` counts a suspended one too), an account at a provider that is still active. `false` rolls the delete back; so does an `otherMethod` that throws.
    *
    * The user's rows are locked first, so two removals at once cannot both see another account still there. `otherMethod` reads a password
-   * or a passkey outside that lock: removing a passkey at the same moment is a limit, and the password reset remains the way back in. Throws an
+   * or a passkey outside that lock: removing or suspending a passkey at the same moment is a limit, and the password reset remains the way back in. Throws an
    * `OAuthSetupError` (A10), and deletes nothing, when `userId` is not in the form the users table stores it and the database still matches it to the user's rows (docs/oauth.md#storing-tokens).
    */
   async remove(

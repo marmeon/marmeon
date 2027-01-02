@@ -8,6 +8,7 @@ import {
   idOf,
   refuseInTransaction,
   SIGN_IN_WHILE,
+  type AppPasskeys,
   type Reauthenticator,
 } from '@marmeon/auth/internal';
 import { err, EventDispatcher, ok, type Clock, type Logger, type Result } from '@marmeon/core';
@@ -168,6 +169,7 @@ export class SocialAccounts {
   readonly #clock: Clock;
   readonly #logger: Logger;
   readonly #reauthenticator: Reauthenticator;
+  readonly #passkeysOf: () => AppPasskeys | undefined;
 
   /** @internal Built by `SocialAccountsServiceProvider`; `socialUsers` answers the app's {@link SocialUserProvider} when it is first needed, `undefined` when none is bound. */
   constructor(
@@ -184,6 +186,7 @@ export class SocialAccounts {
     clock: Clock,
     logger: Logger,
     reauthenticator: Reauthenticator,
+    passkeys: () => AppPasskeys | undefined,
   ) {
     this.#auth = auth;
     this.#users = users;
@@ -198,6 +201,7 @@ export class SocialAccounts {
     this.#clock = clock;
     this.#logger = logger;
     this.#reauthenticator = reauthenticator;
+    this.#passkeysOf = passkeys;
   }
 
   /**
@@ -399,7 +403,7 @@ export class SocialAccounts {
 
   /**
    * Unlinks the signed-in user's account at `provider`. Needs a recent confirmation of the user, and another way in: a password, a
-   * passkey or an account at a provider that is active. See docs/oauth.md#linking-and-unlinking.
+   * passkey that is not suspended or an account at a provider that is active. See docs/oauth.md#linking-and-unlinking.
    */
   async unlink(provider: string): Promise<Result<void, SocialUnlinkError>> {
     const user = await this.#auth.user();
@@ -513,14 +517,18 @@ export class SocialAccounts {
     };
   }
 
-  /** Whether the user could still sign in after the account was deleted: an account at an active provider, a password, or a passkey. Without a bound `TwoFactorState` no passkey counts. */
+  /** Whether the user could still sign in after the account was deleted: an account at an active provider, a password, or a passkey that is not suspended (without the framework's store, what the bound state reports). Without a bound `TwoFactorState` no passkey counts. */
   async #hasOtherWay(userId: AuthUserId, remaining: readonly SocialAccountRecord[]): Promise<boolean> {
     if (remaining.some((record) => this.#providers.get(record.provider) !== undefined)) return true;
     const credentials = await this.#users.findById(userId as never);
 
     if (credentials !== undefined && credentials.passwordHash !== null) return true;
 
-    return (await this.#factors.factors(userId)).includes('passkey');
+    if (!(await this.#factors.factors(userId)).includes('passkey')) return false;
+    // `factors()` counts a suspended passkey, which stays a second factor but signs nobody in; the store the sign-in reads decides.
+    const passkeys = this.#passkeysOf();
+
+    return passkeys === undefined || (await passkeys.forUser(userId)).some((passkey) => passkey.suspendedAt === null);
   }
 
   /** Rule 1: signs in the owner of the linked account `known`. A provider account whose user or row is gone is refused. */

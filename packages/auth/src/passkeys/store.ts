@@ -229,7 +229,7 @@ export class PasskeyStore extends TwoFactorState {
     });
   }
 
-  /** `['passkey']` when the account has at least one passkey. */
+  /** `['passkey']` when the account has at least one passkey, a suspended one included: a suspension must not take the second factor away. */
   async factors(userId: AuthUserId): Promise<readonly SecondFactor[]> {
     const row = await (await this.#db()).selectFrom(this.#passkeys).select('id').where('user_id', '=', userId).executeTakeFirst();
 
