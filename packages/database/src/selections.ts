@@ -1,5 +1,10 @@
 import {
   AliasNode,
+  type AggregateFunctionNode,
+  type FromNode,
+  type JoinNode,
+  ReferenceNode,
+  SelectionNode,
   AndNode,
   IdentifierNode,
   ParensNode,
@@ -130,7 +135,7 @@ function referenceName(node: unknown): string | undefined {
   return typeof of === 'string' ? `${of}.${name}` : undefined;
 }
 
-/** What a query selects under `name` reads: its columns and tables, subqueries included, and whether it holds raw SQL. */
+/** What a query selects under `name` reads: its columns and tables, subqueries included, and whether some of that is unnamed. */
 export function selectedReads(query: SelectQuery<any, any, any>, name: string): Reads {
   const found = (query.toOperationNode().selections ?? []).flatMap(({ selection }) =>
     AliasNode.is(selection) && IdentifierNode.is(selection.alias) && selection.alias.name === name
@@ -151,7 +156,7 @@ interface Reads {
   readonly names: readonly string[];
   /** What its subqueries select from: a table with the name they give it, or `undefined` for anything else (or a `with()`). */
   readonly sources: readonly ({ readonly table: string; readonly as: string } | undefined)[];
-  /** It holds raw SQL, whose names are not among them. */
+  /** It holds raw SQL, a whole table or every column: what it reads is not all among them. */
   readonly raw: boolean;
 }
 
@@ -160,6 +165,9 @@ function readsOf(node: unknown): Reads {
   const names: string[] = [];
   const sources: Reads['sources'][number][] = [];
   let raw = false;
+  const visitSource = (item: OperationNode) => {
+    if (!TableNode.is(AliasNode.is(item) ? item.node : item)) visit(item);
+  };
   const visit = (node: unknown): void => {
     if (Array.isArray(node)) return node.forEach(visit);
     const kind = (node as { kind?: unknown } | null | undefined)?.kind;
@@ -174,6 +182,23 @@ function readsOf(node: unknown): Reads {
 
         return;
       }
+    }
+
+    // `count(*)` counts rows and reads none of their columns.
+    if (kind === 'AggregateFunctionNode' && countsRows(node as AggregateFunctionNode)) {
+      const { aggregated: _rows, ...rest } = node as AggregateFunctionNode;
+
+      return Object.values(rest).forEach(visit);
+    }
+
+    // A table as a value (`toJson('users')`) and `selectAll()` name no column they read.
+    if (kind === 'TableNode' || kind === 'SelectAllNode') raw = true;
+    // A table a query reads from is no such value.
+    if (kind === 'FromNode') return (node as FromNode).froms.forEach(visitSource);
+    if (kind === 'JoinNode') {
+      visitSource((node as JoinNode).table);
+
+      return visit((node as JoinNode).on);
     }
 
     if (kind === 'SelectQueryNode') sources.push(...sourcesOf(node as SelectQueryNode));
@@ -202,6 +227,18 @@ function sourcesOf({ from, joins, with: withs }: SelectQueryNode): Reads['source
     }),
     ...(withs ? [undefined] : []),
   ];
+}
+
+/** Whether an aggregate is `count(*)`, or `count()` of a table's `*`. */
+function countsRows({ func, aggregated }: AggregateFunctionNode): boolean {
+  return (
+    func === 'count' &&
+    aggregated.every((item) => {
+      const counted = SelectionNode.is(item) ? item.selection : item;
+
+      return counted.kind === 'SelectAllNode' || (ReferenceNode.is(counted) && counted.column.kind === 'SelectAllNode');
+    })
+  );
 }
 
 /** Whether a raw node writes text of its own, or a name as an identifier (`sql.id()`): neither is read as a column. */

@@ -325,6 +325,29 @@ describe.each(drivers)("a base query's orderBy() is the table's order while ?sor
               .as('rows'),
           )
           .orderBy('rows.password' as never),
+      (db: Connection<any>) =>
+        db
+          .with('held', (inner) =>
+            inner
+              .selectFrom('members')
+              .select((eb) => ['members.id', 'members.name', secret(eb as never, 'members.password' as never)] as never),
+          )
+          .selectFrom('held' as never)
+          .orderBy('held.password' as never),
+      (db: Connection<any>) =>
+        db
+          .with('held', (inner) =>
+            inner
+              .selectFrom('members')
+              .select((eb) => ['members.id', 'members.name', secret(eb as never, 'members.password' as never)] as never),
+          )
+          .selectFrom(
+            db
+              .selectFrom('held' as never)
+              .selectAll()
+              .as('rows'),
+          )
+          .orderBy('rows.password' as never),
     ])
       expect(await (await matching(secretive(query))).ownOrder()).toBe(false);
     const matched = await matching(Secretive);
@@ -583,15 +606,49 @@ describe.each(drivers)("a base query's orderBy() is the table's order while ?sor
     ['a direction written as raw SQL names', ORDERED.rawDirection],
     ['raw SQL computes beside it', ORDERED.rawValue],
     ['a value of another name, ordered by that name', ORDERED.byHiddenName],
+    ['goes by the name the order writes', ORDERED.hiddenName],
+    ['goes by the name the order writes, which is no column of the source', ORDERED.hiddenAlias],
+    ['a derived table holds, beside the table itself', ORDERED.derivedNames],
+    ['a derived table holds under a name without a table', ORDERED.derivedBare],
+    ['a value read out of a with() may read', ORDERED.withValue],
+    ['raw SQL computes beside another hidden column', ORDERED.rawBesideHidden],
+    ['a derived table holds, ordered by a name without a table', ORDERED.bareValue],
+    ['a joined derived table holds', ORDERED.joinedValue],
     ['a value out of a derived table may read', ORDERED.derivedValue],
   ])('does not order a user by a hidden column that %s', async (_name, tables) => {
     await app(driver);
     await hides(tables, [1, 2, 4, 3]);
   });
 
+  it('takes the default sort on the page and the file where a column only a file has goes by the ordered name', async () => {
+    await app(driver);
+    expect(await paths(ORDERED.exportName)).toEqual(everywhere([1, 2, 4, 3]));
+  });
+
+  it('keeps the order by a column only a file has under its own name', async () => {
+    await app(driver);
+    expect(await paths(ORDERED.exportSame)).toEqual(everywhere([4, 3, 2, 1]));
+  });
+
+  it.runIf(driver === 'pgsql')('does not order a user by a column a hidden value reads with the whole row', async () => {
+    await app(driver);
+    await hides(ORDERED.wholeRow, [1, 2, 4, 3]);
+  });
+
+  it.runIf(driver === 'sqlite')("reads a with() of a table's name in another case as that with()", async () => {
+    await app(driver);
+    await hides(ORDERED.withCase, [1, 2, 4, 3]);
+  });
+
+  it.runIf(driver === 'pgsql')('takes a chosen sort over a distinctOn() without an order', async () => {
+    await app(driver);
+    expect(await pageIds(ORDERED.distinctUnordered, ADA, { sort: 'name' })).toHaveLength(2);
+  });
+
   it.each([
     ['a column of a self-join that the user sees', ORDERED.selfJoin, [3, 4, 2, 1]],
     ['a column the table does not define', ORDERED.undefinedColumn, [4, 3, 2, 1]],
+    ['a column beside a hidden count', ORDERED.besideCount, [4, 3, 2, 1]],
   ])('keeps an order by %s for a user with a hidden column', async (_name, tables, ids) => {
     await app(driver);
     expect(await paths(tables, ALAN)).toEqual(everywhere(ids));

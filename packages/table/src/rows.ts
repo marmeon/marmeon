@@ -791,8 +791,8 @@ function ordersByHidden(
 
   if (hidden.length === 0) return false;
   const node = query.toOperationNode() as any;
-  const ctes = new Set<string>((node.with?.expressions ?? []).map((cte: any) => cte.name.table.table.identifier.name));
-  const tables = tablesOf(node).filter(({ table, schema }) => schema !== undefined || !ctes.has(table));
+  const ctes = cteNames(node);
+  const tables = tablesOf(node).filter(({ table, schema }) => schema !== undefined || !ctes.has(table.toLowerCase()));
   const items = (node.from?.froms?.length ?? 0) + (node.joins?.length ?? 0);
   // What `ref` reads is a column of a real table; a name without a table, only where `bare` says it can be no other.
   const real = (ref: string, bare: boolean, inner: readonly string[] = []) => {
@@ -812,7 +812,7 @@ function ordersByHidden(
 
   for (const ref of hidden) {
     const value = selected.has(ref) ? selectedReads(query, ref) : { names: [ref], sources: [], raw: false };
-    const inner = value.sources.flatMap((source) => (source && !ctes.has(source.table) ? [source.as] : []));
+    const inner = value.sources.flatMap((source) => (source && !ctes.has(source.table.toLowerCase()) ? [source.as] : []));
 
     blind ||=
       value.raw ||
@@ -822,10 +822,13 @@ function ordersByHidden(
   }
 
   const shown = columns.filter(([, col]) => seen.has(col));
+  const hiddenNames = new Set(columns.flatMap(([alias, col]) => (seen.has(col) ? [] : [bareName(alias)])));
 
   return order.items.some(({ name, plain, selected }) => {
     if (!plain || name === undefined) return true;
     if (!selected && (name === definition.key || name === keyNameOf(definition))) return false;
+    // A hidden column's name without a table may be read as that column.
+    if (!name.includes('.') && hiddenNames.has(bareName(name))) return true;
     if (shown.some(([, col]) => col.ref === name)) return false;
     // A value the query selects under a name of its own is what the query says, not what a column of that name shows.
     if (selected) return true;
@@ -841,13 +844,26 @@ async function ownOrderOf(scope: Scope, view: TableView, query: SelectQuery<any,
   const order = orderOf(query);
 
   if (!order || ordersByHidden(scope.definition, view, query, order)) return undefined;
+  // Without a table, the name of a column only a file has means that column in the file and one of the source on the page.
+  const onPage = new Set(view.columns.map(([alias]) => alias.toLowerCase()));
+  const { from, joins } = query.toOperationNode() as any;
+  const single = (from?.froms?.length ?? 0) + (joins?.length ?? 0) === 1;
+  const fileOnly = view.fileColumns
+    // Of the one source, a column under its own name is the same column both times.
+    .filter(([alias, col]) => !(single && columnOf(col.ref).column === alias))
+    .map(([alias]) => alias.toLowerCase())
+    .filter((alias) => !onPage.has(alias));
 
-  return heldOrder(scope, query, order);
+  if (order.items.some(({ name, selected }) => !selected && name !== undefined && fileOnly.includes(name.toLowerCase())))
+    return undefined;
+
+  return heldOrder(scope, view, query, order);
 }
 
 /** The order as a keyset can hold it, item by item. */
 async function heldOrder(
   { services, definition }: Scope,
+  view: TableView,
   query: SelectQuery<any, any, any>,
   order: QueryOrder,
 ): Promise<OwnOrder> {
@@ -872,7 +888,7 @@ async function heldOrder(
     if (name !== undefined && selected) ref = selectionNamed(node, name) ?? undefined;
     else if (name !== undefined) {
       // An unqualified name that a column of the table goes by means that column, as SQL reads it in ORDER BY.
-      const aliased = !name.includes('.') && Object.hasOwn(definition.columns, name) ? definition.columns[name]!.ref : undefined;
+      const aliased = view.columns.find(([alias]) => alias === name)?.[1].ref;
 
       if (aliased !== undefined) value = sql.ref(aliased);
       ref = aliased ?? name;
@@ -909,12 +925,15 @@ function columnIn(
   node: any,
   ref: string,
   schema: RelationMetadata | undefined,
+  withs: readonly any[] = node.with?.expressions ?? [],
 ): { readonly type: string | undefined; readonly unread?: boolean } | undefined {
   const { table, column } = columnOf(ref);
-  const ctes = new Set((node.with?.expressions ?? []).map((cte: any) => cte.name.table.table.identifier.name));
+  const ctes = cteNames(node);
   // A table of another schema is looked up by its bare name too: what it does not list is not selected.
   const known = tablesOf(node)
-    .filter((item) => (table === undefined || item.as === table) && (item.schema !== undefined || !ctes.has(item.table)))
+    .filter(
+      (item) => (table === undefined || item.as === table) && (item.schema !== undefined || !ctes.has(item.table.toLowerCase())),
+    )
     .flatMap((item) => {
       const columns = schema?.columns.get(item.table);
 
@@ -928,10 +947,14 @@ function columnIn(
     if (selectionsOf({ toOperationNode: () => source.node } as never).secret.has(column)) return undefined;
     const inner = selectionNamed(source.node, column);
 
-    if (inner !== undefined) return inner === null ? { type: undefined } : columnIn(source.node, inner, schema);
+    if (inner !== undefined) return inner === null ? { type: undefined } : columnIn(source.node, inner, schema, withs);
   }
 
-  return known.length > 0 ? undefined : { type: undefined, unread: true };
+  if (known.length > 0) return undefined;
+  // A `with()` is not followed: a column one of them asks for with secret() is not selected, whichever of them is read.
+  const held = withs.some((cte) => selectionsOf({ toOperationNode: () => cte.expression } as never).secret.has(column));
+
+  return held ? undefined : { type: undefined, unread: true };
 }
 
 /**
@@ -1002,6 +1025,11 @@ function derivedAdvice(set: boolean): string {
   return set
     ? `Let every part select all columns itself, under the same names in the same order, then select from it as a derived table, db.selectFrom(query.as('rows')), ${rows}`
     : `Select from it as a derived table, ${DERIVED}, with every column the table uses, ${rows}`;
+}
+
+/** The names of a query's `with()`, lower-cased: SQLite reads a table's name in any case as that `with()`. */
+function cteNames(node: any): ReadonlySet<string> {
+  return new Set((node.with?.expressions ?? []).map((cte: any) => cte.name.table.table.identifier.name.toLowerCase()));
 }
 
 /** The tables of a query's `from` and joins, each with the name the query gives it. */

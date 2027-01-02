@@ -145,6 +145,39 @@ describe('query state in the client core (no UI framework)', () => {
     state.dispose();
   });
 
+  it('keeps the reset of a field that a change repeats with the value it shows', async () => {
+    keepsSort = true;
+    window.fetch = server as typeof fetch;
+    const { navigator, stop } = start('/people?sort=name', { sort: 'name' });
+    const state = navigator.use(queryState).create<{ q: string; sort: string | string[] | undefined }>({ only: ['people'] });
+    let release!: () => void;
+
+    slow = new Promise((resolve) => (release = resolve));
+    state.set({ sort: undefined });
+    state.set((current) => ({ ...current, q: 'a' }));
+    release();
+    await vi.waitFor(() => expect(navigator.page.url).toBe('/people?q=a'));
+    stop();
+    state.dispose();
+  });
+
+  it('forgets the reset of a field when the page moved on', async () => {
+    keepsSort = true;
+    window.fetch = server as typeof fetch;
+    const { navigator, stop } = start('/people?sort=name', { sort: 'name' });
+    const state = navigator.use(queryState).create<{ q: string; sort: string | string[] | undefined }>({ only: ['people'] });
+
+    state.set({ sort: undefined });
+    await vi.waitFor(() => expect(navigator.page.url).toBe('/people'));
+    window.history.back();
+    await vi.waitFor(() => expect(navigator.page.url).toBe('/people?sort=name'));
+    await vi.waitFor(() => expect(state.draft).toBeUndefined());
+    state.set({ q: 'a' });
+    await vi.waitFor(() => expect(navigator.page.url).toBe('/people?q=a&sort=name'));
+    stop();
+    state.dispose();
+  });
+
   it('takes a page-like object whose query is unknown, as a URL builder did before', () => {
     const page: { url: string; queryDefaults: Record<string, unknown>; query: unknown } = {
       url: '/people',

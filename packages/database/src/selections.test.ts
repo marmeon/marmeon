@@ -246,6 +246,25 @@ describe('selectedReads', () => {
     ).toContain(undefined);
   });
 
+  it('counts a whole row and every column as unread', () => {
+    expect(reads((eb) => eb.fn.toJson('accounts').as('v')).raw).toBe(true);
+    expect(reads((eb) => eb.exists(eb.selectFrom('posts').selectAll()).as('v')).raw).toBe(true);
+    expect(reads((eb) => eb.exists(eb.selectFrom('posts').selectAll('posts')).as('v')).raw).toBe(true);
+    // `count(*)` reads no column; a condition of it does.
+    expect(
+      reads((eb) =>
+        eb
+          .selectFrom('posts')
+          .select((q: any) => q.fn.countAll().as('n'))
+          .as('v'),
+      ).raw,
+    ).toBe(false);
+    expect(reads((eb) => eb.fn.countAll('accounts').as('v')).raw).toBe(false);
+    expect(reads((eb) => eb.fn.countAll().filterWhere('accounts.email', '=', 'a').as('v')).names).toContain('accounts.email');
+    // A table a query reads from is no value of it.
+    expect(reads((eb) => posts(eb).innerJoin('accounts as a', 'a.id', 'posts.id').as('v')).raw).toBe(false);
+  });
+
   it('says whether a value holds raw SQL, whose names are not read', () => {
     expect(reads(() => sql<string>`lower(email)`.as('v')).raw).toBe(true);
     expect(reads(() => sql`${sql.id('email')}`.as('v')).raw).toBe(true);

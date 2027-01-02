@@ -136,7 +136,8 @@ export class QueryState<Q extends Record<string, unknown> = Record<string, unkno
         if (Object.hasOwn(defaults, key)) next[key] = defaults[key];
         else delete next[key];
       } else {
-        this.#reset.delete(key);
+        // The value the draft shows, repeated by `{ ...query }`, is no choice of the field.
+        if (JSON.stringify(value) !== JSON.stringify(next[key])) this.#reset.delete(key);
         next[key] = value;
       }
     }
