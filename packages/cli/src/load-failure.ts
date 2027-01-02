@@ -119,14 +119,7 @@ function caretColumn(lines: string[]): number {
   return 0;
 }
 
-/**
- * Where in the app an error came from, as `modules/x/file.ts:12:3` (or `:12` when Node gives no column, or the file alone when only the load hook knew it): the first stack frame inside
- * the app root — not a package, not `node:` — of the error or, failing that, of its `cause` chain. A syntax error Node's loader finds
- * when it compiles a `.ts` file starts its stack with `path:line` and a caret line, which is read instead; the frames of such an error
- * are the importers of the broken file and are skipped. A syntax error only V8 reports names no file either: the load hook's file is
- * taken, with the line from a second parse of that source by V8 ({@link compilePosition}). `undefined` when no place in the app is known.
- */
-export function appFrameOf(error: unknown, root: string): string | undefined {
+function frameOf(error: unknown, root: string): string | undefined {
   for (let current = error, depth = 0; current instanceof Error && depth < 10; current = current.cause, depth++) {
     const lines = (current.stack ?? '').split('\n');
     const header = HEADER.exec(lines[0] ?? '');
@@ -159,4 +152,20 @@ export function appFrameOf(error: unknown, root: string): string | undefined {
   }
 
   return undefined;
+}
+
+/**
+ * Where in the app an error came from, as `modules/x/file.ts:12:3` (or `:12` when Node gives no column, or the file alone when only the load hook knew it): the first stack frame inside
+ * the app root — not a package, not `node:` — of the error or, failing that, of its `cause` chain. A syntax error Node's loader finds
+ * when it compiles a `.ts` file starts its stack with `path:line` and a caret line, which is read instead; the frames of such an error
+ * are the importers of the broken file and are skipped. A syntax error only V8 reports names no file either: the load hook's file is
+ * taken, with the line from a second parse of that source by V8 ({@link compilePosition}). `undefined` when no place in the app is known.
+ */
+export function appFrameOf(error: unknown, root: string): string | undefined {
+  try {
+    return frameOf(error, root);
+  } catch {
+    // Node formats a stack when it is first read, through the error's own getters: an unreadable error names no place.
+    return undefined;
+  }
 }

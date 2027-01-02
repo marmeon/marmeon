@@ -1,5 +1,6 @@
 import type { Cache, Lock } from '@marmeon/cache';
 import { durationToSeconds, type Duration, type StandardSchemaV1 } from '@marmeon/core';
+import { messageOf } from '@marmeon/core/internal';
 import type { JobRecord, UniqueRecord } from './driver.ts';
 import type { JobMiddleware, JobStatics, SchemaOutput, UniqueDispatchOptions } from './job.ts';
 import { describeKind, JobKeyLockError, MAX_DELAY_SECONDS, QueueError, type JobRegistry } from './registry.ts';
@@ -277,10 +278,9 @@ async function freeAfter(lock: Lock, what: string, warn: ((error: unknown) => vo
     if (warn) {
       try {
         warn(
-          new Error(
-            `${what} could not free its lock, which expires after ${lock.seconds}s: ${error instanceof Error ? error.message : String(error)}`,
-            { cause: error },
-          ),
+          new Error(`${what} could not free its lock, which expires after ${lock.seconds}s: ${messageOf(error)}`, {
+            cause: error,
+          }),
         );
       } catch {
         // A hook that fails must not replace the outcome either.

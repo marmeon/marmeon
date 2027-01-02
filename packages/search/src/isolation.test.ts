@@ -53,6 +53,17 @@ class BrokenPageIndex extends IsolationPageIndex {
   }
 }
 
+/** Throws what has no text once `unreadable.on` is set. */
+const unreadable = { on: false };
+
+class UnreadablePageIndex extends IsolationPageIndex {
+  override toDocument(row: PageRow): SearchDocument<typeof IsolationPageIndex> {
+    if (unreadable.on) throw Object.create(null);
+
+    return super.toDocument(row);
+  }
+}
+
 /** A row titled `BREAK` builds a document that breaks the checks. */
 class MixedPageIndex extends IsolationPageIndex {
   override toDocument(row: PageRow): SearchDocument<typeof IsolationPageIndex> {
@@ -507,6 +518,60 @@ describe.skipIf(!PGSQL_URL)('a write after the commit that fails, at REPEATABLE 
 
     expect(error.message).toContain('Removing them failed too (delete down)');
     expect(error.cause).toBe(down);
+  });
+
+  it('reports a removal that failed with what cannot be read, and keeps the cause', async () => {
+    const { scene, down } = await failing();
+    const driver = scene.app.container.make(SearchDriver);
+
+    driver.delete = () => Promise.reject(Object.create(null));
+    const result = await raced(
+      scene,
+      'repeatable read',
+      () => Promise.resolve(),
+      (search) => search.index(IsolationPageIndex, 1),
+    );
+    const error = result.error as Error;
+
+    expect(error.message).toContain('Removing them failed too (an error)');
+    expect(error.message).toContain('do not run it again');
+    expect(error.cause).toBe(down);
+  });
+
+  it('does not say the documents were removed when the removal rejected with undefined', async () => {
+    const { scene, down } = await failing();
+    const driver = scene.app.container.make(SearchDriver);
+
+    driver.delete = () => Promise.reject(undefined);
+    const result = await raced(
+      scene,
+      'repeatable read',
+      () => Promise.resolve(),
+      (search) => search.index(IsolationPageIndex, 1),
+    );
+    const error = result.error as Error;
+
+    expect(error.message).toContain('Removing them failed too (The delete failed.)');
+    expect(error.message).not.toContain('removed from the index');
+    expect(error.cause).toBe(down);
+  });
+
+  it('names the keys of a document that failed after the commit with what cannot be read', async () => {
+    const scene = await start(UnreadablePageIndex);
+
+    await scene.search.index(UnreadablePageIndex, 1);
+    unreadable.on = true;
+    const result = await raced(
+      scene,
+      'repeatable read',
+      () => Promise.resolve(),
+      (search) => search.index(UnreadablePageIndex, 1),
+    ).finally(() => (unreadable.on = false));
+    const { message } = result.error as Error;
+
+    expect(message).toContain('after your transaction committed (keys 1): an error');
+    expect(message).toContain('do not run it again');
+    expect(result.documents).toEqual([]);
   });
 
   it('fails remove() the same way when the delete fails', async () => {

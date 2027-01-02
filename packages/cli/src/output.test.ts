@@ -127,4 +127,60 @@ describe('printError()', () => {
     expect(text).toContain('left out');
     expect(text).not.toContain('payload-secret-77');
   });
+
+  const boom = (): never => {
+    throw new Error('unreadable');
+  };
+
+  it.each([
+    { what: 'an object without a prototype', thrown: () => Object.create(null) as unknown, said: 'an error' },
+    {
+      what: 'an error whose message getter throws',
+      thrown: () => Object.defineProperty(new RangeError(), 'message', { get: boom }) as unknown,
+      said: 'RangeError',
+    },
+  ])('prints $what as far as it can be read', ({ thrown, said }) => {
+    const { stdout, stderr } = capture();
+
+    printError(new Output(), thrown(), new Redactor());
+
+    expect(stdout).toEqual([]);
+    expect(stderr).toHaveLength(1);
+    expect(stderr[0]!.endsWith(` ${said}\n`)).toBe(true);
+  });
+
+  it('prints the message of an error whose stack getter throws, masked', () => {
+    const { stderr } = capture();
+    const error = Object.defineProperty(new Error('the key is hunter2-of-the-app'), 'stack', { get: boom });
+
+    printError(new Output(), error, new Redactor({ patterns: [/hunter2[\w-]*/] }));
+
+    expect(stderr.join('')).toContain('the key is [redacted]');
+    expect(stderr.join('')).not.toContain('hunter2');
+  });
+
+  it('prints an unreadable error where that is what the framework shows', () => {
+    const { stderr } = capture();
+    const error = new Error('x');
+
+    showInstead(error, Object.create(null) as object);
+    printError(new Output(), error, new Redactor());
+
+    expect(stderr).toHaveLength(1);
+    expect(stderr[0]!.endsWith(' an error\n')).toBe(true);
+  });
+
+  it.each([
+    {
+      what: 'the message of an error whose stack getter throws',
+      thrown: () => Object.defineProperty(new Error('bad input\n✓ All sessions were ended'), 'stack', { get: boom }),
+    },
+    { what: 'a thrown string', thrown: () => 'bad input\n✓ All sessions were ended' },
+  ])('indents the continuation lines of $what', ({ thrown }) => {
+    const { stderr } = capture();
+
+    printError(new Output(), thrown(), new Redactor());
+
+    expect(stderr.join('')).toContain('bad input\n  ✓ All sessions were ended');
+  });
 });

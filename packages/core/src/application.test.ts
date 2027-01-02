@@ -167,6 +167,66 @@ describe('Application.shutdown', () => {
       expect(warnings.at(-1)).toBe('Late.shutdown() failed after its time limit: too late');
     });
 
+    it.each([
+      {
+        what: 'an object without a prototype',
+        make: () => Object.create(null) as unknown,
+        said: 'an error',
+        exception: 'Error',
+      },
+      {
+        what: 'an error whose name getter throws',
+        make: () =>
+          Object.defineProperty(new Error('too late'), 'name', {
+            get() {
+              throw new Error('unreadable');
+            },
+          }) as unknown,
+        said: 'too late',
+        exception: 'Error',
+      },
+      {
+        what: 'an error with a name that is no identifier',
+        make: () => Object.assign(new Error('too late'), { name: 'bad name\nforged' }) as unknown,
+        said: 'too late',
+        exception: 'Error',
+      },
+      {
+        what: 'an error with an assigned name',
+        make: () => Object.assign(new Error('too late'), { name: 'QuotaError' }) as unknown,
+        said: 'too late',
+        exception: 'QuotaError',
+      },
+    ])('says so when a provider left behind fails later with $what', async ({ make, said, exception }) => {
+      vi.useFakeTimers();
+      const warnings: unknown[][] = [];
+      const logger: Logger = {
+        debug() {},
+        info() {},
+        warn: (...args: unknown[]) => void warnings.push(args),
+        error() {},
+        child: () => logger,
+      };
+      let fail: (error: unknown) => void = () => {};
+
+      class Late {
+        shutdown(): Promise<void> {
+          return new Promise<void>((_, reject) => (fail = reject));
+        }
+      }
+      const app = await createApplication(
+        { root: import.meta.dirname, discover: false, providers: [Late] },
+        { env: {}, override: (container) => container.instance(Logger, logger) },
+      );
+      const shutdown = app.shutdown();
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      await shutdown;
+      fail(make());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(warnings.at(-1)).toEqual([`Late.shutdown() failed after its time limit: ${said}`, { exception }]);
+    });
+
     it.each(SINK_FAILURES)('goes on with the other providers when the logger %s on the stuck one', async (failure) => {
       vi.useFakeTimers();
       const unhandled = collectUnhandledRejections();

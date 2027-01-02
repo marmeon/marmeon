@@ -39,6 +39,22 @@ describe('marmeon commands and the error reporters', { timeout: 60_000 }, () => 
         "    throw new Error('the export service is down');",
         '  }',
         '}',
+        'export class UnreadableCommand {',
+        "  static command = 'unreadable';",
+        "  static description = 'Throws what has no text';",
+        '  handle() {',
+        '    throw Object.create(null);',
+        '  }',
+        '}',
+        'export class RevokedCommand {',
+        "  static command = 'revoked';",
+        "  static description = 'Throws a revoked proxy';",
+        '  handle() {',
+        '    const { proxy, revoke } = Proxy.revocable({}, {});',
+        '    revoke();',
+        '    throw proxy;',
+        '  }',
+        '}',
         'export class WrongCallCommand {',
         "  static command = 'wrong-call';",
         "  static description = 'Refuses its arguments';",
@@ -58,7 +74,7 @@ describe('marmeon commands and the error reporters', { timeout: 60_000 }, () => 
     );
     writeFileSync(
       join(app, 'modules/system/index.ts'),
-      "import { defineModule } from '@marmeon/core';\nimport { BoomCommand, QuietFailCommand, ReportingProvider, WrongCallCommand } from './Reports.ts';\nexport default defineModule({ name: 'system', providers: [ReportingProvider], commands: [BoomCommand, QuietFailCommand, WrongCallCommand], migrations: new URL('./migrations/', import.meta.url) });\n",
+      "import { defineModule } from '@marmeon/core';\nimport { BoomCommand, QuietFailCommand, ReportingProvider, RevokedCommand, UnreadableCommand, WrongCallCommand } from './Reports.ts';\nexport default defineModule({ name: 'system', providers: [ReportingProvider], commands: [BoomCommand, QuietFailCommand, RevokedCommand, UnreadableCommand, WrongCallCommand], migrations: new URL('./migrations/', import.meta.url) });\n",
     );
 
     return app;
@@ -91,6 +107,19 @@ describe('marmeon commands and the error reporters', { timeout: 60_000 }, () => 
     expect(JSON.stringify(reports)).not.toContain('x-secret-arg');
     // The error is said once: the screen has it, the log does not repeat it.
     expect(run.stderr.match(/the export service is down/g)).toHaveLength(1);
+  });
+
+  it.each([
+    { what: 'an object without a prototype', command: 'unreadable' },
+    { what: 'a revoked proxy', command: 'revoked' },
+  ])('reports a command that throws $what', ({ command }) => {
+    const app = appWithReporter();
+    const run = marmeon(app, [command], { REPORTS_FILE: join(app, 'storage/reports.jsonl') });
+
+    expect(run.code).toBe(1);
+    expect(run.stderr).toMatch(/ an error$/m);
+    expect(run.stderr).not.toMatch(/Cannot (convert object|perform)/);
+    expect(reportsOf(app)).toMatchObject([{ source: 'command', error: { message: 'Unprintable error' }, context: { command } }]);
   });
 
   it('does not report a wrong call (exit 2), a command that ends with a code, or one that is asked for help', () => {

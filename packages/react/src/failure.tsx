@@ -10,12 +10,21 @@ import { viewName, type ErrorFallback, type PageComponent, type ResolvePage } fr
  * offline, no chunk loads). Its look: classes of `@marmeon/react/styles.css`, no inline style.
  */
 
+/** The parts of a thrown value the page shows; fixed text where reading them fails, so the error page itself never throws. */
+function read(error: unknown): { name: string; message: string; stack: string } {
+  try {
+    // The types promise strings, an app can assign anything: React refuses to render an object.
+    return error instanceof Error
+      ? { name: String(error.name), message: String(error.message), stack: String(error.stack ?? '') }
+      : { name: 'Error', message: String(error), stack: '' };
+  } catch {
+    return { name: 'Error', message: 'Unprintable error', stack: '' };
+  }
+}
+
 /** What the error page shows for an error thrown while rendering — the details only in development. */
 export function renderErrorProps(error: unknown): ErrorPageProps {
-  const exception =
-    error instanceof Error
-      ? { name: error.name, message: error.message, stack: error.stack ?? '' }
-      : { name: 'Error', message: String(error), stack: '' };
+  const exception = read(error);
   const development = isDevelopment();
 
   return {

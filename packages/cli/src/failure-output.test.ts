@@ -53,6 +53,7 @@ describe('what marmeon prints about a failure', { timeout: 60_000 }, () => {
         'export class SecondFailingProvider {',
         '  register() {}',
         '  shutdown() {',
+        '    if (process.env.SHUTDOWN_REVOKES) { const { proxy, revoke } = Proxy.revocable({}, {}); revoke(); throw proxy; }',
         '    if (process.env.SECOND_SHUTDOWN_THROWS) throw new Error(process.env.SECOND_SHUTDOWN_THROWS);',
         '  }',
         '}',
@@ -143,6 +144,20 @@ describe('what marmeon prints about a failure', { timeout: 60_000 }, () => {
 
     expectRegistryFailure(run, 'fail');
     expect(run.stderr).toContain('shutdown refused [redacted]');
+  });
+
+  it('ends after the command registry threw when the shutdown fails with a revoked proxy and a timer stays open', () => {
+    const app = appThrowing('x');
+    const env = {
+      REGISTRY_THROWS: 'get',
+      REGISTRY_ERROR: `registry refused ${key}`,
+      SHUTDOWN_REVOKES: '1',
+      HANDLE_OPEN: '1',
+    };
+    const run = marmeon(app, ['fail'], env, 30_000);
+
+    expectRegistryFailure(run, 'fail');
+    expect(run.stderr).toMatch(/ an error$/m);
   });
 
   it('prints each error, masked, when two providers fail to shut down after the command registry did', () => {

@@ -82,6 +82,13 @@ describe('prompt.choose on a terminal', () => {
     for (const thrown of [null, undefined, 'x', 0]) expect(isPromptCancelled(thrown)).toBe(false);
   });
 
+  it('says no for a value that cannot be read, and does not throw', () => {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+
+    revoke();
+    expect(isPromptCancelled(proxy)).toBe(false);
+  });
+
   it('asks nothing of an empty list', async () => {
     expect(await terminal([]).prompt.choose('Which?', [])).toEqual([]);
   });

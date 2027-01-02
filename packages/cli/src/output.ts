@@ -1,6 +1,6 @@
 import { styleText } from 'node:util';
 import { ConfigError, type Redactor } from '@marmeon/core';
-import { shownFor } from '@marmeon/core/internal';
+import { messageOf, shownFor } from '@marmeon/core/internal';
 
 type Style = Parameters<typeof styleText>[0];
 
@@ -131,6 +131,24 @@ export function style(format: Style, text: string): string {
   return styleText(format, text, { stream: process.stdout });
 }
 
+/** Indents continuation lines: a line break in the text cannot start a line that looks like another message. */
+const indented = (text: string) => text.replaceAll('\n', '\n  ');
+
+/** What {@link printError} prints of `error`. Where reading it fails, that is its message, else its class name or "an error". */
+function textOf(error: unknown): string {
+  try {
+    if (!(error instanceof Error)) return indented(String(error));
+    // A refusal that names its own fix (a configuration or a path to change): the message, no frames.
+    if (error instanceof ConfigError) return error.message;
+    const frames = (error.stack ?? '').split('\n').filter((line) => /^\s+at /.test(line) && !line.includes('node:internal'));
+    const message = indented(`${error.name}: ${error.message}`);
+
+    return [message, ...frames.slice(0, 5).map((frame) => `  ${frame.trim()}`)].join('\n');
+  } catch {
+    return indented(messageOf(error));
+  }
+}
+
 /**
  * A failed command: its error and where it came from — not Node's dump of every property of every cause. The text is masked with
  * `redactor` (a message may quote a secret) and, like all output, written without control characters.
@@ -138,22 +156,5 @@ export function style(format: Style, text: string): string {
 export function printError(output: Output, thrown: unknown, redactor: Redactor): void {
   const error = shownFor(thrown) ?? thrown;
 
-  if (!(error instanceof Error)) {
-    output.error(redactor.text(String(error)));
-
-    return;
-  }
-
-  // A refusal that names its own fix (a configuration or a path to change): the message, no frames.
-  if (error instanceof ConfigError) {
-    output.error(redactor.text(error.message));
-
-    return;
-  }
-
-  const frames = (error.stack ?? '').split('\n').filter((line) => /^\s+at /.test(line) && !line.includes('node:internal'));
-  // Continuation lines of the message are indented: a line break in it cannot start a line that looks like another message.
-  const message = `${error.name}: ${error.message}`.replaceAll('\n', '\n  ');
-
-  output.error(redactor.text([message, ...frames.slice(0, 5).map((frame) => `  ${frame.trim()}`)].join('\n')));
+  output.error(redactor.text(textOf(error)));
 }

@@ -1,6 +1,7 @@
 import { shownFor } from './shown-errors.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { resultMark, withoutCommit, type Err } from './result.ts';
+import { isThrown, messageOf } from './thrown-name.ts';
 
 /**
  * One open database transaction of the ambient context: entered only by an explicit `transaction(callback)`, it follows that
@@ -720,7 +721,7 @@ async function runInside<R>(
     return async () => {
       throwFailures(error, await runOutside(run, 'rolled back'), label);
 
-      if (error instanceof RolledBackOnErr) return error.result as R;
+      if (isThrown(error, RolledBackOnErr)) return error.result as R;
 
       throw error;
     };
@@ -743,7 +744,7 @@ async function runInside<R>(
  * for several failures). Returns when no work failed.
  */
 function throwFailures(error: unknown, failures: readonly unknown[], label: string): void {
-  if (error instanceof RolledBackOnErr) {
+  if (isThrown(error, RolledBackOnErr)) {
     if (failures.length === 1) throw failures[0];
     if (failures.length > 1) {
       throw new AggregateError(
@@ -961,7 +962,7 @@ export function rollBackOnErr<R>(result: R): R {
 
 /** @internal — the `err` that {@link rollBackOnErr} rolled a transaction back for, or `undefined` for any other error. */
 export function errOfRollback(error: unknown): Err<unknown> | undefined {
-  return error instanceof RolledBackOnErr ? error.result : undefined;
+  return isThrown(error, RolledBackOnErr) ? error.result : undefined;
 }
 
 /** Runs work one after the other, outside of any transaction; all of it runs. Returns the errors. */
@@ -1003,10 +1004,6 @@ async function runCommitted(work: readonly Pending[], first: readonly unknown[] 
         : `${failures.length} pieces of after-commit work failed (the transaction is committed).`,
     );
   }
-}
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 /**

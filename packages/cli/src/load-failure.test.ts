@@ -36,6 +36,43 @@ describe('marmeon names the file where the app failed to load', { timeout: 60_00
     return app;
   }
 
+  it.each([
+    { what: 'an object without a prototype', thrown: 'Object.create(null)', said: 'an error' },
+    {
+      what: 'an error whose message getter throws',
+      thrown: "Object.defineProperty(new Error(), 'message', { get() { throw new Error('unreadable'); } })",
+      said: 'Error',
+    },
+  ])('says that the app did not start when a provider throws $what while it boots', ({ thrown, said }) => {
+    const app = appWithBrokenModule('export const a = 1;\n');
+
+    writeFileSync(
+      join(app, 'modules/system/index.ts'),
+      [
+        "import { defineModule } from '@marmeon/core';",
+        'class Broken {',
+        '  boot() {',
+        `    throw ${thrown};`,
+        '  }',
+        '}',
+        "export default defineModule({ name: 'system', providers: [Broken], migrations: new URL('./migrations/', import.meta.url) });",
+        '',
+      ].join('\n'),
+    );
+    // A command that is not built in: the app has to start for it.
+    const run = marmeon(app, ['inspire']);
+
+    expect(run.code).toBe(1);
+    expect(run.stderr).toContain(`Could not start the application: ${said}`);
+    expect(run.stderr).not.toContain('Cannot convert object');
+    // Listing goes on with the built-in commands and one warning.
+    const list = marmeon(app, ['list']);
+
+    expect(list.code).toBe(0);
+    expect(list.stderr).toContain(`${said}`);
+    expect(list.stderr).toContain('showing built-in commands only.');
+  });
+
   it('names the module and its line for a syntax error', () => {
     // The error is below line 1: Node prints the lines before it as well, the caret is not on the third line.
     const app = appWithBrokenModule('export const a = 1;\nexport const b = 2;\nexport const c = (;\n');

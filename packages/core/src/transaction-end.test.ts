@@ -3,6 +3,7 @@ import {
   afterCommit,
   afterRollback,
   afterTransactionEnds,
+  errOfRollback,
   inTransaction,
   runInSavepoint,
   runTransaction,
@@ -12,7 +13,7 @@ import {
 import { showInstead } from './shown-errors.ts';
 
 const owner = {};
-const boom = new Error('rolled back');
+const boomError = new Error('rolled back');
 
 const inTransactionOn = <R>(body: (frame: TransactionFrame) => Promise<R>) => runTransaction(owner, 'conn', body);
 
@@ -23,6 +24,31 @@ function recorder() {
   return { calls, end: (outcome: TransactionOutcome) => void calls.push({ outcome, inside: inTransaction() }) };
 }
 
+const boom = (): never => {
+  throw new Error('unreadable');
+};
+
+/** What nobody can read, as factories: the printers of the test runner would read a value handed to them. */
+const UNREADABLE = [
+  { what: 'an object without a prototype', make: () => Object.create(null) as unknown, said: 'an error' },
+  {
+    what: 'an error whose stack and message getters throw',
+    make: () => Object.defineProperties(new Error(), { stack: { get: boom }, message: { get: boom } }) as unknown,
+    said: 'Error',
+  },
+  {
+    what: 'a revoked proxy',
+    make: () => {
+      const { proxy, revoke } = Proxy.revocable({}, {});
+
+      revoke();
+
+      return proxy as unknown;
+    },
+    said: 'an error',
+  },
+];
+
 describe('afterTransactionEnds', () => {
   it("registered in a nested transaction() that rolls back, it does not run at that rollback; it runs once when the outermost transaction ends, with 'rolled back', also when that commits", async () => {
     const { calls, end } = recorder();
@@ -31,7 +57,7 @@ describe('afterTransactionEnds', () => {
     await inTransactionOn(async () => {
       await runTransaction(owner, 'conn', async () => {
         await afterTransactionEnds(end);
-        throw boom;
+        throw boomError;
       }).catch(() => undefined);
       afterNested = calls.length;
     });
@@ -47,7 +73,7 @@ describe('afterTransactionEnds', () => {
     await inTransactionOn(async (frame) => {
       await runInSavepoint(frame, async () => {
         await afterTransactionEnds(end);
-        throw boom;
+        throw boomError;
       }).catch(() => undefined);
       afterLevel = calls.length;
     });
@@ -63,7 +89,7 @@ describe('afterTransactionEnds', () => {
     await inTransactionOn(() => afterTransactionEnds(committed.end));
     await inTransactionOn(async () => {
       await afterTransactionEnds(rolledBack.end);
-      throw boom;
+      throw boomError;
     }).catch(() => undefined);
 
     expect(committed.calls).toEqual([{ outcome: 'committed', inside: false }]);
@@ -101,12 +127,12 @@ describe('afterTransactionEnds', () => {
 
     const rolledBack = await inTransactionOn(async () => {
       await afterTransactionEnds(fail);
-      throw boom;
+      throw boomError;
     }).catch((error: unknown) => error);
 
     expect(rolledBack).toBeInstanceOf(SuppressedError);
     expect((rolledBack as SuppressedError).error).toBe(failure);
-    expect((rolledBack as SuppressedError).suppressed).toBe(boom);
+    expect((rolledBack as SuppressedError).suppressed).toBe(boomError);
   });
 
   it('hands work on from a rolled-back nested transaction whose parent finished to the nearest open transaction, and runs it once', async () => {
@@ -122,7 +148,7 @@ describe('afterTransactionEnds', () => {
         late = runTransaction({}, 'inner', async () => {
           await gate;
           await afterTransactionEnds(end);
-          throw boom;
+          throw boomError;
         }).catch(() => undefined);
       });
       release();
@@ -170,7 +196,7 @@ describe('afterTransactionEnds', () => {
     await inTransactionOn(async (frame) => {
       await runInSavepoint(frame, async () => {
         await runTransaction(owner, 'conn', () => afterTransactionEnds(end));
-        throw boom;
+        throw boomError;
       }).catch(() => undefined);
       expect(calls).toEqual([]);
     });
@@ -194,7 +220,7 @@ describe('afterTransactionEnds', () => {
           await gate;
         });
         await registered;
-        throw boom;
+        throw boomError;
       }).catch(() => undefined);
       release();
       await late;
@@ -255,7 +281,7 @@ describe('afterTransactionEnds', () => {
             await afterTransactionEnds(() => {
               throw failure;
             });
-          throw boom;
+          throw boomError;
         }).catch(() => undefined);
       }).catch((error: unknown) => error);
 
@@ -275,7 +301,7 @@ describe('afterTransactionEnds', () => {
         await afterTransactionEnds(() => seen.push('end 1'));
         await afterRollback(() => seen.push('rollback'));
         await afterTransactionEnds(() => seen.push('end 2'));
-        throw boom;
+        throw boomError;
       }).catch(() => undefined);
       afterLevel = [...seen];
     });
@@ -304,7 +330,7 @@ describe('afterTransactionEnds', () => {
         });
         release();
         await q;
-        throw boom;
+        throw boomError;
       }).catch(() => undefined);
       expect(calls).toEqual([]);
     });
@@ -328,7 +354,7 @@ describe('afterTransactionEnds', () => {
           await gate;
         });
         await registered;
-        throw boom;
+        throw boomError;
       }).catch(() => undefined);
       release();
       await inner;
@@ -345,7 +371,7 @@ describe('afterTransactionEnds', () => {
     await inTransactionOn(async (frame) => {
       await runInSavepoint(frame, async () => {
         timer = new Promise<void>((resolve) => setImmediate(resolve)).then(() => afterTransactionEnds(end));
-        throw boom;
+        throw boomError;
       }).catch(() => undefined);
       await timer;
     });
@@ -435,7 +461,7 @@ describe('afterTransactionEnds', () => {
     await inTransactionOn(async () => {
       await runTransaction(owner, 'conn', async () => {
         timer = new Promise<void>((resolve) => setImmediate(resolve)).then(() => afterTransactionEnds(end));
-        throw boom;
+        throw boomError;
       }).catch(() => undefined);
       await timer;
     });
@@ -453,12 +479,60 @@ describe('failed after-rollback work with an error the framework shows another w
       await afterRollback(() => {
         throw failure;
       });
-      throw boom;
+      throw boomError;
     }).catch((error: unknown) => error as SuppressedError);
 
     expect(caught).toBeInstanceOf(SuppressedError);
     expect((caught as SuppressedError).message).toContain('left out');
     expect((caught as SuppressedError).message).not.toContain('payload-secret-77');
     expect((caught as SuppressedError).error).toBe(failure);
+  });
+});
+
+describe('after-rollback work that fails with what cannot be read', () => {
+  it.each(UNREADABLE)('still hands out a SuppressedError with the original error: $what', async ({ make, said }) => {
+    const value = make();
+    const caught = await inTransactionOn(async () => {
+      await afterRollback(() => {
+        throw value;
+      });
+      throw boomError;
+    }).catch((error: unknown) => error as SuppressedError);
+
+    expect(caught).toBeInstanceOf(SuppressedError);
+    expect(caught.suppressed === boomError).toBe(true);
+    expect(caught.error === value).toBe(true);
+    expect(caught.message.endsWith(`is rolled back): ${said}`)).toBe(true);
+  });
+
+  it('reads no err of a rollback from a revoked proxy', () => {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+
+    revoke();
+    expect(errOfRollback(proxy)).toBeUndefined();
+  });
+
+  it('rethrows a revoked proxy the callback threw', async () => {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+
+    revoke();
+    // A boolean and not the value: resolving a promise with a revoked proxy reads it.
+    const same = await inTransactionOn(async () => {
+      throw proxy;
+    }).then(
+      () => false,
+      (error: unknown) => error === proxy,
+    );
+
+    expect(same).toBe(true);
+    const caught = await inTransactionOn(async () => {
+      await afterRollback(() => {
+        throw new Error('cleanup failed');
+      });
+      throw proxy;
+    }).catch((error: unknown) => error as SuppressedError);
+
+    expect(caught).toBeInstanceOf(SuppressedError);
+    expect(caught.suppressed === proxy).toBe(true);
   });
 });

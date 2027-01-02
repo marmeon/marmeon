@@ -8,7 +8,15 @@ import {
   type Redactor,
   type ServiceProviderClass,
 } from '@marmeon/core';
-import { coreSolutions, loadDiscoveredPackages, messageBase, sendConsoleLogsToStderr, trace } from '@marmeon/core/internal';
+import {
+  coreSolutions,
+  isThrown,
+  loadDiscoveredPackages,
+  messageBase,
+  messageOf,
+  sendConsoleLogsToStderr,
+  trace,
+} from '@marmeon/core/internal';
 import { channels, type CommandRunMessage } from '@marmeon/core/diagnostics';
 import {
   CommandArgumentsError,
@@ -119,7 +127,7 @@ async function runCommandLine(
     try {
       parseCommandArgs(builtIn, rest);
     } catch (error) {
-      if (!(error instanceof CommandArgumentsError)) throw error;
+      if (!isThrown(error, CommandArgumentsError)) throw error;
       // No app is loaded for a built-in that needs none, and its code is not run for a wrong call: the core's lists mask the message.
       output.error((await redactorAfter(undefined, root)).text(error.message));
 
@@ -139,7 +147,7 @@ async function runCommandLine(
       // A name used twice is fatal even for `list`: the clash is found while the app registers.
       if (!listing || loaded instanceof CommandSetupError) {
         // Node's code (ERR_…) beside its message: what one searches for.
-        const code = (loaded as { code?: unknown }).code;
+        const code = codeOf(loaded);
         // The place in the app where it failed: Node's message alone names no file.
         const where = loaded instanceof ConfigError ? undefined : appFrameOf(loaded, root);
         const redactor = await redactorAfter(undefined, root);
@@ -148,7 +156,7 @@ async function runCommandLine(
           redactor.text(
             loaded instanceof ConfigError
               ? loaded.message
-              : `Could not start the application: ${loaded.message}${typeof code === 'string' ? ` (${code})` : ''}${where ? `\n  at ${where}` : ''}`,
+              : `Could not start the application: ${messageOf(loaded)}${typeof code === 'string' ? ` (${code})` : ''}${where ? `\n  at ${where}` : ''}`,
           ),
         );
         await printSolutions(output, loaded, root, failing, redactor);
@@ -159,7 +167,7 @@ async function runCommandLine(
 
       const where = appFrameOf(loaded, root);
 
-      warning = `${loaded.message.split('\n')[0]}${where ? ` (at ${where})` : ''} — showing built-in commands only.`;
+      warning = `${messageOf(loaded).split('\n')[0]}${where ? ` (at ${where})` : ''} — showing built-in commands only.`;
       warning = (await redactorAfter(undefined, root)).text(warning);
       if (!json) output.warn(warning);
     } else {
@@ -249,7 +257,7 @@ async function runCommandLine(
   try {
     parseCommandArgs(Command, rest);
   } catch (error) {
-    if (!(error instanceof CommandArgumentsError)) {
+    if (!isThrown(error, CommandArgumentsError)) {
       printError(output, error, await redactorAfter(app, root));
       reportFailure(app, Command, error);
       await shutDown(app);
@@ -295,7 +303,7 @@ async function runCommandLine(
     }
 
     // An argument the command itself refuses is a wrong call, like one `parseCommandArgs` refuses: exit 2, not an error to report.
-    if (error instanceof CommandArgumentsError) {
+    if (isThrown(error, CommandArgumentsError)) {
       output.error((await redactorAfter(app, root)).text(error.message));
 
       return EXIT_USAGE;
@@ -308,6 +316,15 @@ async function runCommandLine(
     return 1;
   } finally {
     await shutDown(app);
+  }
+}
+
+/** The `code` of an error, `undefined` where it cannot be read. */
+function codeOf(error: Error): unknown {
+  try {
+    return (error as { code?: unknown }).code;
+  } catch {
+    return undefined;
   }
 }
 
@@ -326,7 +343,7 @@ async function lookupFailed(output: Output, app: Application | undefined, root: 
     printError(output, failure, redactor);
 
     // Two or more providers that fail come as one AggregateError, of which `printError` prints the count alone.
-    if (failure instanceof AggregateError) for (const each of failure.errors) printError(output, each, redactor);
+    if (isThrown(failure, AggregateError)) for (const each of failure.errors) printError(output, each, redactor);
   }
 
   forceExit();

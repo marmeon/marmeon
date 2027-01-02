@@ -23,6 +23,7 @@ import {
   environmentChecks,
   guardedLog,
   guardedWarn,
+  isThrown,
   messageBase,
   runWithRequest,
   shownFor,
@@ -738,7 +739,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
   const reported = new WeakMap<Request, WeakSet<object>>();
   /** Hands a server error (not a client one, an `HttpError` below 500) to the reporters: the request's method, route name and path, never its body, cookies or headers. */
   const giveToReporters = (error: unknown, failed: Request, phase?: 'deferred' | 'after-response' | 'terminate'): void => {
-    if (error instanceof HttpError && isResponseStatus(error.status) && error.status < 500) return;
+    if (isThrown(error, HttpError) && isResponseStatus(error.status) && error.status < 500) return;
     // The same error object reaches us twice when a controller awaits a promise that its deferred work returns too.
     if (typeof error === 'object' && error !== null && reported.get(failed)?.has(error)) return;
     const route = matched.get(failed);
@@ -858,9 +859,9 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
   const renderFailure = async (error: unknown, failed: Request, scope?: Container): Promise<Response> => {
     if (exceptions.hasSubscribers) {
       const status =
-        error instanceof HttpError && isResponseStatus(error.status)
+        isThrown(error, HttpError) && isResponseStatus(error.status)
           ? error.status
-          : error instanceof ValidationError
+          : isThrown(error, ValidationError)
             ? 422
             : 500;
       const routePath = matched.get(failed)?.path;
@@ -1067,7 +1068,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
 
     return sizedJson(
       { message: 'Server Error' },
-      { status: error instanceof HttpError && isResponseStatus(error.status) ? error.status : 500 },
+      { status: isThrown(error, HttpError) && isResponseStatus(error.status) ? error.status : 500 },
     );
   };
 
@@ -1083,7 +1084,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
   ): Response => {
     const translator = scope?.has(Translator) ? scope.make(Translator) : undefined;
 
-    if (error instanceof ValidationError) {
+    if (isThrown(error, ValidationError)) {
       const { message, errors } = translator ? error.translate(translator) : error;
 
       return Response.json(

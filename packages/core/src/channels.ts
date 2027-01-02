@@ -7,6 +7,7 @@ import { channel as plainChannel, tracingChannel, type TracingChannel } from 'no
 import type { Application } from './application.ts';
 import { currentJob, currentRequest, currentTask } from './request-context.ts';
 import { shownFor } from './shown-errors.ts';
+import { stackOf } from './thrown-name.ts';
 
 /**
  * What every message carries.
@@ -420,10 +421,7 @@ function guarded<M>(
     try {
       handler(message);
     } catch (error) {
-      process.emitWarning(
-        `A subscriber of marmeon:${name} failed: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`,
-        'MarmeonDiagnosticsWarning',
-      );
+      process.emitWarning(`A subscriber of marmeon:${name} failed: ${stackOf(error)}`, 'MarmeonDiagnosticsWarning');
     }
   };
 }
@@ -640,7 +638,7 @@ function within<M extends MessageBase, T>(channel: TracingChannel<M>, message: M
       } catch (error) {
         if (called && started === undefined) throw error; // the operation itself threw, synchronously
         process.emitWarning(
-          `A wrapper of marmeon:${String(nameOf(channel))} failed: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`,
+          `A wrapper of marmeon:${String(nameOf(channel))} failed: ${stackOf(error)}`,
           'MarmeonDiagnosticsWarning',
         );
       }

@@ -35,6 +35,19 @@ export function messageOf(error: unknown): string {
   }
 }
 
+/** The stack of what was thrown, or its {@link messageOf} where it has none that can be read. Always a string. @internal */
+export function stackOf(error: unknown): string {
+  try {
+    const stack: unknown = error instanceof Error ? error.stack : undefined;
+
+    if (typeof stack === 'string') return stack;
+  } catch {
+    // A getter or the traps of a Proxy.
+  }
+
+  return messageOf(error);
+}
+
 /**
  * `instanceof` for what was thrown, which never throws: a value whose class cannot be asked (a revoked Proxy, a `getPrototypeOf`
  * trap that throws) is none. @internal
