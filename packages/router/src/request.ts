@@ -341,13 +341,14 @@ export function lowerBodyLimit(request: Request, bytes: number): Promise<void> |
   const tooLarge = () => new HttpError(413, `The request body exceeds ${limit} bytes.`);
   const declared = request.headers.get('content-length');
 
-  if (declared !== null && /^\d+$/.test(declared) && Number(declared) > limit) return Promise.reject(tooLarge());
+  // The `!(… <= limit)` form refuses under a limit that is not a number.
+  if (declared !== null && /^\d+$/.test(declared) && !(Number(declared) <= limit)) return Promise.reject(tooLarge());
   const read = sizes.get(request);
 
   if (!read) return undefined;
 
   return read.then((size) => {
-    if (size > limit) throw tooLarge();
+    if (!(size <= limit)) throw tooLarge();
   });
 }
 
@@ -388,6 +389,7 @@ async function readBody(request: Request, limit: number): Promise<Uint8Array<Arr
   const tooLarge = () => new HttpError(413, `The request body exceeds ${limit} bytes.`);
   const declared = Number(request.headers.get('content-length'));
 
+  // Not `!(declared <= limit)`: a `Content-Length` that is no number passes here, and the bytes are counted.
   if (declared > limit) throw tooLarge();
 
   const chunks: Uint8Array[] = [];
@@ -399,7 +401,7 @@ async function readBody(request: Request, limit: number): Promise<Uint8Array<Arr
 
     if (done) break;
     size += value.byteLength;
-    if (size > limit) {
+    if (!(size <= limit)) {
       await reader.cancel();
       throw tooLarge();
     }

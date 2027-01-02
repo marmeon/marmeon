@@ -169,7 +169,7 @@ export interface KernelOptions {
    * `ServerConfig.debug` (`NODE_ENV=development`, never "not production"); off without a `ServerConfig`.
    */
   debug?: boolean;
-  /** Largest accepted request body in bytes. Defaults to `ServerConfig.maxBodyBytes` (env `SERVER_MAX_BODY_MB`), else 8 MiB. */
+  /** Largest accepted request body in bytes. Defaults to `ServerConfig.maxBodyBytes` (env `SERVER_MAX_BODY_MB`), else 8 MiB. `Infinity` is no limit. Throws a `TypeError` for a value that does not convert to a number, such as `NaN`. */
   maxBodyBytes?: number;
   /** Most fields and groups one form body may build, a positive whole number. Defaults to `ServerConfig.maxFormFields` (env `SERVER_MAX_FORM_FIELDS`), else 50,000. */
   maxFormFields?: number;
@@ -332,6 +332,22 @@ export function refuseUndecidedRoutes(application: Application): void {
   throw new RouteAccessError(parts.join('\n\n'));
 }
 
+/** A value a caller handed in, as a refusal shows it. An object is never converted: `String` throws for one without a prototype. */
+const shown = (value: unknown): string => {
+  if (typeof value === 'string') return JSON.stringify(value);
+
+  return typeof value === 'object' && value !== null ? Object.prototype.toString.call(value) : String(value);
+};
+
+/** Whether `value` converts to no number. `Number` throws for a Symbol and for an object without a primitive value. */
+const isNoNumber = (value: unknown): boolean => {
+  try {
+    return Number.isNaN(Number(value));
+  } catch {
+    return true;
+  }
+};
+
 /**
  * The HTTP kernel: a route table does the URL matching, the Marmeon router runs the
  * typed middleware pipeline and the action. Controllers and middleware classes
@@ -369,10 +385,15 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
   } = kernelOptions;
 
   // Before anything else is set up, so a refused start leaves nothing behind.
-  if (maxFormFields !== undefined && (!Number.isSafeInteger(maxFormFields) || maxFormFields <= 0)) {
-    const got = typeof maxFormFields === 'string' ? JSON.stringify(maxFormFields) : String(maxFormFields);
+  // A limit that is no number would answer every body with a 413: a configuration error, said at the start.
+  if (maxBodyBytes !== undefined && isNoNumber(maxBodyBytes)) {
+    throw new TypeError(`createHttpKernel(): maxBodyBytes takes a number of bytes — got ${shown(maxBodyBytes)}.`);
+  }
 
-    throw new TypeError(`createHttpKernel(): maxFormFields takes a positive whole number of fields — got ${got}.`);
+  if (maxFormFields !== undefined && (!Number.isSafeInteger(maxFormFields) || maxFormFields <= 0)) {
+    throw new TypeError(
+      `createHttpKernel(): maxFormFields takes a positive whole number of fields — got ${shown(maxFormFields)}.`,
+    );
   }
 
   refuseUndecidedRoutes(application);

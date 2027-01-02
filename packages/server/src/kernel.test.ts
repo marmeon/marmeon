@@ -585,6 +585,7 @@ describe('createHttpKernel — requests & responses', async () => {
 describe('createHttpKernel — the default body limit', async () => {
   const routes = openRoutes((Route) => {
     Route.put('/drafts/:id', (ctx) => ctx.input());
+    Route.put('/small/:id', (ctx) => ctx.input()).maxBodyBytes(1024);
   });
   const application = await createApplication(
     {
@@ -596,8 +597,8 @@ describe('createHttpKernel — the default body limit', async () => {
     { env: { APP_KEY: generateKey() } },
   );
   const app = createHttpKernel(application);
-  const put = (bytes: number) =>
-    app.request('/drafts/1', {
+  const put = (bytes: number, kernel = app, path = '/drafts/1') =>
+    kernel.request(path, {
       method: 'PUT',
       body: JSON.stringify({ text: 'x'.repeat(bytes - JSON.stringify({ text: '' }).length) }),
       headers: { 'content-type': 'application/json', accept: 'application/json' },
@@ -607,6 +608,50 @@ describe('createHttpKernel — the default body limit', async () => {
     expect(application.container.make(ServerConfig).maxBodyBytes).toBe(8 * 1024 ** 2);
     expect((await put(8 * 1024 ** 2)).status).toBe(200);
     expect((await put(8 * 1024 ** 2 + 1)).status).toBe(413);
+  });
+
+  it.each<[string, unknown]>([
+    ['NaN', NaN],
+    ['"8mb"', '8mb'],
+    ['[object Object]', {}],
+    ['[object Object]', Object.create(null)],
+    ['Symbol(8mb)', Symbol('8mb')],
+  ])('refuses createHttpKernel({ maxBodyBytes }) with %s', (shown, value) => {
+    expect(() => createHttpKernel(application, { maxBodyBytes: value as number })).toThrow(
+      new TypeError(`createHttpKernel(): maxBodyBytes takes a number of bytes — got ${shown}.`),
+    );
+  });
+
+  it.each<[string, unknown]>([
+    ['Infinity', Infinity],
+    ['0', 0],
+    ['-1', -1],
+    ['104857.6', 104857.6],
+    ['"1024"', '1024'],
+    ['null', null],
+  ])('starts with createHttpKernel({ maxBodyBytes: %s })', (_shown, value) => {
+    expect(() => createHttpKernel(application, { maxBodyBytes: value as number })).not.toThrow();
+  });
+
+  it('refuses a ServerConfig an app bound itself, with a limit that is no number', () => {
+    const config = application.container.make(ServerConfig);
+
+    application.container.instance(ServerConfig, { ...config, maxBodyBytes: NaN });
+
+    try {
+      expect(() => createHttpKernel(application)).toThrow(
+        new TypeError('createHttpKernel(): maxBodyBytes takes a number of bytes — got NaN.'),
+      );
+    } finally {
+      application.container.instance(ServerConfig, config);
+    }
+  });
+
+  it("takes Infinity as no limit, which a route's maxBodyBytes() still lowers", async () => {
+    const unlimited = createHttpKernel(application, { maxBodyBytes: Infinity });
+
+    expect((await put(9 * 1024 ** 2, unlimited)).status).toBe(200);
+    expect((await put(2048, unlimited, '/small/1')).status).toBe(413);
   });
 });
 
@@ -663,6 +708,7 @@ describe('createHttpKernel — the limit on fields and groups of a form body', a
     ['1.5', 1.5],
     ['Infinity', Infinity],
     ['"5"', '5'],
+    ['[object Object]', Object.create(null)],
   ])('refuses createHttpKernel({ maxFormFields }) with %s', (shown, value) => {
     expect(() => createHttpKernel(application, { maxFormFields: value as number })).toThrow(
       new TypeError(`createHttpKernel(): maxFormFields takes a positive whole number of fields — got ${shown}.`),

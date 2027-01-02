@@ -170,6 +170,33 @@ describe('Route.maxBodyBytes()', () => {
     expect((await send('narrow.group', body(KB))).status).toBe(200);
   });
 
+  it("refuses every body when the server's limit is not a number, whatever the route's says", async () => {
+    seen.length = 0;
+    // `marked` reads nothing, so only the declared length can refuse it.
+    expect((await send('marked', post('/marked', 'a=1', { 'content-length': '3' }), NaN)).status).toBe(413);
+    expect(seen).toEqual([]);
+    expect((await send('small', post('/small', chunked(3)), NaN)).status).toBe(413);
+  });
+
+  it('refuses a body read before the route limit applies when the server limit is not a number', async () => {
+    const request = post('/marked', 'a=1');
+
+    // Read under the default limit, so that the route's limit is what judges the size.
+    createRequestState(request);
+    await requestBytes(request);
+    const state = createRequestState(request, { maxBodyBytes: NaN });
+    const route = router.routes.find((candidate) => candidate.routeName === 'marked')!;
+
+    seen.length = 0;
+    const response = await router.dispatch(
+      route,
+      { request, params: {} },
+      { state, onError: (error) => new Response(null, { status: (error as { status: number }).status }) },
+    );
+
+    expect([response.status, seen]).toEqual([413, []]);
+  });
+
   it("never raises the server's limit", async () => {
     const refused = await send('group.big', post('/x', 'a='.padEnd(KB, 'x')), 512);
 
