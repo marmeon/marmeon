@@ -320,7 +320,7 @@ describe.each(drivers)('groups and what is computed from many rows, on %s', (dri
     async function teams(having: (o: any) => unknown): Promise<number[]> {
       const rows = await random
         .from({ o: 'random_teams' })
-        .groupBy(({ o }: any) => [o.id, o.n])
+        .groupBy(({ o }: any) => [o.id, o.n, o.u])
         .having(({ o }: any) => having(o))
         .orderBy(({ o }: any) => o.id)
         .select(({ o }: any) => ({ id: o.id }))
@@ -396,6 +396,19 @@ describe.each(drivers)('groups and what is computed from many rows, on %s', (dri
         (o) => exists(alike(random.from({ d: outerJoined(o.id) }).select(({ d }: any) => ({ v: d.v })))),
         [1, 2, 3, 4],
       ],
+      [
+        'not() of in() of the group itself, over such a list',
+        (o) =>
+          not(
+            o.u.in(
+              random
+                .from({ d: outerJoined(o.n) })
+                .where(({ d }: any) => d.v.isNotNull())
+                .select(({ d }: any) => ({ v: d.v })),
+            ),
+          ),
+        [2, 5],
+      ],
     ])('finds the groups by %s', async (_, having, expected) => {
       expect(await teams(having)).toEqual(expected);
     });
@@ -426,6 +439,9 @@ describe.each(drivers)('groups and what is computed from many rows, on %s', (dri
         await teams(() => condition);
         expect(sent.sql).not.toContain('if(true');
       }
+
+      await teams((o) => o.u.in(below(1)));
+      expect(sent.sql).not.toContain('if(true');
 
       await teams((o) =>
         exists(

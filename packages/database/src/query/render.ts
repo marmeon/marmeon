@@ -2884,9 +2884,11 @@ class Rendering {
     return part.kind === 'column' && outers ? `if(true, ${piece.text}, null)` : piece.text;
   }
 
-  /** What `write` gives, and whether it wrote a grouped column of a query around this one as the smallest of its group. */
-  #watched<Written>(write: () => Written): { written: Written; outers: boolean } {
-    const outside = this.#scopes.slice(0, -1);
+  /**
+   * What `write` gives, and whether it wrote a grouped column of one of the `outside` selects as the smallest of its group: by
+   * default those around this one.
+   */
+  #watched<Written>(write: () => Written, outside = this.#scopes.slice(0, -1)): { written: Written; outers: boolean } {
     const leasts = outside.map((scope) => scope.leasts);
     const written = write();
 
@@ -3038,7 +3040,8 @@ class Rendering {
     const kept = (piece: Piece): Piece => (nulled ? { ...piece, text: `if(true, ${piece.text}, null)` } : piece);
     let left = kept(written);
     const [between, bared, named] = [this.#parameters.length, this.#bared, this.#frame?.named.size];
-    const listed = this.#watched(() => this.#oneColumn(query, position));
+    // Seen from the query of the list, the select with this `in()` is outside too.
+    const listed = this.#watched(() => this.#oneColumn(query, position), [...this.#scopes]);
     let inner = listed.written;
     const { quote, instant, limitInList, uuidAsText } = this.#dialect;
     const [type, other] = alike(left.type, inner.piece.type);
