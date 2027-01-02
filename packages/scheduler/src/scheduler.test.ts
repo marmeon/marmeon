@@ -178,6 +178,39 @@ class FailingTask {
   }
 }
 
+/** An error whose `message` cannot be read. */
+const unreadableMessage = () =>
+  Object.defineProperty(new RangeError(), 'message', {
+    get() {
+      throw new Error('the message cannot be read');
+    },
+  });
+
+/** What can be thrown and not be read, and the text that stands for it. `thrown` is a function, so that Vitest never prints the value. */
+const UNREADABLE: { what: string; thrown: () => unknown; text: string }[] = [
+  { what: 'an object without a prototype', thrown: () => Object.create(null) as unknown, text: 'an error' },
+  { what: 'an error whose message getter throws', thrown: unreadableMessage, text: 'RangeError' },
+  {
+    what: 'a revoked Proxy',
+    thrown: () => {
+      const { proxy, revoke } = Proxy.revocable({}, {});
+
+      revoke();
+
+      return proxy;
+    },
+    text: 'an error',
+  },
+];
+
+/** A task that throws `value`. */
+const throwsValue = (value: unknown) =>
+  class {
+    handle(): never {
+      throw value;
+    }
+  };
+
 class PruneCommand {
   static command = 'fixture:prune';
   static description = 'Prunes';
@@ -2718,6 +2751,35 @@ describe('events', () => {
           .name(name);
       });
 
+    it.each((['schedule:run', 'schedule:test'] as const).flatMap((command) => UNREADABLE.map((row) => ({ command, ...row }))))(
+      '$command prints a line for a task that throws $what and exits with 1',
+      async ({ command, thrown, text: shownAs }) => {
+        const { code, text } = await print(
+          defineSchedule((s) => void s.call(throwsValue(thrown())).everyMinute().name('unreadable')),
+          command,
+          command === 'schedule:test' ? ['unreadable'] : [],
+        );
+
+        expect(code).toBe(1);
+        expect(text).toContain(`unreadable: failed: ${shownAs}`);
+      },
+    );
+
+    it('schedule:test never shows the original text of an error whose stand-in cannot be read', async () => {
+      const original = new Error('bad token payload-secret-77');
+
+      showInstead(original, unreadableMessage());
+      const { code, text } = await print(
+        defineSchedule((s) => void s.call(throwsValue(original)).everyMinute().name('unreadable')),
+        'schedule:test',
+        ['unreadable'],
+      );
+
+      expect(code).toBe(1);
+      expect(text).toContain('unreadable: failed: RangeError');
+      expect(text).not.toContain('payload-secret-77');
+    });
+
     it('schedule:run names a task held back for a failed last-tick write, masked, and exits with 1 even when nothing else is due', async () => {
       const cache = new FlakyCache();
       const hourly = defineSchedule((s) => void s.call(CountRun).hourlyAt(0).name('sync marmeon_session=s3ss10nvalue'));
@@ -3008,6 +3070,219 @@ describe('events', () => {
     fake.assertDispatched(ScheduledTaskFinished);
     fake.assertNotDispatched(ScheduledTaskFailed);
     await app.shutdown();
+  });
+});
+
+describe('an error that cannot be read', () => {
+  const ranAll = async (scheduler: Scheduler, time: number) =>
+    Promise.all((await scheduler.tick(time)).runs.map((run) => run.done));
+
+  it.each(UNREADABLE)(
+    'a task that throws $what fails alone: it is reported and sent, and the other task runs',
+    async ({ thrown, text }) => {
+      const value = thrown();
+      const failed: ScheduledTaskFailed[] = [];
+
+      reported.length = 0;
+      const { scheduler, app, clock, log, runs } = await boot(
+        defineSchedule((s) => {
+          s.call(throwsValue(value)).everyMinute().name('unreadable');
+          s.call(CountRun).everyMinute().name('count');
+        }),
+        { providers: [ReportingProvider], listeners: [listen(ScheduledTaskFailed, (event) => void failed.push(event))] },
+      );
+      const results = await ranAll(scheduler, clock.now());
+
+      await app.container.make(ErrorReports).flush();
+      expect(results.map((result) => result.outcome)).toEqual(['failed', 'ran']);
+      expect(failed).toHaveLength(1);
+      expect(failed[0]!.error === value).toBe(true);
+      expect(reported).toMatchObject([
+        { source: 'schedule', error: { name: 'Error', message: 'Unprintable error' }, context: { task: 'unreadable' } },
+      ]);
+      expect(log.entries).toContainEqual(
+        expect.objectContaining({
+          level: 'error',
+          message: 'Failed: unreadable',
+          context: expect.objectContaining({ exception: text }),
+        }),
+      );
+      await ranAll(scheduler, clock.travel({ minutes: 1 }));
+      expect(runs.count('count')).toBe(2);
+      await app.shutdown();
+    },
+  );
+
+  it.each(UNREADABLE)(
+    'a listener of ScheduledTaskStarting that throws $what does not keep the task from running',
+    async ({ thrown, text }) => {
+      const value = thrown();
+      const { scheduler, app, clock, log, runs } = await boot(
+        defineSchedule((s) => void s.call(CountRun).everyMinute().name('count')),
+        {
+          listeners: [
+            listen(ScheduledTaskStarting, () => {
+              throw value;
+            }),
+          ],
+        },
+      );
+      const [result] = await ranAll(scheduler, clock.now());
+
+      expect(result!.outcome).toBe('ran');
+      expect(runs.count('count')).toBe(1);
+      expect(log.entries).toContainEqual(
+        expect.objectContaining({ level: 'warn', message: `A listener of ScheduledTaskStarting failed: ${text}` }),
+      );
+      await app.shutdown();
+    },
+  );
+
+  it.each([
+    {
+      event: ScheduledTaskFailed,
+      schedule: defineSchedule((s) => void s.call(FailingTask).everyMinute().name('task')),
+      outcome: 'failed',
+    },
+    {
+      event: ScheduledTaskFinished,
+      schedule: defineSchedule((s) => void s.call(CountRun).everyMinute().name('task')),
+      outcome: 'ran',
+    },
+    {
+      event: ScheduledTaskSkipped,
+      schedule: defineSchedule(
+        (s) =>
+          void s
+            .call(CountRun)
+            .everyMinute()
+            .name('task')
+            .when(() => false),
+      ),
+      outcome: 'skipped',
+    },
+  ])(
+    'a listener of $event.name that throws an object without a prototype changes nothing about the run',
+    async ({ event, schedule, outcome }) => {
+      const value: unknown = Object.create(null);
+      const { scheduler, app, clock, log } = await boot(schedule, {
+        listeners: [
+          listen(event, () => {
+            throw value;
+          }),
+        ],
+      });
+      const [result] = await ranAll(scheduler, clock.now());
+
+      expect(result!.outcome).toBe(outcome);
+      expect(log.entries).toContainEqual(
+        expect.objectContaining({ level: 'warn', message: `A listener of ${event.name} failed: an error` }),
+      );
+      await app.shutdown();
+    },
+  );
+
+  it('a redactor that throws hides the text of a failure and of a listener error, and the run still ends', async () => {
+    const failed: ScheduledTaskFailed[] = [];
+    const { scheduler, app, clock, log } = await boot(
+      defineSchedule((s) => void s.call(FailingTask).everyMinute().name('failing')),
+      {
+        listeners: [
+          listen(ScheduledTaskFailed, (event) => {
+            failed.push(event);
+            throw new Error('the pager is down');
+          }),
+        ],
+      },
+    );
+    const redactor = app.container.make(Redactor);
+    const redact = redactor.text.bind(redactor);
+    // Only for the two errors: a redactor that fails for every text also drops the line itself.
+    const text = vi.spyOn(redactor, 'text').mockImplementation((value) => {
+      if (/the report service is down|the pager is down/.test(value)) throw new Error('the pattern failed');
+
+      return redact(value);
+    });
+
+    try {
+      const [result] = await ranAll(scheduler, clock.now());
+
+      expect(result!.outcome).toBe('failed');
+      expect(failed).toHaveLength(1);
+      expect(log.entries).toContainEqual(
+        expect.objectContaining({ level: 'warn', message: 'A listener of ScheduledTaskFailed failed: [redacted]' }),
+      );
+      expect(log.entries).toContainEqual(
+        expect.objectContaining({
+          level: 'error',
+          message: 'Failed: failing',
+          context: expect.objectContaining({ exception: '[redacted]' }),
+        }),
+      );
+      expect(JSON.stringify(log.entries)).not.toMatch(/the report service is down|the pager is down/);
+    } finally {
+      text.mockRestore();
+    }
+
+    await app.shutdown();
+  });
+
+  it("an error whose stand-in cannot be read never shows the original's text", async () => {
+    const original = new Error('bad token payload-secret-77');
+
+    showInstead(original, unreadableMessage());
+    reported.length = 0;
+    const { scheduler, app, clock, log } = await boot(
+      defineSchedule((s) => void s.call(throwsValue(original)).everyMinute().name('unreadable')),
+      {
+        providers: [ReportingProvider],
+        listeners: [
+          listen(ScheduledTaskFailed, (event) => {
+            throw event.error;
+          }),
+        ],
+      },
+    );
+    const [result] = await ranAll(scheduler, clock.now());
+
+    await app.container.make(ErrorReports).flush();
+    expect(result!.outcome).toBe('failed');
+    expect(result!.error === original).toBe(true);
+    expect(log.entries).toContainEqual(
+      expect.objectContaining({ message: 'Failed: unreadable', context: expect.objectContaining({ exception: 'RangeError' }) }),
+    );
+    expect(log.entries.map((entry) => entry.message)).toContain('A listener of ScheduledTaskFailed failed: RangeError');
+    expect(reported).toHaveLength(1);
+    expect(JSON.stringify(log.entries)).not.toContain('payload-secret-77');
+    expect(JSON.stringify(reported)).not.toContain('payload-secret-77');
+    await app.shutdown();
+  });
+
+  it.each(UNREADABLE)('the loop of schedule:work ticks on after a tick that rejects with $what', async ({ thrown, text }) => {
+    const value = thrown();
+    const exceptions: unknown[] = [];
+    const log = { error: (_message: string, context: { exception: unknown }) => void exceptions.push(context.exception) };
+    const stop = new AbortController();
+    let ticks = 0;
+    const failing = {
+      tick: () => {
+        ticks++;
+
+        return Promise.reject(value);
+      },
+    } as unknown as Scheduler;
+    const clock = new TestClock();
+    let sleeps = 0;
+
+    await new ScheduleWorker(failing, clock, log as unknown as Logger, new Redactor()).run({
+      signal: stop.signal,
+      sleep: async (ms) => {
+        if (++sleeps > 2) stop.abort();
+        clock.travel({ milliseconds: ms });
+      },
+    });
+    expect(ticks).toBe(2);
+    expect(exceptions).toEqual([text, text]);
   });
 });
 
@@ -4238,6 +4513,24 @@ describe('s.job() next to a job named <job>:schedule', () => {
         key: 'schedule:nesting-task',
         kind: 'unique',
       });
+      await app.shutdown();
+    });
+
+    it('keeps a thrown value whose class cannot be asked: the run fails with it, not with another error', async () => {
+      const { proxy, revoke } = Proxy.revocable({}, {});
+
+      revoke();
+      class RevokedJob {
+        static readonly job = 'revoking';
+        static readonly schema = v.object({});
+        handle(): never {
+          throw proxy;
+        }
+      }
+      const { result, app } = await withSync([RevokedJob], RevokedJob, 'revoking-task');
+
+      expect(result.outcome).toBe('failed');
+      expect(result.error === proxy).toBe(true);
       await app.shutdown();
     });
 

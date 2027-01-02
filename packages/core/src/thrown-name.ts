@@ -35,6 +35,17 @@ export function messageOf(error: unknown): string {
   }
 }
 
+/** What was thrown as `name: message`, or its {@link messageOf} when it is no error. An error that cannot be read is its {@link thrownName}. Never throws. @internal */
+export function namedMessageOf(thrown: unknown): string {
+  try {
+    if (thrown instanceof Error) return `${thrown.name}: ${thrown.message}`;
+  } catch {
+    return thrownName(thrown);
+  }
+
+  return messageOf(thrown);
+}
+
 /** The stack of what was thrown, or its {@link messageOf} where it has none that can be read. Always a string. @internal */
 export function stackOf(error: unknown): string {
   try {

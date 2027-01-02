@@ -12,7 +12,16 @@ import {
   Redactor,
   type Container,
 } from '@marmeon/core';
-import { messageBase, runWithTask, showInstead, shownFor, trace } from '@marmeon/core/internal';
+import {
+  isThrown,
+  messageBase,
+  messageOf,
+  namedMessageOf,
+  runWithTask,
+  showInstead,
+  shownFor,
+  trace,
+} from '@marmeon/core/internal';
 import { channels, type ScheduleTaskMessage } from '@marmeon/core/diagnostics';
 import type { JobClass } from '@marmeon/queue';
 import { ScheduleConfig } from './config.ts';
@@ -788,11 +797,9 @@ export class Scheduler {
           try {
             await scope.make(EventDispatcher).dispatch(event);
           } catch (error) {
-            const shown = shownFor(error) ?? error;
+            const text = this.#shown(() => this.#redactor.text(messageOf(shownFor(error) ?? error)));
 
-            logger.warn(
-              `A listener of ${event.constructor.name} failed: ${this.#redactor.text(shown instanceof Error ? shown.message : String(shown))}`,
-            );
+            logger.warn(`A listener of ${event.constructor.name} failed: ${text}`);
           }
         };
         const skip = async (skipped: SkipReason) => {
@@ -874,8 +881,7 @@ export class Scheduler {
             }
           }
         } catch (error) {
-          const shown = shownFor(error) ?? error;
-          const exception = this.#redactor.text(shown instanceof Error ? `${shown.name}: ${shown.message}` : String(shown));
+          const exception = this.#shown(() => this.#redactor.text(namedMessageOf(shownFor(error) ?? error)));
 
           if (this.#container.has(ErrorReports)) {
             this.#container.make(ErrorReports).report(error, {
@@ -962,7 +968,7 @@ export class Scheduler {
           // Loaded defensively: a missing export or a failed import never hides the original error.
           const { JobKeyLockError: lock } = await import('@marmeon/queue/internal').catch(() => ({ JobKeyLockError: undefined }));
 
-          if (typeof lock !== 'function' || !(error instanceof lock)) throw error;
+          if (typeof lock !== 'function' || !isThrown(error, lock)) throw error;
           if (
             error.kind !== 'unique' ||
             error.job !== (definition.target as JobClass).job ||
