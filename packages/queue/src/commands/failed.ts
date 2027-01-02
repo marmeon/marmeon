@@ -1,5 +1,5 @@
-import { Application, Clock, CommandArgumentsError, escapeControls, Redactor } from '@marmeon/core';
-import { messageOf } from '@marmeon/core/internal';
+import { Application, Clock, CommandArgumentsError, escapeControls } from '@marmeon/core';
+import { maskedFor, messageOf } from '@marmeon/core/internal';
 import type { CommandInput } from 'marmeon';
 import { QueueConnections } from '../connections.ts';
 import { assertPriority } from '../queue.ts';
@@ -90,6 +90,11 @@ export class QueueFailedCommand {
   }
 }
 
+/** What a store or driver threw, for a printed line: it may quote a connection URL, so the app's redactor masks it. */
+function quoted(app: Application, error: unknown): string {
+  return maskedFor(app, messageOf(error));
+}
+
 /** What a failed record needs stored to complete: the batch it counts to (`batch`) and the flow it is the parent of (`flow`). `null`: a field that does not read as an id. */
 interface Needs {
   readonly batch?: string | null;
@@ -132,6 +137,7 @@ interface Retryable {
  * unreadable one and a flow that is none refuse too. `outcome` is the record's own (`JobRecord.outcome`), read as it is stored.
  */
 async function storeProblem(
+  app: Application,
   driver: QueueDriver,
   uuid: string,
   role: 'batch' | 'flow',
@@ -156,7 +162,7 @@ async function storeProblem(
     found = await store.find(id);
   } catch (error) {
     return {
-      problem: () => `${what} ${id}, which could not be read (${messageOf(error)}).`,
+      problem: () => `${what} ${id}, which could not be read (${quoted(app, error)}).`,
     };
   }
 
@@ -218,10 +224,12 @@ export class QueueRetryCommand {
 
   readonly #connections: QueueConnections;
   readonly #clock: Clock;
+  readonly #app: Application;
 
-  constructor(connections: QueueConnections, clock: Clock) {
+  constructor(connections: QueueConnections, clock: Clock, app: Application) {
     this.#connections = connections;
     this.#clock = clock;
+    this.#app = app;
   }
 
   async handle({ args, output }: CommandInput): Promise<number> {
@@ -294,7 +302,7 @@ export class QueueRetryCommand {
 
       for (const role of ['batch', 'flow'] as const) {
         if (needs[role] === undefined || refused !== undefined) continue;
-        const found = await storeProblem(driver, job.uuid, role, needs[role], record.outcome);
+        const found = await storeProblem(this.#app, driver, job.uuid, role, needs[role], record.outcome);
 
         if ('problem' in found) refused = found.problem;
         else if (role === 'batch') batch = found;
@@ -311,7 +319,9 @@ export class QueueRetryCommand {
           await assertPriority(priority, kind, connection, driver);
         } catch (error) {
           output.error(
-            escapeControls(`The failed job ${job.uuid} has the priority ${priority} and stays failed: ${messageOf(error)}`),
+            escapeControls(
+              `The failed job ${job.uuid} has the priority ${priority} and stays failed: ${quoted(this.#app, error)}`,
+            ),
           );
           code = 1;
           continue;
@@ -326,7 +336,7 @@ export class QueueRetryCommand {
         try {
           reopened = (await (await driver.composition?.())?.reopenParent(needs.flow)) === true;
         } catch (error) {
-          why = `${why}: ${messageOf(error)}`;
+          why = `${why}: ${quoted(this.#app, error)}`;
         }
 
         if (!reopened) {
@@ -343,7 +353,7 @@ export class QueueRetryCommand {
         // The flow was reopened and the parent is not queued: the flow stays (unmarked) until the parent is retried again or `--unfinished` removes it.
         output.error(
           escapeControls(
-            `The failed job ${job.uuid} stays failed: it could not be queued (${messageOf(error)}). Its flow ${needs.flow} stays until the parent is retried again or queue:prune-batches --unfinished removes it.`,
+            `The failed job ${job.uuid} stays failed: it could not be queued (${quoted(this.#app, error)}). Its flow ${needs.flow} stays until the parent is retried again or queue:prune-batches --unfinished removes it.`,
           ),
         );
         code = 1;
@@ -353,7 +363,7 @@ export class QueueRetryCommand {
       // A batch that was cancelled between the read above and the push ends the job unrun: read it again, and keep the entry where the read before would have refused.
       // A failure that this read would take is not kept: the job may have run and succeeded before the cancel, and a worker that counts it as failed writes its entry anew.
       if (batch !== undefined && !batch.cancelled) {
-        const again = await storeProblem(driver, job.uuid, 'batch', needs.batch!, record.outcome);
+        const again = await storeProblem(this.#app, driver, job.uuid, 'batch', needs.batch!, record.outcome);
 
         // A worker that ran the job and failed it again meanwhile wrote a newer entry, which says what happened: it stays, as below.
         const current = 'problem' in again ? await store.find(job.uuid) : undefined;
@@ -506,10 +516,6 @@ export class QueueSizeCommand {
     this.#app = app;
   }
 
-  #redactor(): Redactor {
-    return this.#app.container.has(Redactor) ? this.#app.container.make(Redactor) : new Redactor();
-  }
-
   async handle({ args, options, output }: CommandInput): Promise<number> {
     const connection = typeof options.connection === 'string' ? options.connection : this.#connections.default;
     const settings = this.#connections.options(connection);
@@ -529,9 +535,8 @@ export class QueueSizeCommand {
     try {
       paused = await this.#connections.paused({ connection });
     } catch (error) {
-      // The text may quote a connection string: it is masked like any other failure a command prints.
       if (!(error instanceof QueueSetupError))
-        output.warn(this.#redactor().text(`Could not read the paused queues, so none is marked: ${messageOf(error)}`));
+        output.warn(`Could not read the paused queues, so none is marked: ${quoted(this.#app, error)}`);
     }
 
     for (const queue of queues)

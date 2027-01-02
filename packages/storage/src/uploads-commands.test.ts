@@ -3,7 +3,7 @@ import { createApplication } from '@marmeon/core';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { MakeUploadsTableCommand, UPLOADS_MIGRATION } from './uploads/commands.ts';
+import { MakeUploadsTableCommand, PruneUploadsCommand, UPLOADS_MIGRATION } from './uploads/commands.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 // The console builds the command through the container, which injects the application.
@@ -75,5 +75,57 @@ describe('make:uploads-table', () => {
     expect(existsSync(join(root, 'modules'))).toBe(false);
     expect(await command().handle(run(root, { module: 'files' }).input)).toBe(0);
     expect(readdirSync(join(root, 'modules/files/migrations'))).toHaveLength(1);
+  });
+});
+
+describe('uploads:prune with a disk whose error quotes a secret', () => {
+  const password = ['hunter2', 'pass', 'word'].join('-');
+  const token = ['tenant', 'value', '4711'].join('-');
+  const thrown = new Error(`connect https://app:${password}@disk.internal refused, tenant_ref=${token}`);
+  // `tenant_ref` is a name the app added: only the app's own redactor knows it. The text ends with its value, so the sentence
+  // around it stays whole only when the foreign text is masked before it is embedded.
+  const masked = 'connect https://app:***@disk.internal refused, tenant_ref=[redacted]';
+  const clean = { listed: true, deleted: 0, failed: 0 };
+
+  async function prune(outcome: Record<string, unknown>): Promise<string[]> {
+    const app = await createApplication(
+      { root: import.meta.dirname, modules: [], discover: false, redact: { keys: ['tenant_ref'] } },
+      { phase: 'build' },
+    );
+    const uploads = {
+      prune: async () => ({ pruned: 0, waiting: 0, failed: 0, elsewhere: new Map(), orphans: clean, ...outcome }),
+    };
+    const command = new PruneUploadsCommand(uploads as never, { now: () => 0 } as never, { lifetimeMinutes: 60 } as never, app);
+    const { lines, input } = run(import.meta.dirname);
+
+    await command.handle(input);
+
+    return lines.filter((line) => !line.startsWith('✓'));
+  }
+
+  it('masks it for a file it could not delete', async () => {
+    expect(await prune({ failed: 1, error: thrown })).toEqual([
+      `✗ 1 temporary upload keeps its row: its file could not be deleted (${masked}). The next uploads:prune tries again.`,
+    ]);
+  });
+
+  it('masks it for a file without a row it could not delete', async () => {
+    expect(await prune({ orphans: { ...clean, failed: 1, error: thrown } })).toEqual([
+      `✗ 1 file without a row stays on the uploads disk: its age could not be read or it could not be deleted (${masked}). The next uploads:prune tries again.`,
+    ]);
+  });
+
+  it('masks it for a disk it could not list', async () => {
+    expect(await prune({ orphans: { ...clean, listed: false, error: thrown } })).toEqual([
+      `✗ The uploads disk could not be listed (${masked}): files without a row stay until a later uploads:prune.`,
+    ]);
+  });
+
+  it('masks it for disks whose storage could not be compared', async () => {
+    const skipped = { reason: 'its storage could not be compared with the other disks', cause: thrown.message };
+
+    expect(await prune({ orphans: { ...clean, skipped } })).toEqual([
+      `! Files without a row were not swept from the uploads disk: its storage could not be compared with the other disks (${masked}). Give uploads a disk of their own (UPLOADS_DISK) to sweep it.`,
+    ]);
   });
 });

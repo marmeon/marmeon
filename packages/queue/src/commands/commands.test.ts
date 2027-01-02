@@ -81,6 +81,7 @@ async function app(
     logger?: Logger;
     priorities?: boolean;
     extra?: unknown[];
+    redact?: { keys: string[] };
   } = {},
 ): Promise<Application & { clock: TestClock }> {
   const clock = new TestClock();
@@ -96,6 +97,7 @@ async function app(
       discover: false,
       providers: [...providers, ...(options.cache ? [CacheServiceProvider] : []), ...((options.extra ?? []) as never[])],
       modules: [{ name: 'test', jobs: (options.jobs ?? [PingJob]) as never }],
+      ...(options.redact === undefined ? {} : { redact: options.redact }),
     },
     {
       env: {
@@ -2157,54 +2159,55 @@ describe('queue:prune-failed and the time it gives the store', () => {
   );
 });
 
-describe('a driver that rejects with a value without a string form', () => {
-  const BATCH = '0190a000-0000-7000-8000-000000000001';
-  const BROKEN = '0190a000-0000-7000-8000-000000000002';
-  const FINE = '0190a000-0000-7000-8000-000000000003';
-  const nothing = (): Promise<never> => Promise.reject(Object.create(null));
+const BATCH = '0190a000-0000-7000-8000-000000000001';
+const BROKEN = '0190a000-0000-7000-8000-000000000002';
+const FINE = '0190a000-0000-7000-8000-000000000003';
 
-  /** A failed job that cannot be retried for the reason under test, and one after it that can. */
-  async function failedJobs(application: Application, extra: Record<string, unknown>) {
-    const connections = application.container.make(QueueConnections);
+/** A failed job that cannot be retried for the reason under test, and one after it that can. */
+async function failedJobs(application: Application, extra: Record<string, unknown>) {
+  const connections = application.container.make(QueueConnections);
 
-    for (const [uuid, record] of [
-      [BROKEN, extra],
-      [FINE, {}],
-    ] as const) {
-      await connections.failed().record({
+  for (const [uuid, record] of [
+    [BROKEN, extra],
+    [FINE, {}],
+  ] as const) {
+    await connections.failed().record({
+      uuid,
+      connection: 'database',
+      queue: 'default',
+      job: 'test.ping',
+      payload: JSON.stringify({
+        v: 2,
         uuid,
-        connection: 'database',
-        queue: 'default',
         job: 'test.ping',
-        payload: JSON.stringify({
-          v: 2,
-          uuid,
-          job: 'test.ping',
-          data: { n: 1 },
-          tries: 1,
-          backoff: [],
-          dispatchedAt: 0,
-          ...record,
-        }),
-        exception: 'Error: x',
-        failedAt: 0,
-      });
-    }
-
-    return connections.driver('database');
+        data: { n: 1 },
+        tries: 1,
+        backoff: [],
+        dispatchedAt: 0,
+        ...record,
+      }),
+      exception: 'Error: x',
+      failedAt: 0,
+    });
   }
 
-  async function retry(application: Application): Promise<string[]> {
-    const retried = input(tempDir('marmeon-queue-commands-'), [BROKEN, FINE]);
+  return connections.driver('database');
+}
 
-    expect(await application.container.make(QueueRetryCommand).handle(retried.input)).toBe(1);
+async function retry(application: Application): Promise<string[]> {
+  const retried = input(tempDir('marmeon-queue-commands-'), [BROKEN, FINE]);
 
-    return retried.lines;
-  }
+  expect(await application.container.make(QueueRetryCommand).handle(retried.input)).toBe(1);
 
-  const queued = `✓ Queued test.ping (${FINE}) again on database/default`;
-  const member = { batch: { id: BATCH, member: BATCH } };
-  const parent = { parentOf: BATCH };
+  return retried.lines;
+}
+
+const queued = `✓ Queued test.ping (${FINE}) again on database/default`;
+const member = { batch: { id: BATCH, member: BATCH } };
+const parent = { parentOf: BATCH };
+
+describe('a driver that rejects with a value without a string form', () => {
+  const nothing = (): Promise<never> => Promise.reject(Object.create(null));
 
   it('queue:retry names it for a batch it cannot read, and goes on', async () => {
     await using application = await app();
@@ -2265,5 +2268,91 @@ describe('a driver that rejects with a value without a string form', () => {
 
     expect(await application.container.make(QueueSizeCommand).handle(sized.input)).toBe(0);
     expect(sized.lines).toEqual(['! Could not read the paused queues, so none is marked: an error', 'database/default: 0']);
+  });
+});
+
+describe('a driver whose error quotes a secret', () => {
+  const password = ['hunter2', 'pass', 'word'].join('-');
+  const token = ['tenant', 'value', '4711'].join('-');
+  const failing = (): Promise<never> =>
+    Promise.reject(new Error(`connect redis://app:${password}@cache.internal:6379 refused, tenant_ref=${token}`));
+  // `tenant_ref` is a name the app added: only the app's own redactor knows it. The text ends with its value, so the sentence
+  // around it stays whole only when the foreign text is masked before it is embedded.
+  const masked = 'connect redis://app:***@cache.internal:6379 refused, tenant_ref=[redacted]';
+  const masking = () => app({ redact: { keys: ['tenant_ref'] } });
+
+  it('queue:retry masks it for a batch it cannot read', async () => {
+    await using application = await masking();
+    const driver = await failedJobs(application, member);
+
+    vi.spyOn(driver, 'composition').mockResolvedValue({ find: failing } as never);
+    expect(await retry(application)).toEqual([
+      `✗ The failed job ${BROKEN} belongs to the batch ${BATCH}, which could not be read (${masked}). It is not retried and stays failed.`,
+      queued,
+    ]);
+  });
+
+  it('queue:retry masks it for a batch it cannot read again after the push', async () => {
+    await using application = await masking();
+    const driver = await failedJobs(application, member);
+    const find = vi.fn().mockResolvedValueOnce({ kind: 'batch', failedJobIds: [], failedJobs: 0 }).mockImplementation(failing);
+
+    vi.spyOn(driver, 'composition').mockResolvedValue({ find } as never);
+    const retried = input(tempDir('marmeon-queue-commands-'), [BROKEN]);
+
+    expect(await application.container.make(QueueRetryCommand).handle(retried.input)).toBe(1);
+    expect(retried.lines).toEqual([
+      `✗ The failed job ${BROKEN} was queued again on database/default, but its entry stays in queue:failed: meanwhile it belongs to the batch ${BATCH}, which could not be read (${masked}).`,
+    ]);
+  });
+
+  it('queue:retry masks it for a priority it cannot check', async () => {
+    await using application = await masking();
+    const driver = await failedJobs(application, { priority: 5 });
+
+    vi.spyOn(driver as Required<QueueDriver>, 'priorities').mockImplementationOnce(failing);
+    expect(await retry(application)).toEqual([
+      `✗ The failed job ${BROKEN} has the priority 5 and stays failed: ${masked}`,
+      queued,
+    ]);
+  });
+
+  it('queue:retry masks it for a flow it cannot reopen', async () => {
+    await using application = await masking();
+    const driver = await failedJobs(application, parent);
+
+    vi.spyOn(driver, 'composition').mockResolvedValue({
+      find: async () => ({ kind: 'flow' }),
+      reopenParent: failing,
+    } as never);
+    expect(await retry(application)).toEqual([
+      `✗ The failed job ${BROKEN} is not retried and stays failed: the flow could not be marked as waiting again: ${masked}.`,
+      queued,
+    ]);
+  });
+
+  it('queue:retry masks it for a parent it cannot queue', async () => {
+    await using application = await masking();
+    const driver = await failedJobs(application, parent);
+
+    vi.spyOn(driver, 'composition').mockResolvedValue({
+      find: async () => ({ kind: 'flow' }),
+      reopenParent: async () => true,
+    } as never);
+    vi.spyOn(driver, 'push').mockImplementationOnce(failing);
+    expect(await retry(application)).toEqual([
+      `✗ The failed job ${BROKEN} stays failed: it could not be queued (${masked}). Its flow ${BATCH} stays until the parent is retried again or queue:prune-batches --unfinished removes it.`,
+      queued,
+    ]);
+  });
+
+  it('queue:size masks it for the paused queues it cannot read', async () => {
+    await using application = await masking();
+
+    vi.spyOn(application.container.make(QueueConnections), 'paused').mockImplementation(failing);
+    const sized = input(tempDir('marmeon-queue-commands-'), ['default']);
+
+    expect(await application.container.make(QueueSizeCommand).handle(sized.input)).toBe(0);
+    expect(sized.lines).toEqual([`! Could not read the paused queues, so none is marked: ${masked}`, 'database/default: 0']);
   });
 });

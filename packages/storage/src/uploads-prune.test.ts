@@ -14,6 +14,9 @@ import { RejectedUpload, TemporaryUpload } from './uploads/temporary-upload.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 import { uploadDrivers, uploadsDatabase, type UploadsDatabase } from './__fixtures__/uploads-db.ts';
 
+// A printed failure asks the app for its redactor: this one has none, so the core lists mask.
+const NO_APP = { definition: {}, container: { has: () => false } } as never;
+
 const HOUR = 3_600_000;
 const LIFETIME = 2 * HOUR;
 const CSV = new TextEncoder().encode('name;email\nAda;ada@example.com\n');
@@ -358,7 +361,7 @@ describe.each(uploadDrivers)('uploads:prune keeps a row until its file is gone, 
     await checked(uploads);
     clock.travel({ milliseconds: LIFETIME + 1000 });
     disk.failures = 1;
-    const command = new PruneUploadsCommand(uploads, clock, { lifetimeMinutes: 120 } as never);
+    const command = new PruneUploadsCommand(uploads, clock, { lifetimeMinutes: 120 } as never, NO_APP);
     const lines: string[] = [];
     const output = {
       success: (line: string) => lines.push(`success: ${line}`),
@@ -398,7 +401,7 @@ describe.each(uploadDrivers)('uploads:prune keeps a row until its file is gone, 
     clock.travel({ milliseconds: LIFETIME + 1000 });
     disk.numbered = true;
     disk.failures = 2;
-    const command = new PruneUploadsCommand(uploads, clock, { lifetimeMinutes: 120 } as never);
+    const command = new PruneUploadsCommand(uploads, clock, { lifetimeMinutes: 120 } as never, NO_APP);
     const lines: string[] = [];
     const output = {
       success: (line: string) => lines.push(`success: ${line}`),
@@ -445,6 +448,7 @@ describe.each(uploadDrivers)('uploads:prune keeps a row until its file is gone, 
       service({}, () => other),
       clock,
       { lifetimeMinutes: 120 } as never,
+      NO_APP,
     );
     const lines: string[] = [];
     const output = {

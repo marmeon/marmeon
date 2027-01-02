@@ -1,5 +1,6 @@
 import type { Resolver } from '@marmeon/core';
 import { Application, Clock, CommandArgumentsError } from '@marmeon/core';
+import { maskedFor, messageOf } from '@marmeon/core/internal';
 import type { CommandInput } from 'marmeon';
 import { UploadsConfig } from './config.ts';
 import { TemporaryUploads } from './service.ts';
@@ -64,9 +65,11 @@ export class PruneUploadsCommand {
   readonly #uploads: TemporaryUploads;
   readonly #clock: Clock;
   readonly #config: UploadsConfig;
+  readonly #app: Application;
 
   /** @internal The container builds the command. */
-  constructor(uploads: TemporaryUploads, clock: Clock, config: UploadsConfig) {
+  constructor(uploads: TemporaryUploads, clock: Clock, config: UploadsConfig, app: Application) {
+    this.#app = app;
     this.#uploads = uploads;
     this.#clock = clock;
     this.#config = config;
@@ -94,6 +97,8 @@ export class PruneUploadsCommand {
     }
 
     const { pruned, waiting, failed, error, elsewhere, orphans } = await this.#uploads.prune(this.#clock.now() - hours * HOUR);
+    // What a disk threw may quote its URL or key, so the app's redactor masks it.
+    const reasonOf = (thrown: unknown): string => maskedFor(this.#app, messageOf(thrown));
 
     output.success(`Pruned ${pruned} temporary ${pruned === 1 ? 'upload' : 'uploads'}.`);
     if (waiting > 0) {
@@ -112,7 +117,7 @@ export class PruneUploadsCommand {
       const { reason, disk, cause } = orphans.skipped;
 
       output.warn(
-        `Files without a row were not swept from the uploads disk: ${reason}${disk === undefined ? '' : ` "${disk}"`}${cause === undefined ? '' : ` (${cause})`}. Give uploads a disk of their own (UPLOADS_DISK) to sweep it.`,
+        `Files without a row were not swept from the uploads disk: ${reason}${disk === undefined ? '' : ` "${disk}"`}${cause === undefined ? '' : ` (${reasonOf(cause)})`}. Give uploads a disk of their own (UPLOADS_DISK) to sweep it.`,
       );
     }
 
@@ -141,8 +146,6 @@ export class PruneUploadsCommand {
     return failed > 0 || orphans.failed > 0 || !orphans.listed ? 1 : 0;
   }
 }
-
-const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 /** `2`, `0.5`, `1.25` — hours as a short number. */
 function formatHours(hours: number): string {

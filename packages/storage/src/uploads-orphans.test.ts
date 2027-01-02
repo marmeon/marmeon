@@ -20,6 +20,9 @@ import { TemporaryUploads } from './uploads/service.ts';
 import { TemporaryUpload } from './uploads/temporary-upload.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 
+// A printed failure asks the app for its redactor: this one has none, so the core lists mask.
+const NO_APP = { definition: {}, container: { has: () => false } } as never;
+
 const HOUR = 3_600_000;
 const LIFETIME = 2 * HOUR;
 const DAY = 24 * HOUR;
@@ -217,7 +220,7 @@ describe.each(uploadDrivers)('uploads:prune sweeps the uploads disk for files wi
 
   /** Runs the command and returns what it printed and its exit code. */
   async function run(uploads: TemporaryUploads, options: Record<string, unknown> = {}) {
-    const command = new PruneUploadsCommand(uploads, clock, { lifetimeMinutes: 120 } as never);
+    const command = new PruneUploadsCommand(uploads, clock, { lifetimeMinutes: 120 } as never, NO_APP);
     const lines: string[] = [];
     const output = {
       success: (line: string) => lines.push(`success: ${line}`),

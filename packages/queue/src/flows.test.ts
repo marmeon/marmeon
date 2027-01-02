@@ -1023,7 +1023,7 @@ describe.each(kinds)('flows on the %s queue', (kind) => {
         warn: (line: string) => lines.push(line),
         line: (line = '') => lines.push(line),
       };
-      const code = await new QueueRetryCommand(ctx.connections, ctx.under.clock).handle({
+      const code = await new QueueRetryCommand(ctx.connections, ctx.under.clock, ctx.application).handle({
         root: tempDir('marmeon-queue-flows-'),
         args: ids,
         options: {},
@@ -1273,7 +1273,7 @@ describe.each(kinds)('flows on the %s queue', (kind) => {
         warn: (line: string) => lines.push(line),
         line: (line = '') => lines.push(line),
       };
-      const code = await new QueueRetryCommand(ctx.connections, ctx.under.clock).handle({
+      const code = await new QueueRetryCommand(ctx.connections, ctx.under.clock, ctx.application).handle({
         root: tempDir('marmeon-queue-flows-'),
         args: ids,
         options: {},
