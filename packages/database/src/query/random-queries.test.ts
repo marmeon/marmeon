@@ -117,9 +117,18 @@ const GROUPED = ['many', 'one', 'asValue'].map((read) => `groups with a query, r
 /** Each form of the {@link joinedStatement} with one row of an aggregate. */
 const ALONE = ['many', 'one', 'asValue'].map((read) => `one row of an aggregate with a query, read by ${read}`);
 /** Each form of the {@link joinedStatement} with pages of groups, by what its first order is. */
-const PAGED = ['sum', 'asValue', 'coalesce', 'compare', 'column', 'exists', 'isNull', 'and', 'aggregate in a query'].map(
-  (by) => `pages of groups by ${by}`,
-);
+const PAGED = [
+  'sum',
+  'asValue',
+  'coalesce',
+  'compare',
+  'column',
+  'exists',
+  'isNull',
+  'and',
+  'aggregate in a query',
+  'in() in a query',
+].map((by) => `pages of groups by ${by}`);
 /** Each form of the merged {@link joinedStatement}. */
 const MERGED = [
   'condition outside a computed query with an outer join',

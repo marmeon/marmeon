@@ -1541,6 +1541,27 @@ export function joinedStatement(seed: number, of: 'joined' | 'merged' | 'grouped
 
       return made;
     };
+    /**
+     * A query that asks for a grouped column in another one. That one has no limit: a limited query in `in()` that selects
+     * something of the group two levels up ends MySQL with signal 11.
+     */
+    const listed = (): Expr => {
+      const [from, of] = [alias(), alias()];
+      const found: Expr = { is: 'inQuery', of: key(), query: select({ as: of, read: to }, { x: columnOf(of, number()) }) };
+      const made: Expr = {
+        is: 'exists',
+        query: select(
+          { as: from, read: to },
+          { x: columnOf(from, 'id') },
+          { where: [chance(40) ? { is: 'not', of: found } : found, compare(columnOf(from, 'id'), int(), some())] },
+        ),
+      };
+
+      listing.add(made);
+
+      return chance(40) ? { is: 'not', of: made } : made;
+    };
+    const listing = new Set<Expr>();
     // Not a query beside an aggregate in one value: MySQL 9.7 sorts groups wrongly by that.
     const value = pick<() => Expr>([
       asked,
@@ -1554,15 +1575,18 @@ export function joinedStatement(seed: number, of: 'joined' | 'merged' | 'grouped
       () => ({ is: 'sum', of: columnOf(one, 'm') }),
       key,
       summed,
+      listed,
     ]);
     const first = value();
     const selects: Select['select'] = { id: columnOf(one, 'id'), v: first, w: value() };
     const direction = pick(['asc', 'desc'] as const);
 
     return select({ as: one, read: table }, selects, {
-      form: `${form} ${summing.has(first) ? 'aggregate in a query' : first.is}`,
+      form: `${form} ${summing.has(first) ? 'aggregate in a query' : listing.has(first.is === 'not' ? first.of : first) ? 'in() in a query' : first.is}`,
       group: grouped.map((name) => columnOf(one, name)),
-      ...(chance(30) ? { having: compare(pick<() => Expr>([() => ({ is: 'count' }), asked, summed])(), int(), some()) } : {}),
+      ...(chance(30)
+        ? { having: chance(30) ? listed() : compare(pick<() => Expr>([() => ({ is: 'count' }), asked, summed])(), int(), some()) }
+        : {}),
       order: [...pick([['v'], ['v', 'w']]), 'id'].map((name) => ({ by: selects[name]!, direction, nulls: 'last' as const })),
     });
   }

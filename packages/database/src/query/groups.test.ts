@@ -278,11 +278,89 @@ describe.each(drivers)('groups and what is computed from many rows, on %s', (dri
       for (const text of [
         'create table sums (id integer primary key, g integer not null, h integer not null, n integer)',
         'insert into sums values (1, 1, 1, null), (2, 1, 5, null), (3, 2, 2, null), (4, 2, 9, 3), (5, 3, 3, 1)',
+        'create table listed_o (id integer primary key, n integer)',
+        'create table listed_t (id integer primary key, n integer)',
+        'create table listed_x (id integer primary key)',
+        'insert into listed_o values (1, 0), (2, 1), (3, 2), (4, 3), (5, null), (6, 1), (7, 5)',
+        'insert into listed_t values (1, 1), (2, 2), (3, 7), (4, null)',
+        'insert into listed_x values (1), (2), (3)',
       ])
         await kyselySql.raw(text).execute(own.connections.get() as any);
       summed = readsOn<any>(() => own.connections.get());
     });
     afterAll(() => own.close());
+
+    /** Whether a row of `listed_x` beyond the first finds the group's `n`, by `in()` of a query or by `notIn()` of a list. */
+    const found = (left: unknown, negated = false) => {
+      const values = () =>
+        summed
+          .from({ t: 'listed_t' })
+          .where(({ t }: any) => t.n.isNotNull())
+          .select(({ t }: any) => ({ n: t.n }));
+
+      return exists(
+        summed
+          .from({ x: 'listed_x' })
+          .where(({ x }: any) => and(x.id.gt(1), negated ? (left as any).notIn([1, 2, 7]) : (left as any).in(values())))
+          .select(({ x }: any) => ({ id: x.id })),
+      );
+    };
+
+    // MySQL finds nothing by the bare smallest value of a group on the left of `in` of a query.
+    it.each<[string, (o: any) => unknown, (number | null)[]]>([
+      ['exists() over in()', (o) => found(o.n), [1, 2]],
+      ['not(exists()) over in()', (o) => not(found(o.n)), [0, 3, 5, null]],
+      ['not(exists()) over notIn()', (o) => not(found(o.n, true)), [1, 2, null]],
+      ['exists() over in() of sql of the app', (o) => found(sql`${o.n}`), [1, 2]],
+      ['not(exists()) over in() of sql of the app', (o) => not(found(sql`${o.n}`)), [0, 3, 5, null]],
+    ])('in having(), a grouped column is found in a query: %s', async (_, having, expected) => {
+      const rows = await summed
+        .from({ o: 'listed_o' })
+        .groupBy(({ o }: any) => o.n)
+        .having(({ o }: any) => having(o))
+        .orderBy(({ o }: any) => o.n, 'asc', { nulls: 'last' })
+        .select(({ o }: any) => ({ n: o.n }))
+        .rows();
+
+      expect(rows.map(({ n }: any) => n)).toEqual(expected);
+    });
+
+    it('leaves in() of the group itself and of a column of its own query as written', async () => {
+      let sent = '';
+      const stopped = own.connections.onQuery((event) => void (sent = event.sql));
+      const values = () =>
+        summed
+          .from({ t: 'listed_t' })
+          .where(({ t }: any) => t.n.isNotNull())
+          .select(({ t }: any) => ({ n: t.n }));
+      const kept = (having: (o: any) => unknown) =>
+        summed
+          .from({ o: 'listed_o' })
+          .groupBy(({ o }: any) => o.n)
+          .having(({ o }: any) => having(o))
+          .orderBy(({ o }: any) => o.n)
+          .select(({ o }: any) => ({ n: o.n }))
+          .rows();
+      const nested = () =>
+        exists(
+          summed
+            .from({ x: 'listed_x' })
+            .where(({ x }: any) => x.id.in(values()))
+            .select(({ x }: any) => ({ id: x.id })),
+        );
+
+      for (const [having, expected] of [
+        [(o: any) => o.n.in(values()), [1, 2]],
+        [nested, [null, 0, 1, 2, 3, 5]],
+      ] as const) {
+        const rows = await kept(having);
+
+        expect(rows.map(({ n }: any) => n).toSorted()).toEqual([...expected].toSorted());
+        expect(sent).not.toContain('if(true');
+      }
+
+      stopped();
+    });
 
     const groups = () => summed.from({ c: 'sums' }).groupBy(({ c }: any) => [c.g, c.h]);
     const columns = ({ c }: any) => ({ g: c.g, h: c.h });

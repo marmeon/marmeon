@@ -507,6 +507,89 @@ describe.each(drivers)('pages, on %s', (driver) => {
     }
   });
 
+  it('orders groups by whether a query finds what they are grouped by in another one', async () => {
+    for (const text of [
+      'create table listed_o (id integer primary key, n integer)',
+      'create table listed_t (id integer primary key, n integer)',
+      'create table listed_x (id integer primary key)',
+      'insert into listed_o values (1, 0), (2, 1), (3, 2), (4, 3), (5, null), (6, 1), (7, 5)',
+      'insert into listed_t values (1, 1), (2, 2), (3, 7), (4, null)',
+      'insert into listed_x values (1), (2), (3)',
+    ])
+      await kyselySql.raw(text).execute(kysely());
+    const query = db()
+      .from({ o: 'listed_o' })
+      .groupBy(({ o }: any) => o.n)
+      .select(({ o }: any, fn: any) => ({
+        id: fn.min(o.id),
+        v: exists(
+          db()
+            .from({ x: 'listed_x' })
+            .where(({ x }: any) =>
+              and(
+                x.id.gt(1),
+                o.n.in(
+                  db()
+                    .from({ t: 'listed_t' })
+                    .where(({ t }: any) => t.n.isNotNull())
+                    .select(({ t }: any) => ({ n: t.n })),
+                ),
+              ),
+            )
+            .select(({ x }: any) => ({ id: x.id })),
+        ),
+      }));
+    const ascending = [1, 4, 5, 7, 2, 3];
+
+    for (const [direction, expected] of [
+      ['asc', ascending],
+      ['desc', ascending.toReversed()],
+    ] as const) {
+      const read = await pages(query, { column: 'v', key: 'id', direction, perPage: 1 });
+
+      expect(
+        read.map(({ id }) => id),
+        direction,
+      ).toEqual(expected);
+    }
+  });
+
+  // The `min()` in the sum stands for the group of the query it is in, and MySQL takes none around that.
+  it('puts no smallest value around a query whose aggregate holds one', async () => {
+    for (const text of [
+      'create table keyed_sums (id integer primary key, g integer not null, h integer not null, n integer)',
+      'insert into keyed_sums values (1, 1, 1, null), (2, 1, 5, null), (3, 2, 2, null), (4, 2, 9, 3), (5, 3, 3, 1)',
+    ])
+      await kyselySql.raw(text).execute(kysely());
+    const value = () =>
+      db()
+        .from({ x: 'keyed_sums' })
+        .groupBy(({ x }: any) => x.h)
+        .having(({ x }: any) =>
+          db()
+            .from({ y: 'keyed_sums' })
+            .select(({ y }: any, fn: any) => ({ s: fn.sum(coalesce(y.n, x.h)) }))
+            .asValue()
+            .gt(10),
+        )
+        .orderBy(({ x }: any) => x.h)
+        .select(({ x }: any) => ({ m: x.h }))
+        .limit(1)
+        .asValue();
+    const query = db()
+      .from({ c: 'keyed_sums' })
+      .groupBy(({ c }: any) => c.g)
+      .select(({ c }: any, fn: any) => ({ id: fn.min(c.id), v: value() }));
+    const read = await pages(query, { column: 'v', key: 'id', perPage: 1 });
+
+    expect(read.map(({ id, v }) => [id, v])).toEqual([
+      [1, 3],
+      [3, 3],
+      [5, 3],
+    ]);
+    expect(log.at(-1)!.sql.split('min((select')).toHaveLength(1);
+  });
+
   describe('by number', () => {
     it('counts what the query gives, whatever it is made of', async () => {
       const cells = () => db().from({ c: 'cells' });

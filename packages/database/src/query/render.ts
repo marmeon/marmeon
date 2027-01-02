@@ -338,7 +338,10 @@ interface Scope {
   free: number;
   /** In an aggregate of this select: whose columns its argument read so far. */
   argument: { own: boolean; outer: boolean } | undefined;
-  /** How often one of its grouped columns was written as the smallest value of its group, also by a query inside it. */
+  /**
+   * How often one of its grouped columns was written as the smallest value of its group, also by a query inside it. Also how
+   * often one of a select inside it was, inside an aggregate.
+   */
   leasts: number;
 }
 
@@ -1706,7 +1709,7 @@ class Rendering {
         const { text } = this.#operand(by, sorting);
 
         // An aggregate takes no other one inside it: where a grouped column in it is written as the smallest already, the
-        // value is the group's. A grouped column of a query inside it does not count: it says nothing about this group.
+        // value is the group's. A grouped column of a query inside it counts only inside an aggregate.
         return least && scope.leasts === leasts ? smallest(text) : text;
       };
 
@@ -2997,10 +3000,17 @@ class Rendering {
 
   #inQuery({ left: of, query }: InQueryNode, position: Position): Piece {
     const mark = this.#parameters.length;
-    // SECURITY: a query left of `in` stands in `if()` for the right rows, also where MySQL makes no join of the `in`.
-    const nulled = this.#metadata.driver === 'mysql' && holdsQuery(of);
+    const outside = this.#scopes.slice(0, -1);
+    const leasts = outside.map((scope) => scope.leasts);
+    const written = this.#operand(of, position);
+    // SECURITY: a query left of `in` stands in `if()` for the right rows, also where MySQL makes no join of the `in`. So does a
+    // grouped column of a query around this one: MySQL finds nothing by its bare `min()`. Held by groups.test.ts.
+    const nulled =
+      this.#metadata.driver === 'mysql' &&
+      (holdsQuery(of) ||
+        ((of.kind === 'column' || of.kind === 'sql') && outside.some((scope, index) => scope.leasts !== leasts[index])));
     const kept = (piece: Piece): Piece => (nulled ? { ...piece, text: `if(true, ${piece.text}, null)` } : piece);
-    let left = kept(this.#operand(of, position));
+    let left = kept(written);
     let inner = this.#oneColumn(query, position);
     const { quote, instant, limitInList, uuidAsText } = this.#dialect;
     const [type, other] = alike(left.type, inner.piece.type);
@@ -3233,7 +3243,11 @@ class Rendering {
     // An aggregate takes no other one inside it: one of the column's own select. Inside one of a query in it, the column
     // without `min()` would be that of another group.
     if (having && grouped && !argument) {
-      scope.leasts++;
+      // Inside an aggregate of a query in it, this `min()` stands inside that one: also for the selects around this one, which
+      // then take no aggregate around what holds it.
+      const within = this.#scopes.slice(level + 1).some((inner) => inner.argument);
+
+      for (const counted of within ? this.#scopes.slice(0, level + 1) : [scope]) counted.leasts++;
 
       return smallest(text);
     }
