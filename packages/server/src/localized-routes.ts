@@ -7,10 +7,11 @@ import { answeredMethods, asciiLower, matchParams, shownMethods, tokenizePattern
 const trimmed = (path: string): string => (path.length > 1 ? path.replace(/(?<!\/)\/+$/, '') : path);
 
 /**
- * Refuses the start when the localized routes cannot work: no locales are bound, a route without `localized()` sits under the
- * first segment a locale owns, or the route without its locale (which redirects) is taken by a route of the app. With a locale
- * without a prefix the address of that locale is the route itself, so the same holds for it, for any method the two share, and
- * the locale has to be one the app supports. `path` masks secrets in the paths the message names.
+ * Refuses the start when the localized routes cannot work: no locales are bound, one locale is named in two spellings, a route
+ * without `localized()` sits under the first segment a locale owns, or the route without its locale (which redirects) is taken
+ * by a route of the app. With a locale without a prefix the address of that locale is the route itself, so the same holds for
+ * it, for any method the two share, and the locale has to be one the app supports. `path` masks secrets in the paths the
+ * message names.
  */
 export function checkLocalizedRoutes(
   router: Router,
@@ -56,7 +57,23 @@ export function checkLocalizedRoutes(
     );
   }
 
-  const owned = new Set(urlLocales.supported.map(asciiLower));
+  // One locale in two spellings would give a page two URLs in one language. The same spelling twice is one prefix, so it stands.
+  const owned = new Map<string, string>();
+
+  for (const locale of urlLocales.supported) {
+    const earlier = owned.get(asciiLower(locale));
+
+    if (earlier !== undefined && earlier !== locale) {
+      throw new Error(
+        withCode(
+          'H9',
+          `Route.localized() needs one spelling of each locale: [${earlier}] and [${locale}] are one locale. Name it once, in the spelling its URLs should have. See docs/routing.md#routes-under-a-locale.`,
+        ),
+      );
+    }
+
+    owned.set(asciiLower(locale), locale);
+  }
 
   for (const route of router.routes) {
     if (route.localized) continue;
