@@ -1,7 +1,17 @@
 import { randomBytes } from 'node:crypto';
 import { getHeapStatistics } from 'node:v8';
 import { describe, expect, it, vi } from 'vitest';
-import { describeError, ENCRYPTED, maskUrlPasswords, MAX_ENTRY_BYTES, REDACTED, Redactor, redactText } from './redact.ts';
+import { Container } from './container.ts';
+import {
+  describeError,
+  ENCRYPTED,
+  maskedFor,
+  maskUrlPasswords,
+  MAX_ENTRY_BYTES,
+  REDACTED,
+  Redactor,
+  redactText,
+} from './redact.ts';
 import { usedHeap } from './test-helpers/used-heap.ts';
 
 const HASH = '$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHRzYWx0$aGFzaGhhc2hoYXNoaGFzaGhhc2hoYXNoaGFzaA';
@@ -2464,6 +2474,41 @@ describe('Redactor: the copies of data with numeric keys', () => {
     for (const copy of [redactor.value(sent), redactor.log(sent)]) {
       expect(Object.keys(copy as object)).toEqual(['3']);
       expect(Object.getPrototypeOf(copy)).toEqual({ a: 1 });
+    }
+  });
+});
+
+describe('maskedFor', () => {
+  const PASSWORD = ['hunter2', 'secret'].join('');
+  const text = `no connection: postgres://app:${PASSWORD}@db/app`;
+
+  it('masks without an app', () => {
+    expect(maskedFor(undefined, text)).toBe('no connection: postgres://app:***@db/app');
+  });
+
+  it("masks by the definition's rules where the container never bound a redactor", () => {
+    const app = { container: new Container(), definition: { root: '/', redact: { patterns: [/PARTNER-\d{6}/] } } };
+    const value = ['PARTNER', '482913'].join('-');
+
+    expect(maskedFor(app, `refused for ${value}`)).toBe(`refused for ${REDACTED}`);
+  });
+
+  it.each([
+    {
+      how: 'throws',
+      fail: () => {
+        throw new Error('redactor broke');
+      },
+    },
+    { how: 'answers with no string', fail: () => undefined as unknown as string },
+  ])('never returns the text unmasked when every redactor $how', ({ fail }) => {
+    const spy = vi.spyOn(Redactor.prototype, 'text').mockImplementation(fail);
+
+    try {
+      expect(maskedFor(undefined, text)).toBe(REDACTED);
+      expect(spy).toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
     }
   });
 });

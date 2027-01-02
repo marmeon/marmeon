@@ -13,7 +13,7 @@ import { registerHooks } from 'node:module';
 import { PassThrough } from 'node:stream';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { beforeAll, describe, expect, it, onTestFinished } from 'vitest';
+import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   createApplication,
   defineModule,
@@ -185,6 +185,41 @@ describe('a tinker session (in-process)', () => {
     );
   });
 
+  /** What `tinker --sandbox` of `tinkered` prints, and its exit code, when opening the session throws `thrown`. */
+  async function failedOpen(tinkered: Application, thrown: unknown) {
+    const open = vi.spyOn(TinkerSession.prototype, 'open').mockImplementation(async () => {
+      throw thrown;
+    });
+    const printed: string[] = [];
+    const output = { line() {}, warn() {}, error: (text: string) => void printed.push(text) } as never;
+    const options = { sandbox: true };
+
+    onTestFinished(() => void open.mockRestore());
+    const code = await new TinkerCommand(tinkered).handle({ options, output, root: tempDir('marmeon-tinker-open-') } as never);
+
+    return { code, printed };
+  }
+
+  it("masks what kept the sandbox from opening, by the app's rules too", async () => {
+    const password = ['hunter2', 'secret'].join('');
+    const partner = ['PARTNER', '482913'].join('-');
+    const ruled = await createApplication({ root, discover: false, redact: { patterns: [/PARTNER-\d{6}/] } }, { env: {} });
+    const { code, printed } = await failedOpen(
+      ruled,
+      new Error(`no connection: postgres://app:${password}@db/app for ${partner}`),
+    );
+
+    expect(code).toBe(1);
+    expect(printed.join()).toContain('no connection: postgres://app:');
+    expect(printed.join()).toContain('@db/app');
+    expect(printed.join()).not.toContain(password);
+    expect(printed.join()).not.toContain(partner);
+  });
+
+  it('prints a line and exits with 1 for what is no Error', async () => {
+    expect(await failedOpen(app, null)).toEqual({ code: 1, printed: ['null'] });
+  });
+
   describe('the history file', () => {
     const sit = async (history: string | undefined) => {
       const input = new PassThrough();
@@ -228,6 +263,25 @@ describe('a tinker session (in-process)', () => {
       expect(await new TinkerCommand(app).handle({ options, output, root: tempDir('marmeon-tinker-shown-') } as never)).toBe(1);
       expect(printed.join()).toContain('left out');
       expect(printed.join()).not.toContain('payload-secret-77');
+    });
+
+    it("--execute masks the stack it prints, by the app's rules too", async () => {
+      const password = ['hunter2', 'secret'].join('');
+      const partner = ['PARTNER', '482913'].join('-');
+      const ruled = await createApplication({ root, discover: false, redact: { patterns: [/PARTNER-\d{6}/] } }, { env: {} });
+      const error = new Error(`no connection: postgres://app:${password}@db/app for ${partner}`);
+
+      Object.assign(globalThis, { marmeonThrownError: error });
+      onTestFinished(() => void delete (globalThis as { marmeonThrownError?: Error }).marmeonThrownError);
+      const printed: string[] = [];
+      const output = { line() {}, warn() {}, error: (text: string) => void printed.push(text) } as never;
+      const options = { execute: 'throw globalThis.marmeonThrownError' };
+
+      expect(await new TinkerCommand(ruled).handle({ options, output, root: tempDir('marmeon-tinker-stack-') } as never)).toBe(1);
+      expect(printed.join()).toContain('Error: no connection: postgres://app:');
+      expect(printed.join()).toContain('@db/app');
+      expect(printed.join()).not.toContain(password);
+      expect(printed.join()).not.toContain(partner);
     });
 
     it('is left alone by --execute', async () => {

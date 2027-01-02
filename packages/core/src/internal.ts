@@ -4,7 +4,7 @@
  * @internal
  */
 export { CLUSTER_WORKER, configDefinitions, DISCOVERY_SAID } from './application.ts';
-export { messageBase, observe, publishEnded, trace } from './channels.ts';
+export { messageBase, observe, publishEnded, shownInWarning, trace } from './channels.ts';
 export { originalOf, showInstead, shownFor, standsFor } from './shown-errors.ts';
 export { describeKey } from './token.ts';
 export { CSP_NONCE_PLACEHOLDER } from './csp.ts';
@@ -16,7 +16,7 @@ export { environmentChecks } from './environment.ts';
 export { exitAfterShutdown } from './exit-after-shutdown.ts';
 export { FirstUseCheck, type CheckAnswer } from './first-use-check.ts';
 export { withCode, withoutCode } from './error-codes.ts';
-export { describeError, maskUrlPasswords, redactorFor } from './redact.ts';
+export { describeError, maskedFor, maskUrlPasswords, redactorFor } from './redact.ts';
 export { errorOf, isThrown, messageOf, namedMessageOf, stackOf, thrownName } from './thrown-name.ts';
 export { ownIssue } from './config/config.ts';
 export { collectDrivers } from './drivers.ts';

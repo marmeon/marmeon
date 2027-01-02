@@ -230,3 +230,59 @@ describe.each(drivers)('the migration watcher of the development server, on %s',
     second.watcher.close();
   });
 });
+
+describe('the warning of the migration watcher', () => {
+  afterEach(() => void vi.unstubAllEnvs());
+
+  /** What the watcher says when reading the migrations again throws `thrown`. */
+  async function warningOf(thrown: unknown): Promise<string> {
+    const root = tempDir('marmeon-migration-watch-warning-');
+    const directory = join(root, 'migrations');
+    const app = {
+      modules: [{ name: 'app', migrations: pathToFileURL(`${directory}/`) }],
+      root,
+      definition: { redact: { patterns: [/PARTNER-\d{6}/] } },
+      container: {
+        has: () => false,
+        make: () => {
+          throw thrown;
+        },
+      },
+    } as unknown as Application;
+    const warnings: string[] = [];
+
+    mkdirSync(directory);
+    vi.stubEnv('NODE_ENV', 'development');
+    const watcher = watchMigrations(app, (message) => void warnings.push(message));
+
+    try {
+      // The watch stream starts asynchronously: written until a change has been seen.
+      await vi.waitFor(
+        () => {
+          writeFileSync(join(directory, 'probe.txt'), String(Date.now()));
+          expect(warnings).not.toHaveLength(0);
+        },
+        { timeout: 10_000, interval: 250 },
+      );
+    } finally {
+      watcher.close();
+    }
+
+    return warnings[0]!;
+  }
+
+  it("masks what kept it from reading the migrations, by the app's rules too", { timeout: 15_000 }, async () => {
+    const password = ['hunter2', 'secret'].join('');
+    const partner = ['PARTNER', '482913'].join('-');
+    const warning = await warningOf(new Error(`no connection: postgres://app:${password}@db/app for ${partner}`));
+
+    expect(warning).toContain('Could not read the migrations again: no connection: postgres://app:');
+    expect(warning).toContain('@db/app');
+    expect(warning).not.toContain(password);
+    expect(warning).not.toContain(partner);
+  });
+
+  it('says a line for what is no Error', { timeout: 15_000 }, async () => {
+    expect(await warningOf(Object.create(null))).toBe('Could not read the migrations again: an error');
+  });
+});
