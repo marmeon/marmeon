@@ -44,6 +44,25 @@ describe('the forms of the views', () => {
   });
 });
 
+describe('the passkeys page', () => {
+  it('leads from a passkey change refused for an old second factor to its proof', () => {
+    const source = readFileSync(new URL('Passkeys.tsx', views), 'utf8');
+    expect(source).toContain("if (result.status === 403 && result.data.error === 'two_factor_unverified')");
+    expect(source).toContain("return setError({ message: t('passkeys.factor_expired'), factor: true });");
+    expect(source, 'the form that adds a passkey does not repeat it').toContain("{error && !error.factor && error.field !== 'password'");
+    const start = source.indexOf('{error?.factor && (');
+    expect(start, 'the alert sits in {error?.factor && (…)}').toBeGreaterThan(-1);
+    const block = source.slice(start, source.indexOf('</div>', start));
+    expect(block).toContain('<p>{error.message}</p>');
+    expect(block).toContain("t('passkeys.confirm_factor_again')");
+    expect(block).toContain('autoFocus');
+    expect(block).toContain('window.location.reload()');
+    // Without it a second refusal keeps the alert as it is, and the button is not focused again.
+    for (const change of ['release', 'remove'])
+      expect(source).toMatch(new RegExp(`async function ${change}\\([^)]*\\) \\{\\n    setError\\(null\\);`));
+  });
+});
+
 describe('the middleware that shares the app’s props', () => {
   it('leaves a route that is not the app’s before any share(), and asks again in the lazy auth prop', () => {
     const source = readFileSync(new URL('./middleware/ShareAuthProps.ts', import.meta.url), 'utf8');

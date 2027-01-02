@@ -18,6 +18,7 @@ export default function Passkeys({ passkeys, lastFactor, firstFactor, verified }
     field?: string;
     message: string;
     sudo?: boolean;
+    factor?: boolean;
     target?: { form: 'release' | 'remove'; id: number };
   } | null>(null);
   const [working, setWorking] = useState(false);
@@ -33,13 +34,17 @@ export default function Passkeys({ passkeys, lastFactor, firstFactor, verified }
 
   // Sudo mode ran out (423): the page asks for the password again, nothing is retried by itself.
   // `target` names the form of a row that asked: its message appears there, not under "Add a passkey".
-  const fail = (result: { status: number; data: Record<string, any> }, target?: { form: 'release' | 'remove'; id: number }) =>
+  const fail = (result: { status: number; data: Record<string, any> }, target?: { form: 'release' | 'remove'; id: number }) => {
+    // The second factor was proven too long ago: no field is wrong, so the message is with the button that leads to the proof.
+    if (result.status === 403 && result.data.error === 'two_factor_unverified')
+      return setError({ message: t('passkeys.factor_expired'), factor: true });
     setError({
       field: result.data.field,
       message: typeof result.data.error === 'string' ? result.data.error : t('passkeys.register_failed'),
       sudo: result.status === 423,
       ...(target ? { target } : {}),
     });
+  };
 
   async function add() {
     setWorking(true);
@@ -81,12 +86,14 @@ export default function Passkeys({ passkeys, lastFactor, firstFactor, verified }
   }
 
   async function release(id: number, confirmation: string) {
+    setError(null);
     const done = await postJson(route('auth.passkeys.release', { passkey: id }), { password: confirmation });
     if (done.ok) window.location.reload();
     else fail(done, { form: 'release', id });
   }
 
   async function remove(id: number, confirmation: string) {
+    setError(null);
     const done = await postJson(route('auth.passkeys.destroy', { passkey: id }), { password: confirmation });
     if (done.ok) window.location.reload();
     else fail(done, { form: 'remove', id });
@@ -132,8 +139,19 @@ export default function Passkeys({ passkeys, lastFactor, firstFactor, verified }
       <p>{t('passkeys.intro')}</p>
       {error?.sudo && (
         <p role="alert">
-          <Link route="auth.password.confirm">{t('passkeys.confirm_again')}</Link>
+          <button type="button" onClick={() => window.location.reload()}>
+            {t('passkeys.confirm_again')}
+          </button>
         </p>
+      )}
+      {error?.factor && (
+        <div role="alert">
+          <p>{error.message}</p>
+          {/* A reload is a visit, so the factor's page comes back here. A link to it would not: the refused request dropped the page to return to. */}
+          <button type="button" autoFocus onClick={() => window.location.reload()}>
+            {t('passkeys.confirm_factor_again')}
+          </button>
+        </div>
       )}
 
       {passkeys.length === 0 ? (
@@ -278,7 +296,7 @@ export default function Passkeys({ passkeys, lastFactor, firstFactor, verified }
                 />
                 {error?.field === 'password' && !error.target && <small role="alert"> {error.message}</small>}
               </p>
-              {error && error.field !== 'password' && !error.target && <p role="alert">{error.message}</p>}
+              {error && !error.factor && error.field !== 'password' && !error.target && <p role="alert">{error.message}</p>}
               <button type="submit" disabled={working || password === ''}>
                 {working ? t('passkeys.working') : t('passkeys.add')}
               </button>

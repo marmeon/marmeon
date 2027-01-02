@@ -172,6 +172,69 @@ describe('passkeys', { timeout: 30_000 }, () => {
     }
   });
 
+  it('after a change refused for an old second factor, opening the page again leads over the factor back to it', async () => {
+    const ada = await app.factory(UserFactory).create();
+    const { cookie: enrolled, authenticator } = await enrol(ada);
+    const id = await passkeyIdOf();
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 1800_000 });
+    try {
+      // A confirmation gives the session a new id, so every answer's cookie is taken.
+      let cookie = enrolled;
+      const as = () => app.withCookie(SESSION, cookie);
+      const keep = (response: { cookie(name: string): string | undefined }) => (cookie = response.cookie(SESSION) ?? cookie);
+      keep(await as().post('/confirm-password', { form: { password: 'password' } }));
+      keep(
+        await as()
+          .post(`/settings/passkeys/${id}/remove`, { json: { password: 'password' }, headers: json })
+          .assertForbidden()
+          .assertJson({ error: 'two_factor_unverified' }),
+      );
+      keep(await as().get('/settings/passkeys').assertRedirect('/settings/two-factor/verify'));
+      const options = await as().post('/settings/two-factor/verify/passkey/options', { json: {} }).assertOk();
+      keep(options);
+      keep(
+        await as()
+          .post('/settings/two-factor/verify/passkey', { json: { response: authenticator.authenticate(options.json() as never) } })
+          .assertRedirect('/settings/passkeys'),
+      );
+      await as()
+        .navigating()
+        .get('/settings/passkeys')
+        .assertPage('auth/Passkeys', { passkeys: [{ name: 'Laptop' }] });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('with both proofs too old, it leads over the password and then the factor', async () => {
+    const ada = await app.factory(UserFactory).create();
+    const { cookie: enrolled, authenticator } = await enrol(ada);
+    const id = await passkeyIdOf();
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 1800_000 });
+    try {
+      let cookie = enrolled;
+      const as = () => app.withCookie(SESSION, cookie);
+      const keep = (response: { cookie(name: string): string | undefined }) => (cookie = response.cookie(SESSION) ?? cookie);
+      keep(await as().post(`/settings/passkeys/${id}/remove`, { json: { password: 'password' }, headers: json }).assertStatus(423));
+      keep(await as().get('/settings/passkeys').assertRedirect('/confirm-password'));
+      keep(await as().post('/confirm-password', { form: { password: 'password' } }).assertRedirect('/settings/passkeys'));
+      keep(await as().get('/settings/passkeys').assertRedirect('/settings/two-factor/verify'));
+      const options = await as().post('/settings/two-factor/verify/passkey/options', { json: {} }).assertOk();
+      keep(options);
+      keep(
+        await as()
+          .post('/settings/two-factor/verify/passkey', { json: { response: authenticator.authenticate(options.json() as never) } })
+          .assertRedirect('/settings/passkeys'),
+      );
+      await as()
+        .navigating()
+        .get('/settings/passkeys')
+        .assertPage('auth/Passkeys', { passkeys: [{ name: 'Laptop' }] });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('asks for the password with every passkey', async () => {
     const ada = await app.factory(UserFactory).create();
     const { cookie } = await enrol(ada);

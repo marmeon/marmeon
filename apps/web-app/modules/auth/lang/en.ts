@@ -178,6 +178,8 @@ const en = {
     codes_intro: 'Save these codes somewhere safe now — they will not be shown again. Each works once.',
     done: 'Done',
     confirm_again: 'Confirm your password again',
+    factor_expired: 'Your account was not changed: your second factor was confirmed too long ago.',
+    confirm_factor_again: 'Confirm your second factor again',
   },
   settings: {
     label: 'Settings',

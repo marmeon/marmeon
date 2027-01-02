@@ -353,7 +353,8 @@ The kit puts the settings pages and routes that change factors (the two-factor p
 passkey route but renaming) and, for the same reason, changing the e-mail address and creating an API token behind `confirmedSecondFactor()` after sudo mode: a session that has not proven a factor within 15
 minutes lands on `auth/TwoFactorVerify` first. Confirming a setup is left out. After the password and after the factor, a form comes back to its page
 ([`returnToReferer`](authentication.md#back-to-a-forms-page)), and the user sends it again; the passkeys page sends JSON and gets
-[the refusal as JSON](authentication.md#a-json-clients-write) instead. The kit does not install `twoFactor()`, but it has the routes it needs. To require the factor on a route, add the middleware
+[the refusal as JSON](authentication.md#a-json-clients-write) instead. It then changes nothing and shows a button that reloads the
+page, which leads to the missing step and back. The kit does not install `twoFactor()`, but it has the routes it needs. To require the factor on a route, add the middleware
 to it in `modules/auth/routes.ts`, on a registrar that already says who may call it, such as `confirmedAddress`:
 
 ```ts
