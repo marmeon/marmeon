@@ -1,5 +1,5 @@
 import { Auth, AuthConfig, TwoFactorState, UserProvider } from '@marmeon/auth';
-import { onAccountForgotten, onPasswordReset, reauthenticator } from '@marmeon/auth/internal';
+import { APP_PASSKEY_STORE, onAccountForgotten, onPasswordReset, reauthenticator } from '@marmeon/auth/internal';
 import { Clock, EventDispatcher, Logger, type Application, type Container, type ServiceProvider } from '@marmeon/core';
 import { guardedLog } from '@marmeon/core/internal';
 import { Connections, SchemaRequirements } from '@marmeon/database';
@@ -64,6 +64,7 @@ export class SocialAccountsServiceProvider implements ServiceProvider {
           scope.make(Clock),
           scope.make(Logger),
           reauthentication,
+          () => (container.has(APP_PASSKEY_STORE) ? scope.make(APP_PASSKEY_STORE) : undefined),
         ),
     );
   }

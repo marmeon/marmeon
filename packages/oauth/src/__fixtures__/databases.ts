@@ -1,4 +1,4 @@
-import { ConsoleLogger, type Application, type Logger } from '@marmeon/core';
+import { ConsoleLogger, type Application, type Logger, type ModuleDefinition } from '@marmeon/core';
 import { Connections, Migrator, sql } from '@marmeon/database';
 
 /** Postgres runs when `MARMEON_TEST_PGSQL_URL` is set (`pnpm test:pgsql`), like the database package's own tests. */
@@ -20,22 +20,24 @@ const silent: Logger = Object.assign(new ConsoleLogger(), { debug() {}, info() {
 /** The stub migration of the package, run as it is: the tests cannot drift from what an app gets. */
 const STUB_MIGRATIONS = new URL('../../stubs/migrations/', import.meta.url);
 
-/** The migrator of the fixtures' `users` table and the stub migration. One run for both, users first: the secret columns of the tables are known from the migrations of the run that made them. */
-export function migratorOf(connections: Connections): Migrator {
+/** The migrator of the fixtures' `users` table, the stub migration and `extra`. One run for all, users first: the secret columns of the tables are known from the migrations of the run that made them. */
+export function migratorOf(connections: Connections, extra: readonly ModuleDefinition[] = []): Migrator {
   const modules = [
     { name: 'users', migrations: new URL('./migrations/', import.meta.url) },
     { name: 'oauth', migrations: STUB_MIGRATIONS },
+    ...extra,
   ];
 
   return new Migrator({ modules, root: '/' } as unknown as Application, connections);
 }
 
 /**
- * Connections on a fresh database with a `users` table and the stub migration of `social_accounts`; `close()` drops it. A MySQL
+ * Connections on a fresh database with a `users` table and the stub migration of `social_accounts`, plus the migrations of `extra`; `close()` drops it. A MySQL
  * database is made in the server's default collation (`utf8mb4_0900_ai_ci`): the columns of the migration set their own.
  */
 export async function migratedConnections(
   driver: 'sqlite' | 'pgsql' | 'mysql',
+  extra: readonly ModuleDefinition[] = [],
 ): Promise<{ connections: Connections; close: () => Promise<void> }> {
   if (driver === 'sqlite') {
     const connections = new Connections({
@@ -44,7 +46,7 @@ export async function migratedConnections(
       logger: silent,
     });
 
-    await migratorOf(connections).migrate();
+    await migratorOf(connections, extra).migrate();
 
     return { connections, close: () => connections.destroy() };
   }
@@ -84,7 +86,7 @@ export async function migratedConnections(
   });
 
   try {
-    await migratorOf(connections).migrate();
+    await migratorOf(connections, extra).migrate();
   } catch (error) {
     await connections.destroy().catch(() => {});
     await drop();

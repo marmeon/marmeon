@@ -327,6 +327,7 @@ export function world(connections: Connections, options: WorldOptions = {}) {
       },
     } as never,
     reauthenticator,
+    () => undefined,
   );
 
   return {
