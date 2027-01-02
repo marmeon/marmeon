@@ -28,6 +28,10 @@ const modules: ModuleDefinition[] = [
 ];
 const ISO_UTC = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
 
+/** SQLite's text for a relation of `articles` with every column and one more selection. */
+const sqliteText = (key: string, last: string, after = ''): string =>
+  `select "users"."id", (select coalesce(json_group_array(json_object('id', "agg"."id", 'user_id', "agg"."user_id", 'title', "agg"."title", 'content', "agg"."content", 'published_at', "agg"."published_at", 'slug', "agg"."slug", '${key}', "agg"."${key}")), '[]') from (select "articles"."id", "articles"."user_id", "articles"."title", "articles"."content", "articles"."published_at", "articles"."slug", ${last} from "articles" where "articles"."user_id" = "users"."id"${after}) as agg) as "list" from "users"`;
+
 // The MySQL cases run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
 describe.each(drivers)('relations on %s', (driver) => {
   let connections: Connections;
@@ -249,6 +253,36 @@ describe.each(drivers)('relations on %s', (driver) => {
       { id: expect.any(Number), headline: 'Second', by: { id: expect.any(Number), admin: true } },
     ]);
     expectTypeOf(user!.articles).toEqualTypeOf<{ id: number; headline: string; by: { id: number; admin: boolean } | null }[]>();
+  });
+
+  // What marks a relation whose table columns Marmeon added compiles to nothing.
+  it.each<[string, (q: any) => any, string]>([
+    ['an alias', (q) => q.select(['articles.title as heading']), sqliteText('heading', `"articles"."title" as "heading"`)],
+    [
+      'an aggregate',
+      (q) => q.select((eb: any) => eb.fn.countAll().as('total')).groupBy('articles.id'),
+      sqliteText('total', `count(*) as "total"`, ' group by "articles"."id"'),
+    ],
+    ['a raw selection', (q) => q.select(sql`1`.as('one')), sqliteText('one', `1 as "one"`)],
+    ['a name like isDone', (q) => q.select(['articles.title as isDone']), sqliteText('isDone', `"articles"."title" as "isDone"`)],
+  ])('compiles a relation with %s to the statement it sends before the schema is loaded', async (_name, callback, onSqlite) => {
+    const query = () =>
+      (db as Kysely<any>)
+        .selectFrom('users')
+        .select('users.id')
+        .withRelation('list', { table: 'articles', foreignKey: 'user_id' }, callback);
+    const warm = query().compile().sql;
+    const fresh = unfresh(connections);
+
+    queries.length = 0;
+    try {
+      await query().execute();
+    } finally {
+      fresh();
+    }
+
+    expect(queries.map(({ sql: sent }) => sent)).toContain(warm);
+    if (driver === 'sqlite') expect(warm).toBe(onSqlite);
   });
 
   it('spells out selectAll() in a relation as the columns of its table — on every driver', async () => {

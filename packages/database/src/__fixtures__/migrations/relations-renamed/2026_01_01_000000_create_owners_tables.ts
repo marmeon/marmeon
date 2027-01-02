@@ -22,6 +22,7 @@ export default defineMigration({
       table.timestamp('done_at').nullable();
       table.decimal('unit_cost', 10, 2);
       table.json('tag_list').nullable();
+      table.string('api_token').nullable().secret();
     });
     schema.create('item_notes', (table) => {
       table.id();
