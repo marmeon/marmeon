@@ -12,7 +12,7 @@ import { ConfirmDialog } from './confirm.tsx';
 import { Form } from './form.tsx';
 import { Link } from './link.tsx';
 import { resolveModulePages, type PageComponent } from './pages.ts';
-import { useBlocker } from './state.ts';
+import { useBlocker, useGuard } from './state.ts';
 import { until } from './test-helpers/settle.ts';
 import { usePendingSubmissions } from './use-action.ts';
 import { useForm } from './use-form.ts';
@@ -24,11 +24,17 @@ const HISTORY = [await loadHistoryFallback()];
 /** What a submit does the same way for `useForm` and `<Form>`: callbacks, guards, failures, what counts as saved. */
 
 const log: string[] = [];
+/** What `onError` was given. */
+const rejected: unknown[] = [];
 
 const callbacks = {
   onSuccess: () => log.push('success'),
   onConflict: () => log.push('conflict'),
-  onError: () => log.push('error'),
+  // `unknown`: on `<Form>` the prop also has to take what the DOM's `onError` of a form gets.
+  onError: (errors: unknown) => {
+    log.push('error');
+    rejected.push(errors);
+  },
   onFinish: () => log.push('finish'),
 };
 
@@ -69,6 +75,20 @@ function Hook({ name }: { name: string }) {
         <button type="submit" data-testid="save" />
       </form>
       <Aside />
+    </>
+  );
+}
+
+/** Its submit passes another guard of the page too. */
+function Ignores({ name }: { name: string }) {
+  const [blocking, setBlocking] = useState(false);
+  const other = useGuard(blocking, 'Other unsaved changes.');
+  const form = useForm('profile.update', { name });
+
+  return (
+    <>
+      <button type="button" data-testid="block" onClick={() => setBlocking(true)} />
+      <button type="button" data-testid="save" onClick={() => void form.submit({ ...callbacks, ignoreGuards: [other] })} />
     </>
   );
 }
@@ -382,6 +402,7 @@ const People = () => <h1 data-testid="people">People</h1>;
 
 const pages: Record<string, PageComponent> = {
   Hook,
+  Ignores,
   Tags,
   Versioned,
   Create,
@@ -427,6 +448,7 @@ beforeEach(() => {
   container = document.createElement('div');
   document.body.replaceChildren(container);
   log.length = 0;
+  rejected.length = 0;
   server.length = 0;
   vi.spyOn(window, 'fetch').mockImplementation(
     (_input, init) =>
@@ -513,6 +535,7 @@ describe.each([
     await submit();
     await answer(saved('Ada', { errors: { name: ['Taken.'] } }));
     expect(log).toEqual(['error', 'finish']);
+    expect(rejected).toEqual([{ name: 'Taken.' }]);
     expect($('errors').textContent).toBe('Taken.');
     expect(value('name')).toBe('Mine');
   });
@@ -595,6 +618,19 @@ describe.each([
     expect($('pending').textContent).toBe('{"name":"Mine"}');
     await answer(saved('Mine'));
     await until(() => expect($('pending').textContent).toBe('none'));
+  });
+});
+
+describe('a submit of useForm with ignoreGuards', () => {
+  it('asks none of the guards it names', async () => {
+    await mount(page('Ignores', { name: 'Ada' }));
+    await click('block');
+    expect(unloadAsks()).toBe(true);
+    await submit();
+    expect(dialog()).toBeNull();
+    await answer(json(page('Ignores', { name: 'Ada' })));
+    expect(log).toEqual(['success', 'finish']);
+    expect(server).toHaveLength(1);
   });
 });
 
