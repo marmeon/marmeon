@@ -881,7 +881,7 @@ function Word({ name, id }: { name: string; id: string }) {
 }
 
 /** Where the entry of `KeptRows` is looked up. */
-let entries: { has(key: string): boolean } | undefined;
+let entries: ReturnType<typeof useRememberStore>['store'];
 
 function EntryProbe() {
   entries = useRememberStore('').store;
@@ -889,9 +889,93 @@ function EntryProbe() {
   return null;
 }
 
+/** Its `note` is disabled while a request runs, `open` is not. */
+function Locked({ ask }: { ask?: true }) {
+  return (
+    <>
+      <Form route="profile.update" remember {...(ask ? { confirm: 'Sure?' } : {})} data-testid="form" {...callbacks}>
+        {(form) => (
+          <>
+            <input name="note" defaultValue="n" disabled={form.processing} data-testid="note" />
+            <input name="open" defaultValue="" data-testid="open" />
+            <EntryProbe />
+            <button type="submit" data-testid="save" />
+          </>
+        )}
+      </Form>
+      <Aside />
+    </>
+  );
+}
+
+/** A password field that takes another position by a state of its own: the form does not render with it. */
+function Shifts() {
+  const [position, setPosition] = useState(0);
+
+  return (
+    <>
+      <input type="password" name={`rows[${position}][pin]`} data-testid="pin" />
+      <button type="button" data-testid="shift" onClick={() => setPosition(1)} />
+    </>
+  );
+}
+
+/** Rows with a field whose name says nothing about the password it takes. */
+function Pins({ rows, stamp }: { rows: string[]; stamp?: number }) {
+  const router = useRouter();
+
+  return (
+    <>
+      <Form route="profile.update" remember data-testid="form" {...callbacks}>
+        <input name="note" defaultValue="n" data-testid="note" />
+        {rows.length === 0 && <Shifts />}
+        {rows.map((id, index) => (
+          <Word key={id} id={id} name={`rows[${index}][pin]`} />
+        ))}
+        <EntryProbe />
+        <p data-testid="stamp">{stamp}</p>
+        <button type="button" data-testid="poll" onClick={() => void router.reload({ async: true })} />
+      </Form>
+      <Aside />
+    </>
+  );
+}
+
+/** The second step's field takes the element of the first one's password. */
+function Stepped({ step, stamp }: { step: number; stamp?: number }) {
+  const router = useRouter();
+
+  return (
+    <>
+      <Form route="profile.update" remember data-testid="form" {...callbacks}>
+        <input name="note" defaultValue="n" data-testid="note" />
+        {step === 1 ? <input type="password" name="password" /> : <input name="email" data-testid="email" />}
+        <EntryProbe />
+        <p data-testid="stamp">{stamp}</p>
+        <button type="button" data-testid="poll" onClick={() => void router.reload({ async: true })} />
+      </Form>
+      <Aside />
+    </>
+  );
+}
+
+/** A row that refers to a product, whose id a picker writes. */
+function Picked() {
+  return (
+    <>
+      <Form route="profile.update" remember data-testid="form" {...callbacks}>
+        <input type="hidden" name="lines[0][product][id]" data-testid="product" />
+        <input name="lines[0][product][qty]" data-testid="note" />
+        <EntryProbe />
+      </Form>
+      <Aside />
+    </>
+  );
+}
+
 /**
  * Remembered rows, named by position and keyed by their id, which each sends in a hidden field (`ids`: in a visible one, in
- * none, or in one outside the form element).
+ * none, in one outside the form element, or in one that only a saved row, with an id, has).
  */
 function KeptRows({
   rows,
@@ -901,7 +985,7 @@ function KeptRows({
   stamp,
 }: {
   rows: string[];
-  ids?: 'hidden' | 'visible' | 'none' | 'outside';
+  ids?: 'hidden' | 'visible' | 'none' | 'outside' | 'saved';
   as?: 'function';
   version?: string;
   stamp?: number;
@@ -923,7 +1007,7 @@ function KeptRows({
       {version !== undefined && <input type="hidden" name="version" value={version} data-testid="version" />}
       {rows.map((id, index) => (
         <p key={id}>
-          {(ids === 'hidden' || ids === 'visible') && idField(id, index)}
+          {(ids === 'hidden' || ids === 'visible' || (ids === 'saved' && id !== '')) && idField(id, index)}
           <input type="checkbox" name={`rows[${index}][done]`} data-testid={`row-${id}`} />
           <input name={`rows[${index}][links][0][url]`} defaultValue="" data-testid={`url-${id}`} />
           <Word id={id} name={`rows[${index}][word]`} />
@@ -945,7 +1029,14 @@ function KeptRows({
     <>
       {ids === 'outside' && rows.map((id, index) => <span key={id}>{idField(id, index)}</span>)}
       <Form route="profile.update" id="kept" remember data-testid="form" {...callbacks}>
-        {as === 'function' ? () => fields : fields}
+        {as === 'function'
+          ? (form) => (
+              <>
+                {fields}
+                <p data-testid="errors">{Object.keys(form.errors).join()}</p>
+              </>
+            )
+          : fields}
       </Form>
       <Aside />
     </>
@@ -1318,6 +1409,10 @@ const pages: Record<string, PageComponent> = {
   PortalRows,
   PolledRows,
   KeptRows,
+  Locked,
+  Pins,
+  Picked,
+  Stepped,
   Kinds,
   Late,
   Remounts,
@@ -3903,6 +3998,138 @@ describe('the rows of a <Form remember>', () => {
     await written();
     await reloadWhileAway(rows);
     expect([checked(`row-${edited}`), value(`url-${edited}`)]).toEqual([true, 'https://b.test']);
+  });
+
+  it.each([
+    ['a saved row’s edit, a blank row stands there', ['a', 'b'], ['a', '']],
+    ['a blank row’s input, a saved row stands there', ['a', ''], ['a', 'b']],
+  ])('restores nothing where one of the two rows has no id field (%s)', async (_case, rows, next) => {
+    await mount(rowsPage(rows, { ids: 'saved' }));
+    await click(`row-${rows[1]}`);
+    await type(`url-${rows[1]}`, 'https://b.test');
+    await written();
+    await reloadWhileAway(next, { ids: 'saved' });
+    expect([checked(`row-${next[1]}`), value(`url-${next[1]}`)]).toEqual([false, '']);
+  });
+
+  it('restores a row that refers to another record by an `id` of its own', async () => {
+    await mount(page('Picked'));
+    ($('product') as HTMLInputElement).value = '7';
+    await type('note', '3');
+    await written();
+    await leaveAndReturn();
+    expect([value('note'), value('product')]).toEqual(['3', '7']);
+  });
+
+  /** Edits row `b`, and takes the server's errors for the fields named. */
+  const refuse = async (errors: Record<string, string[]>) => {
+    await mount(rowsPage(['a', 'b'], { as: 'function' }));
+    await click('row-b');
+    await submit();
+    await answer(json(rowsPage(['a', 'b'], { as: 'function', errors })));
+    await written();
+    await reloadWhileAway(['b', 'c'], { as: 'function' });
+  };
+
+  it('shows no error of a row it left out', async () => {
+    await refuse({ 'rows.1.done': ['Taken.'], 'rows.1': ['Taken.'], note: ['Taken.'] });
+    expect($('errors').textContent).toBe('note');
+  });
+
+  it('keeps no entry for the error of a row it left out', async () => {
+    await refuse({ 'rows.1.done': ['Taken.'] });
+    expect([$('errors').textContent, kept()]).toEqual(['', false]);
+  });
+
+  it.each([
+    ['a declined question', true],
+    ['a server error', false],
+  ])('keeps the input of fields disabled for a request, after %s', async (_case, ask) => {
+    await mount(page('Locked', ask ? { ask } : {}));
+    await type('note', 'q');
+    await written();
+    if (ask) {
+      await click('save');
+      await until(() => expect(dialog()).not.toBeNull());
+      await stay();
+      await until(() => expect(log).toContain('finish'));
+    } else {
+      await submit();
+      await answer(refused(500));
+      await until(() => expect(failureDialog()).not.toBeNull());
+      await closeFailure();
+    }
+
+    await leaveAndReturn();
+    expect(value('note')).toBe('q');
+  });
+
+  it('keeps the input of a disabled field when another one is edited and taken back during the request', async () => {
+    await mount(page('Locked'));
+    await type('note', 'q');
+    await written();
+    await submit();
+    await type('open', 'x');
+    await type('open', '');
+    await answer(refused(500));
+    await until(() => expect(failureDialog()).not.toBeNull());
+    await closeFailure();
+    await leaveAndReturn();
+    expect(value('note')).toBe('q');
+  });
+
+  it('never remembers a password that arrived with a poll and was shown as text before its first input', async () => {
+    const word = ['hunter', '2'].join('');
+
+    await mount(page('Pins', { rows: ['a', 'b'] }));
+    const stamp = ++stamps;
+
+    await click('poll');
+    await until(() => expect(server).toHaveLength(1));
+    await act(async () => server[0]!.answer(json(page('Pins', { rows: ['a', 'b', 'c'], stamp }))));
+    await until(() => expect($('stamp').textContent).toBe(String(stamp)));
+    await click('show-c');
+    await type('word-c', word);
+    await type('note', 'q');
+    await written();
+    await leaveAndReturn();
+    expect([value('note'), value('word-c')]).toEqual(['q', '']);
+  });
+
+  it('never remembers a password that took another name before a waiting write ran', async () => {
+    const word = ['hunter', '2'].join('');
+
+    await mount(page('Pins', { rows: [] }));
+    await type('pin', word);
+    await type('note', 'q');
+    await written();
+    // A document's first write waits for the chunk with the rules: hold one back as that does.
+    const waiting: Parameters<NonNullable<typeof entries>['set']>[] = [];
+    const held = vi.spyOn(entries!, 'set').mockImplementation((...call) => void waiting.push(call));
+
+    await type('note', 'q2');
+    await click('shift');
+    held.mockRestore();
+    await act(async () => entries!.set(...waiting.at(-1)!));
+    const entry = JSON.stringify(entries!.get('form:profile.update'));
+
+    expect(entry).toContain('q2');
+    expect(entry).not.toContain(word);
+  });
+
+  it('remembers a field that React put into the element of a password', async () => {
+    await mount(page('Stepped', { step: 1 }));
+    const stamp = ++stamps;
+
+    await click('poll');
+    await until(() => expect(server).toHaveLength(1));
+    await act(async () => server[0]!.answer(json(page('Stepped', { step: 2, stamp }))));
+    await until(() => expect($('stamp').textContent).toBe(String(stamp)));
+    await type('email', 'ada@example.test');
+    await type('note', 'q');
+    await written();
+    await leaveAndReturn();
+    expect(value('email')).toBe('ada@example.test');
   });
 
   it('restores a row whose visible id field was changed', async () => {

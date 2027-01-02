@@ -618,10 +618,12 @@ even if a show-password toggle makes it plain text. A zip, postal, language, cur
 controller takes a key: `useForm<StoreNoteController>(initial, { remember: 'new-note' })`.
 
 `<Form remember>` keeps a list's fields by their position (`links[0][url]`). While the form is on screen, its remembered
-input follows rows that a new page moves. Rows can also move while another page is shown, for example when an
-[action](actions.md#reloading-after-an-action) reloads the list after the user left. Send each row's id in a hidden field named
-`id` (`links[0][id]`): a row that now has another id keeps what the page shows. Without an id, the form cannot tell the rows
-apart and can restore an edit into another row.
+input follows rows that a new page moves. Give each row a `key` from its own id, so that its fields move with it. Rows can
+also move while another page is shown, for example when an [action](actions.md#reloading-after-an-action) reloads the list
+after the user left. Send each row's id in a hidden field named `id` (`links[0][id]`). A row that now has another id keeps
+what the page shows, and shows no old error. A row without that field counts as a row with an empty id. The field holds the
+row's id, and nothing your code changes. Without ids, the form cannot tell the rows apart and can restore an edit into
+another row.
 
 ## Asking first
 

@@ -466,18 +466,18 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
 
     if (!form || !remember || !store?.has(rememberKey)) return;
     const kept = store.get(rememberKey) as KeptEntries;
-    // Rows may have moved while another page was shown: one that has another id by now keeps what the page shows.
-    const now = formEntries(form);
-    const otherRows = Array.from(form.elements as unknown as ArrayLike<HTMLInputElement>)
-      .filter(
-        ({ type, name }) =>
-          type === 'hidden' &&
-          name.endsWith('][id]') &&
-          kept.names.includes(name) &&
-          !sameEntries(entriesOf(kept.entries, name), entriesOf(now, name)),
-      )
-      .map(({ name }) => name.slice(0, -'[id]'.length));
+    // Rows may have moved while another page was shown: one that has another id by now keeps what the page shows. A row
+    // without an id field counts as one with an empty id.
+    const ids = rowIds(form);
+    const keptIds = new Map(kept.ids);
+    const otherRows = kept.ids
+      ? [...new Set([...keptIds.keys(), ...ids.keys()])].filter((row) => (keptIds.get(row) ?? '') !== (ids.get(row) ?? ''))
+      : [];
     const names = kept.names.filter((name) => !otherRows.some((row) => name.startsWith(row)));
+    const otherPaths = otherRows.map(fieldPath);
+    const keptErrors = Object.entries(kept.errors).filter(
+      ([path]) => !otherPaths.some((row) => path === row || path.startsWith(`${row}.`)),
+    );
 
     // Restored input is an edit: a `<select>` keeps the start it had before.
     const restored = Array.from(form.elements)
@@ -494,38 +494,49 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
     restoreFormEntries(form, kept.entries, names);
     for (const [select, shown, edited] of restored)
       if (!edited && JSON.stringify(shownOf(select)) === shown) touched.current.delete(select);
-    setErrors(errorRecord(Object.entries(kept.errors)));
+    setErrors(errorRecord(keptErrors));
     measure();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once, when the form mounts in its entry: `remember` and `measure` are read then, not followed
   }, [store, rememberKey]);
   const neverNames = useRef(new Set<string>());
-  const neverControls = useRef(new WeakSet<Element>());
+  // The name each password or one-time code control was noted under, positions left out.
+  const neverControls = useRef(new WeakMap<Element, string>());
+  // A control that says what it holds (a password, a one-time code, a card detail) counts, whatever its name; only a card
+  // detail can be let in, by name, with `include`. A name stays one it has been: a show-password toggle that turns the field
+  // into plain text does not let it in, nor does a page that moves its row to another name. The element stops counting once
+  // its name has another shape: React may have put another field into it.
+  const noteSensitive = useCallback((form: HTMLFormElement) => {
+    const card = new Set<string>();
+    const controls = Array.from(form.elements as unknown as ArrayLike<HTMLInputElement>);
+
+    for (const control of controls) {
+      const kind = sensitiveControl(control);
+      const name = nameOf(control) ?? '';
+      const shape = name.replace(/\[\d+\]/g, '[]');
+
+      if (kind === 'never') neverControls.current.set(control, shape);
+      else if (kind) card.add(name);
+      if (neverControls.current.get(control) === shape) neverNames.current.add(name);
+    }
+
+    return { controls, card };
+  }, []);
   const keep = useCallback(
     (nextErrors: Partial<Record<string, string>>) => {
       const form = element.current;
 
       if (!form || !remember || !store) return;
-      // A control that says what it holds (a password, a one-time code, a card detail) counts, whatever its name; only a card
-      // detail can be let in, by name, with `include`. A name stays one it has been: a show-password toggle that turns the field
-      // into plain text does not let it in, nor does a page that moves its row to another name.
-      const never = neverNames.current;
-      const card = new Set<string>();
-      const controls = Array.from(form.elements as unknown as ArrayLike<HTMLInputElement>);
-
-      for (const control of controls) {
-        const kind = sensitiveControl(control);
-
-        if (kind === 'never') neverControls.current.add(control);
-        else if (kind) card.add(control.name);
-        if (neverControls.current.has(control)) never.add(control.name);
-      }
-
       // What the controls say about themselves is noted now, before a toggle can change it; the rest is read when the rules that
       // tell sensitive names are there (the first write waits for their chunk).
+      const noted = noteSensitive(form);
+
       store.set(rememberKey, () => {
+        // Looked at again: a field may have come or taken another name while the write waited.
+        const { controls, card } = noteSensitive(form);
+        const never = neverNames.current;
         const allowed = (name: string) =>
           !never.has(name) &&
-          !(card.has(name) && !remember.include.includes(fieldPath(name))) &&
+          !((noted.card.has(name) || card.has(name)) && !remember.include.includes(fieldPath(name))) &&
           !isSensitiveRememberField(fieldPath(name), remember.include);
         const entries = formEntries(form).filter(([name]) => allowed(name));
         const names = [...new Set(controls.map((control) => control.name).filter((name) => name && allowed(name)))];
@@ -534,17 +545,24 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
         // Nothing typed and nothing to show: nothing to keep.
         return unchanged && Object.keys(nextErrors).length === 0
           ? undefined
-          : ({ entries, names, errors: nextErrors } satisfies KeptEntries);
+          : ({ entries, names, ids: [...rowIds(form)], errors: nextErrors } satisfies KeptEntries);
       });
     },
-    [remember?.key, remember?.include.join(','), store, rememberKey, unsavedNames],
+    [remember?.key, remember?.include.join(','), store, rememberKey, unsavedNames, noteSensitive],
   );
 
-  useEffect(() => keep(errors), [keep, errors]);
+  // A field that arrives is noted before a toggle can show it as text, with or without an entry.
+  useLayoutEffect(() => {
+    if (element.current && remember) noteSensitive(element.current);
+  });
+  // Not while a request runs: fields the app disables then are not in the form's data. Its end writes what is unsaved.
+  useEffect(() => {
+    if (!processing) keep(errors);
+  }, [keep, errors, processing]);
   // A page can move a list's rows without any input, so an entry follows every commit. None is made here: a page that only
   // changes values left nothing to keep.
   useEffect(() => {
-    if (store?.has(rememberKey)) keep(errors);
+    if (!processing && store?.has(rememberKey)) keep(errors);
   });
 
   // Saved: the form starts over at what it shows once the request is over (fields disabled meanwhile are back), values the answer's
@@ -1002,10 +1020,21 @@ function differs(a: [string, string][], b: [string, string][], turn: number): bo
   return turn > 0 ? a.length !== b.length || a.some(([, value], index) => value !== b[index]![1]) : !sameEntries(a, b);
 }
 
-/** What a remembered `<Form>` keeps: its entries, which names it kept (the others were left out), its errors. */
+/** The id each list row sends in a hidden `id` field, by the row's name (`rows[1]`). */
+function rowIds(form: HTMLFormElement): Map<string, string> {
+  return new Map(
+    Array.from(form.elements as unknown as ArrayLike<HTMLInputElement>)
+      .filter(({ type, name }) => type === 'hidden' && /\[\d+\]\[id\]$/.test(name))
+      .map(({ name, value }) => [name.slice(0, -'[id]'.length), value]),
+  );
+}
+
+/** What a remembered `<Form>` keeps: its entries, which names it kept (the others were left out), its row ids, its errors. */
 interface KeptEntries {
   readonly entries: [string, string][];
   readonly names: string[];
+  /** Missing in an entry an older build wrote: no row is left out then. */
+  readonly ids?: [string, string][];
   readonly errors: Partial<Record<string, string>>;
 }
 
