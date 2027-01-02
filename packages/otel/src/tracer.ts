@@ -343,11 +343,16 @@ export function instrument(app: Application, api: OtelApi, options: InstrumentOp
 
   // ---- the other operations: internal (mail: client) spans ----
   traced('schedule.task', {
-    start: (task) => ({
-      name: `schedule ${task.task}`,
-      kind: api.SpanKind.INTERNAL,
-      attributes: { 'marmeon.schedule.task': task.task, 'marmeon.schedule.reason': task.reason },
-    }),
+    start: (task) => {
+      // Not masked again: as text, `auth:prune-tokens` reads like a secret.
+      const name = task.displayName ?? redactor.text(task.task);
+
+      return {
+        name: `schedule ${name}`,
+        kind: api.SpanKind.INTERNAL,
+        attributes: { 'marmeon.schedule.task': name, 'marmeon.schedule.reason': task.reason },
+      };
+    },
     end: (span, task) => {
       span.setAttributes(clean({ 'marmeon.schedule.outcome': task.outcome, 'marmeon.schedule.skipped': task.skipped }));
       if (task.outcome === 'failed' && task.error === undefined) failedWithoutError(span);

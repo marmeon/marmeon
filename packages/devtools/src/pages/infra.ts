@@ -1,4 +1,5 @@
 import { outsideTransaction, type Application, type Redactor } from '@marmeon/core';
+import { shellWord } from './layout.ts';
 
 /**
  * The queue and the scheduler as they are now (development only, read-only) — read through their own
@@ -194,14 +195,16 @@ export async function scheduleSnapshot(app: Application): Promise<ScheduleSnapsh
       definition.when.length + definition.skip.length > 0 ? 'filtered' : '',
     ].filter(Boolean);
 
+    const name = scheduler.displayName(task);
+
     return {
-      name: task.name,
+      name,
       expression: task.expression.source,
       timeZone: task.timeZone,
-      summary: task.summary,
+      summary: scheduler.displaySummary(task),
       ...(next === undefined ? {} : { next }),
       options,
-      test: `marmeon schedule:test ${task.name}`,
+      test: `marmeon schedule:test ${shellWord(name)}`,
     };
   });
   const warning = scheduler.lockWarning();

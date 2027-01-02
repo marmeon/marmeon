@@ -3,7 +3,9 @@ import { randomUUID } from 'node:crypto';
 import {
   currentJob,
   currentRequest,
+  currentTask,
   outsideTransaction,
+  REDACTED,
   type Application,
   type ErrorSolutions,
   type Redactor,
@@ -78,6 +80,9 @@ export interface RecorderOptions {
   /** The patterns of every route a path could reach (`/invite/:code`), asked when a page report arrives — routes load after the recorder starts. */
   readonly routesFor?: (pathname: string) => readonly string[];
 }
+
+/** What the key of an `onOneServer()` lock has after the task's name. */
+const MINUTE_SUFFIX = String.raw`:\d{4}-\d\d-\d\dT\d\d:\d\d$`;
 
 /**
  * The devtools' recorder: listens to the app's channels and keeps what a request, job attempt, scheduled run or command did
@@ -288,7 +293,8 @@ export class Recorder {
 
   /**
    * Adds an entry: its content redacted as a whole once more (by key and in text, whatever a builder forgot) and cut
-   * to 64 KB. Into `batch`, or the current one, or the background.
+   * to 64 KB. Into `batch`, or the current one, or the background. `masked`: content and tags their owner masked, kept as
+   * given.
    */
   #add<T extends EntryType>(
     type: T,
@@ -296,6 +302,7 @@ export class Recorder {
     content: EntryContents[T],
     tags: readonly string[],
     batch = this.#current() ?? this.#background(),
+    masked: { content?: Partial<EntryContents[T]>; tags?: readonly string[] } = {},
   ): AnyEntry | undefined {
     if (batch.ignored) return undefined;
     if (batch.counter.kept >= MAX_BATCH_ENTRIES) {
@@ -313,14 +320,31 @@ export class Recorder {
       batch: batch.id,
       ...(requestId === undefined ? {} : { requestId }),
       ...(jobId === undefined ? {} : { jobId }),
-      tags: tags.filter(Boolean).map((tag) => this.#redactor.text(tag)),
-      content: this.#redactor.fit(this.#redactor.value(content)) as EntryContents[T],
+      tags: [...(masked.tags ?? []), ...tags.filter(Boolean).map((tag) => this.#redactor.text(tag))],
+      content: this.#redactor.fit({ ...(this.#redactor.value(content) as object), ...masked.content }) as EntryContents[T],
     } as AnyEntry;
 
     batch.entries.push(entry);
     batch.counter.kept++;
 
     return entry;
+  }
+
+  /**
+   * `text` with the real name of the scheduled task the code is in replaced by its display name. The framework puts that name
+   * into events and lock keys, where the redactor cannot tell which argument is a secret. What follows the name in one word
+   * may be the rest of a longer secret: hidden too.
+   */
+  #asShown(text: string): string {
+    const task = currentTask();
+
+    if (task?.displayName === undefined || task.displayName === task.task) return text;
+    const { displayName } = task;
+
+    return text.replace(
+      new RegExp(`${RegExp.escape(task.task)}((?:(?!${MINUTE_SUFFIX})[^\\s"'])*)`, 'g'),
+      (_match, rest: string) => displayName + (rest === '' ? '' : REDACTED),
+    );
   }
 
   #error(error: unknown): ErrorDetails | undefined {
@@ -539,6 +563,7 @@ export class Recorder {
     this.#tasks.delete(message);
     if (this.#options.record.has('schedule')) {
       const error = this.#error(message.error);
+      const { displayName } = message;
 
       this.#add(
         'schedule',
@@ -553,11 +578,12 @@ export class Recorder {
           ...(error ? { error } : {}),
         },
         [
-          `task:${message.task}`,
+          displayName === undefined ? `task:${message.task}` : '',
           message.outcome ? `status:${message.outcome}` : '',
           message.outcome === 'failed' ? 'failed' : '',
         ],
         batch,
+        displayName === undefined ? {} : { content: { task: displayName }, tags: [`task:${displayName}`] },
       );
     }
 
@@ -608,9 +634,15 @@ export class Recorder {
     const batch = this.#current();
 
     if (!batch) return;
-    const { sql, parameters } = this.#redactor.query(message);
+    const named = message.parameters.map((parameter) => (typeof parameter === 'string' ? this.#asShown(parameter) : parameter));
+    const { sql, parameters } = this.#redactor.query({ sql: message.sql, parameters: named, secret: message.secret });
     const slow = message.durationMs >= this.#options.slowQueryMs;
-    const error = this.#error(message.error);
+    const details = this.#error(message.error);
+    // A driver can quote a value in its error, MySQL only its start: nothing of a text that may hold the task's name stays.
+    const error =
+      details && named.some((parameter, index) => parameter !== message.parameters[index])
+        ? { class: details.class, message: REDACTED }
+        : details;
 
     this.#add(
       'query',
@@ -856,6 +888,17 @@ export class Recorder {
     return undefined;
   }
 
+  /** What an event shows; one about the scheduled task the code is in names it by its display name. */
+  #eventPayload(payload: unknown): unknown {
+    const task = currentTask()?.task;
+
+    if (task === undefined || (payload as { task?: unknown }).task !== task) return payload;
+
+    return Object.fromEntries(
+      Object.entries(payload as object).map(([key, value]) => [key, typeof value === 'string' ? this.#asShown(value) : value]),
+    );
+  }
+
   #event(message: EventDispatchMessage): void {
     if (this.#options.ignore.events.has(message.name)) return;
     this.#add(
@@ -864,7 +907,7 @@ export class Recorder {
       {
         name: message.name,
         class: message.event.constructor?.name ?? 'Object',
-        payload: this.#redactor.value(shownFor(message.event) ?? message.event),
+        payload: this.#redactor.value(this.#eventPayload(shownFor(message.event) ?? message.event)),
         listeners: [...message.listeners],
       },
       [`event:${message.name}`],

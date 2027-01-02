@@ -21,7 +21,10 @@ export interface MessageBase {
   readonly requestId?: string;
   /** The queued job it happened in (the job's id, stable over retries), if any. */
   readonly jobId?: string;
-  /** The scheduled task it happened in, if any. */
+  /**
+   * The scheduled task it happened in, if any: its real name. Show `currentTask()?.displayName` instead, and for a
+   * `schedule.task` report its own `displayName`. See docs/scheduling.md#names.
+   */
   readonly task?: string;
 }
 
@@ -181,6 +184,12 @@ export interface QueueJobMessage extends MessageBase, Ended {
  */
 export interface ScheduleTaskMessage extends MessageBase, Ended {
   readonly task: string;
+  /**
+   * The task's name with its secrets masked: show this one, and do not pass it through the `Redactor` again. `task` is the
+   * real name. The scheduler always sets `displayName`; for a report without one, show `Redactor.text(task)`. See
+   * docs/scheduling.md#names.
+   */
+  readonly displayName?: string;
   /** The time it was due (epoch ms). */
   readonly dueAt: number;
   readonly reason: 'due' | 'catch-up' | 'test';

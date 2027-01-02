@@ -243,6 +243,38 @@ describe('instrument', () => {
     expect(span!.events).toEqual([]);
   });
 
+  it('names a scheduled task by its display name, whole, in the span name and the attribute', async () => {
+    const { app } = await boot();
+    const message = { task: 'import --token abc', displayName: 'import --token [redacted]', dueAt: 0, reason: 'due' } as const;
+
+    await run(app, 'schedule.task', message);
+    await run(app, 'schedule.task', message);
+    await run(app, 'schedule.task', { task: 'auth:prune-tokens', displayName: 'auth:prune-tokens', dueAt: 0, reason: 'due' });
+
+    const finished = spans();
+
+    expect(finished.map((span) => [span.name, span.attributes['marmeon.schedule.task']])).toEqual([
+      ['schedule import --token [redacted]', 'import --token [redacted]'],
+      ['schedule import --token [redacted]', 'import --token [redacted]'],
+      ['schedule auth:prune-tokens', 'auth:prune-tokens'],
+    ]);
+    expect(JSON.stringify(finished.map((span) => [span.name, span.attributes]))).not.toContain('abc');
+  });
+
+  it('masks the name of a scheduled task whose message has no display name', async () => {
+    const { app } = await boot();
+
+    // Only `--name=value` can be masked as text.
+    await run(app, 'schedule.task', { task: 'import --token=abc', dueAt: 0, reason: 'due' });
+
+    const [span] = spans();
+
+    expect([span!.name, span!.attributes['marmeon.schedule.task']]).toEqual([
+      'schedule import --token=[redacted]',
+      'import --token=[redacted]',
+    ]);
+  });
+
   it('two apps in one process: each operation is one span, recorded for its own app', async () => {
     const one = await boot('one');
     const two = await boot('two');

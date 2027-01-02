@@ -26,6 +26,9 @@
       "path": "../core"
     },
     {
+      "path": "../cache"
+    },
+    {
       "path": "../cli"
     },
     {

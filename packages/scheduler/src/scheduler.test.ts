@@ -3041,6 +3041,28 @@ describe('the schedule.task channel', () => {
   });
 });
 
+describe('the schedule.task channel names a task', () => {
+  it('by its real name and its display name', async () => {
+    const { schedule, app } = await boot(
+      defineSchedule((s) => void s.command('fixture:token', ['--token', 't0kenvalue']).everyMinute()),
+      { modules: tokenModules },
+    );
+    const ended: ScheduleTaskMessage[] = [];
+    const off = channels.subscribe(app, 'schedule.task', { end: (message) => void ended.push(message) });
+
+    try {
+      await schedule.run();
+    } finally {
+      off();
+    }
+
+    expect(ended.map((message) => [message.task, message.displayName])).toEqual([
+      ['fixture:token --token t0kenvalue', 'fixture:token --token [redacted]'],
+    ]);
+    await app.shutdown();
+  });
+});
+
 describe('s.job()', () => {
   async function withQueue(
     schedule: ModuleDefinition['schedule'],

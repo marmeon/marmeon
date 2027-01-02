@@ -86,6 +86,11 @@ shape of a text:
   in links;
 - an encrypted job payload as `[encrypted]` (the job's unique key stays readable), its error with a non-empty `issues` array by the
   names of the fields ([queues](queues.md#secrets-in-payloads)), and files and bytes by their size;
+- a scheduled task by its [display name](scheduling.md#names), in its entry, on the schedule page and in the JSON API. Events, log
+  entries and the lock keys of recorded queries mask that name as text once more, so `auth:prune-tokens` shows there as
+  `auth:[redacted]`.
+  With `CACHE_DRIVER=database` on MySQL, a recorded query with a lock key of 768 characters or more shows the start of the name
+  masked as text only;
 - every entry cut at 64 KB.
 
 So a recorded mail with a reset link shows the link with the token masked, and a sign-in shows `password: [redacted]`. The
@@ -225,7 +230,8 @@ The lists update while you watch, and filter by tag, request id or a search: `?s
 frame that runs no script. The [mail previews](mail.md#previews) at `/_marmeon/mail` are linked from the navigation.
 
 The pages run nothing. Retrying a failed job or running a task is a command to copy, such as `marmeon queue:retry 42`, shown next
-to the entry.
+to the entry. Two scheduled tasks can have one [display name](scheduling.md#names). `schedule:test` then refuses the copied
+name: give each a name with `.name()`.
 
 ### How the pages are protected
 

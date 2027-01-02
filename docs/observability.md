@@ -42,7 +42,7 @@ channel, the framework builds no report for it at all, so the channels cost noth
 | `db.query` | Every statement, on every connection, once it ran. | Connection, driver, SQL, parameters, and `secret`. |
 | `queue.dispatch` | `dispatch()`, `bulk()`, `chain()`, `batch()` and `flow()`. | The `kind`, the jobs, their ids, connection, queue (empty for a `bulk()`, `batch()` or `flow()` whose jobs queued at once land on different queues), delay, unique key, payloads; for a `batch()` and a `flow()` also the `batchId`. A `batch()` and a `flow()` list the jobs that wait (the `then`, `catch` and `finally` jobs, the parents) after the others and give ids only for the jobs they queue at once. The jobs that wait get no `queue.dispatch` message of their own, like the later links of a chain: they show up as `queue.job` when they run. |
 | `queue.job` | Each attempt of a job, in a worker or in a test. | The job, its id, queue, attempt, the id of the request that dispatched it, payload, outcome. |
-| `schedule.task` | Each run of a scheduled task. | Task, due time, reason, outcome. |
+| `schedule.task` | Each run of a scheduled task. | Task (the name as you gave it), `displayName` (its secrets masked: show this one), due time, reason, outcome. |
 | `mail.send` | Each mail sent, queued, or sent later by a worker. | The mailable, the mode, the addresses, subject, text, HTML, attachments. |
 | `notification.send` | Each send and each delivery. | Notification, id, recipient, channels, outcome. |
 | `live.refresh` | Each live hint, after its commit. | Channel and the props it names. |
@@ -54,7 +54,9 @@ channel, the framework builds no report for it at all, so the channels cost noth
 | `browser.log` | A `console.error`, `console.warn`, uncaught error or unhandled rejection a page reports to the dev server (development only). | The kind, level, message, stack, source, the page, and how many reports the limit held back. |
 
 Every report names its app and carries the time it started and where it happened: the `requestId`, the `jobId` or the scheduled
-`task`. A report of an operation that ended also has `durationMs`, and `error` when it failed. The types name each report:
+`task`. That `task` is the name as you gave it, and it can hold a secret argument: show `currentTask()?.displayName` instead, and
+for a `schedule.task` report its own `displayName`, because the report starts before the task is the current one.
+A report of an operation that ended also has `durationMs`, and `error` when it failed. The types name each report:
 `ChannelMessage<'db.query'>` is the report of a query, and a misspelt channel or field is a compile error.
 
 ### Browser reports
@@ -85,7 +87,8 @@ that throws is reported as a process warning, and the operation goes on. A subsc
 > Reports carry raw values: a query's parameters, the context of a log entry, a request's headers and input, the error itself.
 > Before you record or send any of it, pass it through the app's `Redactor`: `app.container.make(Redactor).query(query)` gives a
 > query's SQL with its parameters masked, and none at all when `secret` is true. The
-> [logging](logging.md#keeping-secrets-out-of-the-log) page explains the redaction.
+> [logging](logging.md#keeping-secrets-out-of-the-log) page explains the redaction. A `schedule.task` report's `displayName` is
+> masked already: show it as it is.
 >
 > One error is reduced before you get it: an encrypted job's error with a non-empty `issues` array. That also applies to it inside
 > an error that a job wraps around it. The traced channels and `exception` carry an error that names the fields, not the original
@@ -328,6 +331,8 @@ A job continues the trace of its dispatch in any case, since its `traceparent` c
 Every attribute and exception that may hold a secret passes the app's redactor, the same one the devtools use: `url.query`,
 `user_agent.original`, exception messages and stacks, the query text, and path segments of route parameters with a sensitive
 name, so `/reset-password/:token` becomes `/reset-password/[redacted]`. The redactor masks by name and by the shape of a text.
+A scheduled task's span name and `marmeon.schedule.task` carry its [display name](scheduling.md#names). It masks a command's
+arguments, with [limits](scheduling.md#running-the-scheduler). A name you set with `.name()` is masked as text only.
 
 - **The URL's query string** is exported as `url.query` with its keys only: `?q=ada%40example.com&page=2` becomes `q=&page=`, so
   an e-mail address, a search term or a token under a harmless name stays in the process. A part without `=`, such as
