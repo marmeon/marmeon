@@ -169,6 +169,40 @@ describe('ctx.input()', () => {
     expect((await rejection(createRequestState(streamed, { maxBodyBytes: 1024 }).input())).status).toBe(413);
   });
 
+  it.each([
+    ['input()', (request: Request, state: ReturnType<typeof createRequestState>) => state.input()],
+    ['requestBytes()', (request: Request) => requestBytes(request)],
+  ])('refuses every body under a limit that is not a number, for %s', async (_reader, read) => {
+    const streamed = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('a=1'));
+        controller.close();
+      },
+    });
+
+    for (const request of [
+      form('a=1'),
+      new Request(URL_BASE, {
+        method: 'POST',
+        body: streamed,
+        duplex: 'half',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      } as RequestInit),
+    ]) {
+      expect(request.headers.get('content-length')).toBeNull();
+      const state = createRequestState(request, { maxBodyBytes: NaN });
+
+      expect((await rejection(read(request, state))).status).toBe(413);
+    }
+  });
+
+  it('counts the bytes of a body whose Content-Length is no number instead of refusing it', async () => {
+    const request = post('/', 'a=1', { 'content-type': 'application/x-www-form-urlencoded', 'content-length': 'abc' });
+
+    expect(request.headers.get('content-length')).toBe('abc');
+    expect(await createRequestState(request).input()).toEqual({ a: '1' });
+  });
+
   it('answers malformed or non-object JSON with 400', async () => {
     const json = { 'content-type': 'application/json' };
 

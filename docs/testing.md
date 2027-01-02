@@ -213,11 +213,12 @@ For the usual case, a request from a given client address, use [`app.withIp()`](
 
 `HttpKernel` is given to your code, not meant to be implemented: a later release may add a member.
 
-`createHttpKernel(application, options)` takes `KernelOptions`, among them `maxBodyBytes` for a request body under 1 MB
-(the [requests](requests.md) page has `SERVER_MAX_BODY_MB` for everything above) and `maxFormFields` for the limit on a form
-body's fields and groups. The kernel builds on the application's
-container, so it sees the test app's fakes. A request has no peer address unless you give one as the last argument, which then goes
-through `SERVER_TRUSTED_PROXIES` like a real socket's:
+`createHttpKernel(application, options)` takes `KernelOptions`, among them `maxBodyBytes` for a request body under 1 MB (the
+[requests](requests.md) page has `SERVER_MAX_BODY_MB` for everything above) and `maxFormFields` for the limit on a form body's
+fields and groups. `createHttpKernel()` throws a `TypeError` for a `maxBodyBytes` that does not convert to a number, such as `NaN`
+or `'8mb'`. `Infinity` is no limit. The kernel builds on the application's container, so it sees the test app's fakes. A request
+has no peer address unless you give one as the last argument, which then goes through `SERVER_TRUSTED_PROXIES` like a real
+socket's:
 
 ```ts
 const response = await kernel.request('/whoami', { headers: { 'x-forwarded-for': '198.51.100.7' } }, { remoteAddress: '10.1.2.3' });
