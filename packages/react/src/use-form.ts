@@ -347,7 +347,7 @@ export interface FormState<F, C = unknown> {
   readonly progress: VisitProgress | null;
   /** The last submit succeeded — never after a conflict. */
   readonly wasSuccessful: boolean;
-  /** The last submit succeeded less than two seconds ago — for a short "Saved." */
+  /** The last submit succeeded less than two seconds ago — for a short "Saved." It also turns `false` when a later submit ends without saving. */
   readonly recentlySuccessful: boolean;
   /**
    * The conflict the last submit ended with — someone else saved first — else undefined. The form is not saved: it stays dirty and
@@ -565,6 +565,9 @@ export function useForm(...args: unknown[]): unknown {
   }, [store, rememberKey, include, data, errors, dirty.length]);
   const [processing, setProcessing] = useState(false);
   const [progress, setProgress] = useState<VisitProgress | null>(null);
+  // Counted, not a flag: a submit that is cancelled, declined, or sent with `async`, ends while another still runs.
+  const running = useRef(0);
+  const progressOf = useRef<object | undefined>(undefined);
   const [wasSuccessful, setWasSuccessful] = useState(false);
   const [recentlySuccessful, setRecentlySuccessful] = useState(false);
   const [conflict, setConflict] = useState<FormConflict | undefined>(undefined);
@@ -572,6 +575,22 @@ export function useForm(...args: unknown[]): unknown {
 
   useEffect(() => () => clearTimeout(timer.current), []);
   const live = useLiveValidation(target, options.validate, dataRef, errors, setErrors);
+  // The top-level fields a success left unsaved, until the form has rendered that success.
+  const unsavedFields = useRef<readonly string[] | undefined>(undefined);
+
+  // The success forgot what was touched: a field still unsaved counts as touched again. After the commit, not when the request
+  // ends: a form that has left the page must send nothing, a changed route has its new `live`, and the errors are those after
+  // the success. Keyed by `defaults`, the render the success ends in. With another submit under way, the checks just scheduled
+  // are dropped.
+  useEffect(() => {
+    const fields = unsavedFields.current;
+
+    if (!fields) return;
+    unsavedFields.current = undefined;
+    for (const field of fields) live?.changed(field);
+    if (running.current > 0) live?.cancel();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per saved baseline, with that render's `live`
+  }, [defaults]);
 
   const send = useCallback(
     async (
@@ -581,6 +600,9 @@ export function useForm(...args: unknown[]): unknown {
     ) => {
       // Sent: its answer decides the errors — a live check under way would only land on top of it.
       live?.cancel();
+      const turn = {};
+
+      running.current += 1;
       setProcessing(true);
       setWasSuccessful(false);
       setConflict(undefined);
@@ -595,11 +617,19 @@ export function useForm(...args: unknown[]): unknown {
           method,
           data: sentData,
           onProgress: (next, current) => {
+            progressOf.current = turn;
             setProgress(next);
             onProgress?.(next, current);
           },
         };
         const answer = await submitForm(visit, url, visitOptions, guard);
+
+        // Only a saved submit may still say so.
+        if (answer?.kind !== 'saved') {
+          setWasSuccessful(false);
+          setRecentlySuccessful(false);
+          clearTimeout(timer.current);
+        }
 
         if (!answer) return;
         setErrors(answer.errors);
@@ -607,8 +637,6 @@ export function useForm(...args: unknown[]): unknown {
           onError?.(answer.errors);
         } else if (answer.kind === 'conflict') {
           // Not saved: no new baseline (the edits stay dirty, the guard holds), no success state.
-          setRecentlySuccessful(false);
-          clearTimeout(timer.current);
           setConflict(answer.conflict);
           onConflict?.(answer.conflict);
         } else {
@@ -621,15 +649,24 @@ export function useForm(...args: unknown[]): unknown {
           onSuccess?.();
         }
       } finally {
-        setProcessing(false);
-        setProgress(null);
+        running.current -= 1;
+        setProcessing(running.current > 0);
+        if (progressOf.current === turn) setProgress(null);
         try {
           onFinish?.();
         } finally {
           // Saved: the form starts over where the request left it, not dirty any more (the guard lets go). That is what was sent — an
           // edit typed while it was under way was never sent and stays dirty, and a sent edit a transition has not rendered yet is
           // saved all the same — plus what the callbacks changed (a `reset()` of the password, a cleared form), so their result is clean.
-          if (atSuccess) setDefaults(savedBaseline(sentData, atSuccess, dataRef.current));
+          if (atSuccess) {
+            const start = savedBaseline(sentData, atSuccess, dataRef.current);
+            const unsaved = dirtyPaths(start, dataRef.current);
+
+            setDefaults(start);
+            // Read after the callbacks: a field one of them reset is saved. By top-level field, the name `set()` registers and
+            // `validate()` asks for.
+            unsavedFields.current = Object.keys({ ...start, ...dataRef.current }).filter((field) => isDirtyPath(unsaved, field));
+          }
         }
       }
     },

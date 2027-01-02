@@ -119,7 +119,7 @@ export interface FormRenderState<F, C = unknown> {
   readonly progress: VisitProgress | null;
   /** The last submit succeeded — never after a conflict. */
   readonly wasSuccessful: boolean;
-  /** The last submit succeeded less than two seconds ago — for a short "Saved." */
+  /** The last submit succeeded less than two seconds ago — for a short "Saved." It also turns `false` when a later submit ends without saving. */
   readonly recentlySuccessful: boolean;
   /**
    * The conflict the last submit ended with — someone else saved first — else undefined. The form is not saved: it stays dirty and
@@ -291,6 +291,9 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
   }, [sentBack]);
   const [processing, setProcessing] = useState(false);
   const [progress, setProgress] = useState<VisitProgress | null>(null);
+  // Counted, not a flag: a submit sent again from `onSuccess` is still running when the first one ends.
+  const running = useRef(0);
+  const progressOf = useRef<object | undefined>(undefined);
   const [wasSuccessful, setWasSuccessful] = useState(false);
   const [recentlySuccessful, setRecentlySuccessful] = useState(false);
   const [conflict, setConflict] = useState<FormConflict | undefined>(undefined);
@@ -514,6 +517,9 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
     setProcessing(true);
     setWasSuccessful(false);
     setConflict(undefined);
+    const turn = {};
+
+    running.current += 1;
     try {
       const visitOptions: VisitOptions = {
         method,
@@ -525,9 +531,19 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
         ...(resetProps ? { reset: resetProps } : {}),
         ...(confirm !== undefined ? { confirm } : {}),
         name: route as string,
-        onProgress: (next) => setProgress(next),
+        onProgress: (next) => {
+          progressOf.current = turn;
+          setProgress(next);
+        },
       };
       const answer = await submitForm(visit, url, visitOptions, guard);
+
+      // Only a saved submit may still say so.
+      if (answer?.kind !== 'saved') {
+        setWasSuccessful(false);
+        setRecentlySuccessful(false);
+        clearTimeout(timer.current);
+      }
 
       if (!answer) return;
       setErrors(answer.errors);
@@ -540,8 +556,6 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
 
       if (answer.kind === 'conflict') {
         // Not saved: the form keeps what was typed — no reset, no new baseline, no success.
-        setRecentlySuccessful(false);
-        clearTimeout(timer.current);
         setConflict(answer.conflict);
         (onConflict as ((conflict: FormConflict) => void) | undefined)?.(answer.conflict);
 
@@ -564,8 +578,9 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
       timer.current = setTimeout(() => setRecentlySuccessful(false), 2000);
       onSuccess?.();
     } finally {
-      setProcessing(false);
-      setProgress(null);
+      running.current -= 1;
+      setProcessing(running.current > 0);
+      if (progressOf.current === turn) setProgress(null);
       onFinish?.();
     }
   };
