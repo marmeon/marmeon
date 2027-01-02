@@ -3035,7 +3035,7 @@ class Rendering {
     const nulled = this.#metadata.driver === 'mysql' && (holdsQuery(of) || (of.kind === 'column' && outers));
     const kept = (piece: Piece): Piece => (nulled ? { ...piece, text: `if(true, ${piece.text}, null)` } : piece);
     let left = kept(written);
-    const between = this.#parameters.length;
+    const [between, bared] = [this.#parameters.length, this.#bared];
     const listed = this.#watched(() => this.#oneColumn(query, position));
     let inner = listed.written;
     const { quote, instant, limitInList, uuidAsText } = this.#dialect;
@@ -3067,6 +3067,8 @@ class Rendering {
         const around = this.#aroundList;
 
         this.#parameters.length = between;
+        // The first writing took the one comparison that stays as written: the second is the one that is sent.
+        this.#bared = bared;
         this.#aroundList = this.#scopes.length;
         inner = this.#oneColumn(query, position);
         this.#aroundList = around;
