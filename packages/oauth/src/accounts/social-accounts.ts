@@ -505,6 +505,16 @@ export class SocialAccounts {
     return (await this.#store.forUser(userId)).map((record) => this.#summary(record));
   }
 
+  /**
+   * Whether the signed-in user has a passkey that `unlink()` counts as another way in: one that is not suspended; `false` when nobody is
+   * signed in. For a page that offers to confirm with a passkey; `true` does not promise that the confirmation works. See docs/oauth.md#linking-and-unlinking.
+   */
+  async hasUsablePasskey(): Promise<boolean> {
+    const userId = await this.#auth.id();
+
+    return userId !== undefined && this.#passkeySignsIn(userId);
+  }
+
   #summary(record: SocialAccountRecord): SocialAccountSummary {
     return {
       provider: record.provider,
@@ -517,13 +527,18 @@ export class SocialAccounts {
     };
   }
 
-  /** Whether the user could still sign in after the account was deleted: an account at an active provider, a password, or a passkey that is not suspended (without the framework's store, what the bound state reports). Without a bound `TwoFactorState` no passkey counts. */
+  /** Whether the user could still sign in after the account was deleted: an account at an active provider, a password, or a passkey (see `#passkeySignsIn()`). */
   async #hasOtherWay(userId: AuthUserId, remaining: readonly SocialAccountRecord[]): Promise<boolean> {
     if (remaining.some((record) => this.#providers.get(record.provider) !== undefined)) return true;
     const credentials = await this.#users.findById(userId as never);
 
     if (credentials !== undefined && credentials.passwordHash !== null) return true;
 
+    return this.#passkeySignsIn(userId);
+  }
+
+  /** Whether a passkey of the user counts as a way in: one that is not suspended (without the framework's store, what the bound state reports). Without a bound `TwoFactorState` none counts. */
+  async #passkeySignsIn(userId: AuthUserId): Promise<boolean> {
     if (!(await this.#factors.factors(userId)).includes('passkey')) return false;
     // `factors()` counts a suspended passkey, which stays a second factor but signs nobody in; the store the sign-in reads decides.
     const passkeys = this.#passkeysOf();

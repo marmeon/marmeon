@@ -52,7 +52,7 @@ const en = {
     confirm_with: 'Confirm with {provider}',
     confirm_with_password: 'Confirm on the confirmation page',
     no_confirmation:
-      'You have no password, and none of your accounts can confirm it is you. Sign out and use "Forgot your password?" on the sign-in page to set one.',
+      'You have no password, and none of your accounts can confirm it is you. Sign out and use "Forgot your password?" on the sign-in page to set one. If your account has a second factor, have your authenticator app or a recovery code ready first: signing in again asks for it.',
   },
   confirm: {
     title: 'Or confirm with a connected account',

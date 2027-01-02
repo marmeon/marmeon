@@ -335,6 +335,7 @@ export declare class SocialAccounts {
     accountId(provider: string): Promise<string | undefined>;
     confirm(given: SocialUser): Promise<Result<void, SocialConfirmError>>;
     list(): Promise<readonly SocialAccountSummary[]>;
+    hasUsablePasskey(): Promise<boolean>;
 }
 // SocialAccountsConfig
 export declare const SocialAccountsConfig: import("@marmeon/core").ConfigDefinition<{

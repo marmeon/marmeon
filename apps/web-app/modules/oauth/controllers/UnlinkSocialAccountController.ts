@@ -7,7 +7,7 @@ import { TARGETS } from '../targets.ts';
 
 /**
  * Removes the signed-in user's account at a provider. `SocialAccounts.unlink()` decides: it needs a recent confirmation, and it refuses
- * to remove the last way in (a password, a passkey or an account at another active provider).
+ * to remove the last way in (a password, a passkey that is not suspended or an account at another active provider).
  */
 export class UnlinkSocialAccountController extends Controller {
   readonly #accounts: SocialAccounts;
