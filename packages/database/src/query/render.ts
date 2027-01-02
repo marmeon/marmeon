@@ -108,6 +108,8 @@ import {
   losesRows,
   isBareWhole,
   holdsQuery,
+  asksRow,
+  mayHoldWindow,
   joinedTexts,
   eachQuery,
   emptiable,
@@ -221,6 +223,13 @@ const WHOLE = '__marmeon_s';
 const NAMED = '__marmeon_cte_';
 const NO_HASH_JOIN = 'NO_BNL()';
 const NO_PUSHDOWN = 'NO_DERIVED_CONDITION_PUSHDOWN()';
+// SECURITY: without these MySQL may give a query in a group the key of the group before, so rows of another owner. Held by
+// optimizer.test.ts, "gives each group …", and random-queries.test.ts. The `having` is enough for a select without an order; one
+// whose own `order by` sorts its groups needs the window too, or its first group can be wrong.
+/** A `having` that every group passes. Added beside an aggregate of the app too, which MySQL may fold away with its condition. */
+const EACH_GROUP = 'count(*) >= 0';
+/** A window behind the order, which decides nothing. */
+const EACH_ROW = 'row_number() over ()';
 /** MySQL ends a recursion of more than 1000 steps with an error. The hint holds for the one statement; the setting of the connection stays. */
 const EVERY_STEP = 'SET_VAR(cte_max_recursion_depth = 4294967295)';
 /** The hints of a select: MySQL reads only its first comment. */
@@ -1515,6 +1524,9 @@ class Rendering {
         scope.having = false;
       }
 
+      const asksGroup = this.#asksGroup(node);
+
+      if (asksGroup) having = having ? `${having} and ${EACH_GROUP}` : EACH_GROUP;
       if (having) parts.push(`having ${having}`);
       picks ||= this.#reveals > reveals;
       this.#checkGroups(node, scope);
@@ -1533,7 +1545,7 @@ class Rendering {
       }
       // Where each row says its place, the order is only for what a limit leaves.
       else if (node.order.length && (!placed || node.limit !== undefined || node.offset !== undefined))
-        parts.push(`order by ${sorted()}`);
+        parts.push(`order by ${sorted()}${asksGroup && !placed ? `, ${EACH_ROW}` : ''}`);
       const page = this.#page(node);
 
       if (page) parts.push(page);
@@ -1738,6 +1750,17 @@ class Rendering {
     throw new TypeError(
       'A query without groupBy() is aggregated by what select() computes, and here only having() or orderBy() hold an aggregate: select it, or call groupBy(). The query was not sent.',
     );
+  }
+
+  /**
+   * Whether MySQL may answer a query in a group of the select by the row of the group before: where the select runs once for each
+   * row outside, or `sql` of the app adds a window. In doubt it does.
+   */
+  #asksGroup({ group, columns, order, having }: SelectNode): boolean {
+    if (this.#metadata.driver !== 'mysql' || !group.length) return false;
+    const parts = [having, ...order.map(({ by }) => by), ...(columns === 'all' ? [] : columns.map(({ of }) => of))];
+
+    return parts.some(asksRow) && (!this.#once || parts.some(mayHoldWindow));
   }
 
   /**

@@ -13,7 +13,7 @@ import { joinedStatement, randomStatement } from './__fixtures__/random-queries.
 import { repositoryDiffers } from './__fixtures__/random-repository.ts';
 import { comparerOf, seed } from './__fixtures__/random-run.ts';
 import { migrated } from './__fixtures__/written.ts';
-import { databaseOf } from './index.ts';
+import { countOf, databaseOf, has, many, related } from './index.ts';
 
 const given = (name: string): number | undefined => {
   const text = process.env[name];
@@ -111,6 +111,8 @@ const FORMS = [
   'list in the on of an outer join',
   'joined queries of one table, once for each row',
 ];
+/** Each form of the grouped {@link joinedStatement}. */
+const GROUPED = ['many', 'one', 'asValue'].map((read) => `groups with a query, read by ${read}`);
 /** Each form of the merged {@link joinedStatement}. */
 const MERGED = [
   'condition outside a computed query with an outer join',
@@ -191,13 +193,62 @@ describe.each(drivers)('random statements, on %s', (driver) => {
 
     try {
       await each(seeds(1500), (number) => compare(joinedStatement(number)));
-      await each(seeds(450), (number) => compare(joinedStatement(number, true)));
+      await each(seeds(450), (number) => compare(joinedStatement(number, 'merged')));
     } finally {
       stop();
     }
 
     if (!usual) return;
     expect([...FORMS, ...MERGED].filter((form) => (counts.get(form) ?? 0) < 100)).toEqual([]);
+  });
+
+  // SECURITY: a query in a group reads the row of that group.
+  it('give what SQL says of queries inside groups', { timeout }, async () => {
+    const { compare, counts, stop } = comparerOf(connections, driver);
+
+    try {
+      await each(seeds(600), (number) => compare(joinedStatement(number, 'grouped')));
+    } finally {
+      stop();
+    }
+
+    if (!usual) return;
+    expect(GROUPED.filter((form) => (counts.get(form) ?? 0) < 100)).toEqual([]);
+  });
+
+  // SECURITY: a relation in a group reads the row of that group.
+  it.each<[string, (team: any) => unknown, (read: any) => unknown, (notes: readonly number[]) => unknown]>([
+    [
+      'related()',
+      (team) => related(team, 'notes' as never, (built: any) => built.select((note: any) => ({ id: note.id }))),
+      (notes) => (notes as readonly { id: number }[]).map((note) => Number(note.id)).toSorted((a, b) => a - b),
+      (notes) => notes,
+    ],
+    ['countOf()', (team) => countOf(team, 'notes' as never), Number, (notes) => notes.length],
+    ['has()', (team) => has(team, 'notes' as never), Boolean, (notes) => notes.length > 0],
+  ])('gives a relation in a group the rows of that group: %s', async (_, relation, got, expected) => {
+    const db = databaseOf(connections) as any;
+    const notesOf = (team: unknown): number[] =>
+      TABLES.random_notes!.filter((note) => note.team_id === team && note.deleted_at === null).map((note) => Number(note.id));
+    const teams = (await db
+      .from({ o: 'random_teams' })
+      .orderBy(({ o }: any) => o.id)
+      .select(({ o }: any) => ({
+        id: o.id,
+        r: many(
+          db
+            .from({ t: 'random_teams' })
+            .where(({ t }: any) => t.id.gte(o.id))
+            .groupBy(({ t }: any) => t.id)
+            .orderBy(({ t }: any) => t.id)
+            .select(({ t }: any) => ({ id: t.id, notes: relation(t) })),
+        ),
+      }))
+      .rows()) as { readonly r: readonly { readonly id: number; readonly notes: unknown }[] }[];
+    const read = teams.flatMap(({ r }) => r);
+
+    expect(read.length).toBeGreaterThan(teams.length);
+    expect(read.map(({ notes }) => got(notes))).toEqual(read.map(({ id }) => expected(notesOf(id))));
   });
 
   it('keep to an overridden query(), whatever object of the repository is asked', { timeout }, async () => {

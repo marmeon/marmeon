@@ -1567,6 +1567,9 @@ The databases do not compare everything alike:
   outside. Where MySQL computes such a query on its own, as with `distinct()`, `union()` or `groupBy()`, it reads all of it
   before a condition outside applies. A [named query](#naming-a-query) that selects columns only is merged instead. Put the
   condition inside where that matters.
+- On MySQL, a query with `groupBy()` and `orderBy()` that runs for each row outside, as in `one()`, reads all of its groups before
+  `one()` or `limit()` takes the first, where it holds a query in `select()`, `having()` or `orderBy()`. Leave out a `groupBy()` that
+  puts no rows together.
 - On MySQL, a value in [`sql`](#your-own-sql) takes at most 16383 characters of text or 65535 bytes in what these select: a query
   inside another one, the queries of `union()` and its siblings, and one with `distinct()`, `groupBy()`, or a join and an order. A
   longer one is refused. `constant()` and `coalesce()` take any length, and so does ``cast(${text} as char(100000))``, where you say
