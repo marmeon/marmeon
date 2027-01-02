@@ -470,9 +470,9 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
     // without an id field counts as one with an empty id.
     const ids = rowIds(form);
     const keptIds = new Map(kept.ids);
-    const otherRows = kept.ids
-      ? [...new Set([...keptIds.keys(), ...ids.keys()])].filter((row) => (keptIds.get(row) ?? '') !== (ids.get(row) ?? ''))
-      : [];
+    const otherRows = [...new Set([...keptIds.keys(), ...ids.keys()])].filter(
+      (row) => (keptIds.get(row) ?? '') !== (ids.get(row) ?? ''),
+    );
     const names = kept.names.filter((name) => !otherRows.some((row) => name.startsWith(row)));
     const otherPaths = otherRows.map(fieldPath);
     const keptErrors = Object.entries(kept.errors).filter(
@@ -499,7 +499,7 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once, when the form mounts in its entry: `remember` and `measure` are read then, not followed
   }, [store, rememberKey]);
   const neverNames = useRef(new Set<string>());
-  // The name each password or one-time code control was noted under, positions left out.
+  // The name each password or one-time code control was noted under, numbers left out.
   const neverControls = useRef(new WeakMap<Element, string>());
   // A control that says what it holds (a password, a one-time code, a card detail) counts, whatever its name; only a card
   // detail can be let in, by name, with `include`. A name stays one it has been: a show-password toggle that turns the field
@@ -512,7 +512,7 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
     for (const control of controls) {
       const kind = sensitiveControl(control);
       const name = nameOf(control) ?? '';
-      const shape = name.replace(/\[\d+\]/g, '[]');
+      const shape = name.replace(/\d+/g, '');
 
       if (kind === 'never') neverControls.current.set(control, shape);
       else if (kind) card.add(name);
@@ -545,24 +545,37 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
         // Nothing typed and nothing to show: nothing to keep.
         return unchanged && Object.keys(nextErrors).length === 0
           ? undefined
-          : ({ entries, names, ids: [...rowIds(form)], errors: nextErrors } satisfies KeptEntries);
+          : ({
+              entries,
+              names,
+              // An id can be as telling as the name it stands under: a row with nothing kept leaves its id out too.
+              ids: [...rowIds(form)].filter(([row]) => names.some((name) => name.startsWith(row))),
+              errors: nextErrors,
+            } satisfies KeptEntries);
       });
     },
     [remember?.key, remember?.include.join(','), store, rememberKey, unsavedNames, noteSensitive],
   );
 
-  // A field that arrives is noted before a toggle can show it as text, with or without an entry.
+  // The `keep` that had an entry (another one once the store or the key changes). The app may disable an edited field for a
+  // while: the entry goes then, and comes back when the field does.
+  const hadEntry = useRef<typeof keep | undefined>(undefined);
+
+  // A field that a render of the form brings is noted before a toggle can show it as text, with or without an entry.
   useLayoutEffect(() => {
     if (element.current && remember) noteSensitive(element.current);
+    // Before this commit's writes, which may delete the entry.
+    if (store?.has(rememberKey)) hadEntry.current = keep;
   });
-  // Not while a request runs: fields the app disables then are not in the form's data. Its end writes what is unsaved.
+  // Not while a request runs: fields the app disables then are not in the form's data. Its end writes what is unsaved. This
+  // holds for commits only: an input event during a request still writes, and the end of the request repairs that.
   useEffect(() => {
     if (!processing) keep(errors);
   }, [keep, errors, processing]);
-  // A page can move a list's rows without any input, so an entry follows every commit. None is made here: a page that only
-  // changes values left nothing to keep.
+  // A page can move a list's rows without any input, so an entry follows every commit. None is made where none was: a page
+  // that only changes values left nothing to keep.
   useEffect(() => {
-    if (!processing && store?.has(rememberKey)) keep(errors);
+    if (!processing && (store?.has(rememberKey) || hadEntry.current === keep)) keep(errors);
   });
 
   // Saved: the form starts over at what it shows once the request is over (fields disabled meanwhile are back), values the answer's
@@ -619,6 +632,7 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
     retakeSelects();
 
     saved.current = undefined;
+    hadEntry.current = undefined;
     baseline.current = sent && [
       ...now.filter(([name]) => !late.has(name)),
       ...[...late].flatMap(([as, from]) => entriesOf(sent, from, as)),
@@ -876,6 +890,7 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
       setRefilled(false);
       resetFields();
       baseline.current = undefined;
+      hadEntry.current = undefined;
       edited.current.clear();
       setErrors(errorRecord());
       setConflict(undefined);
@@ -904,6 +919,11 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
       onFocusCapture={(event) => {
         recordSelects();
         attributes.onFocusCapture?.(event);
+      }}
+      // A click comes before the toggle it triggers: a field a component added by its own state is still a password here.
+      onClickCapture={(event) => {
+        if (element.current && remember) noteSensitive(element.current);
+        attributes.onClickCapture?.(event);
       }}
       // Before the app's handlers, which may render at once and move the field's default.
       onInputCapture={(event) => {
@@ -1033,8 +1053,7 @@ function rowIds(form: HTMLFormElement): Map<string, string> {
 interface KeptEntries {
   readonly entries: [string, string][];
   readonly names: string[];
-  /** Missing in an entry an older build wrote: no row is left out then. */
-  readonly ids?: [string, string][];
+  readonly ids: [string, string][];
   readonly errors: Partial<Record<string, string>>;
 }
 

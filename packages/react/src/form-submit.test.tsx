@@ -889,14 +889,17 @@ function EntryProbe() {
   return null;
 }
 
-/** Its `note` is disabled while a request runs, `open` is not. */
+/** Its `note` is disabled while a request runs, or by a state beside the form; `open` is not. */
 function Locked({ ask }: { ask?: true }) {
+  const [busy, setBusy] = useState(false);
+
   return (
     <>
+      <button type="button" data-testid="busy" onClick={() => setBusy(!busy)} />
       <Form route="profile.update" remember {...(ask ? { confirm: 'Sure?' } : {})} data-testid="form" {...callbacks}>
         {(form) => (
           <>
-            <input name="note" defaultValue="n" disabled={form.processing} data-testid="note" />
+            <input name="note" defaultValue="n" disabled={busy || form.processing} data-testid="note" />
             <input name="open" defaultValue="" data-testid="open" />
             <EntryProbe />
             <button type="submit" data-testid="save" />
@@ -921,7 +924,7 @@ function Shifts() {
 }
 
 /** Rows with a field whose name says nothing about the password it takes. */
-function Pins({ rows, stamp }: { rows: string[]; stamp?: number }) {
+function Pins({ rows, stamp, flat }: { rows: string[]; stamp?: number; flat?: true }) {
   const router = useRouter();
 
   return (
@@ -930,7 +933,7 @@ function Pins({ rows, stamp }: { rows: string[]; stamp?: number }) {
         <input name="note" defaultValue="n" data-testid="note" />
         {rows.length === 0 && <Shifts />}
         {rows.map((id, index) => (
-          <Word key={id} id={id} name={`rows[${index}][pin]`} />
+          <Word key={id} id={id} name={flat ? `pin_${index}` : `rows[${index}][pin]`} />
         ))}
         <EntryProbe />
         <p data-testid="stamp">{stamp}</p>
@@ -938,6 +941,45 @@ function Pins({ rows, stamp }: { rows: string[]; stamp?: number }) {
       </Form>
       <Aside />
     </>
+  );
+}
+
+/** Shows its children by a state of its own: the form does not render with it. */
+function Later({ children }: { children: ReactNode }) {
+  const [there, setThere] = useState(false);
+
+  return (
+    <>
+      <button type="button" data-testid="add" onClick={() => setThere(true)} />
+      {there && children}
+    </>
+  );
+}
+
+/** Fields that only their element tells about: a password a child opens, a card detail (`include` lets it in). */
+function Opens({ card, include }: { card?: true; include?: true }) {
+  return (
+    <>
+      <Form route="profile.update" remember={include ? { include: ['ref' as never] } : true} data-testid="form" {...callbacks}>
+        <input name="note" defaultValue="n" data-testid="note" />
+        <Later>{card ? <input name="ref" autoComplete="cc-number" data-testid="ref" /> : <Word id="late" name="pin" />}</Later>
+        <EntryProbe />
+      </Form>
+      <Aside />
+    </>
+  );
+}
+
+/** A list whose name the rules leave out, beside one they keep. */
+function Tokens() {
+  return (
+    <Form route="profile.update" remember data-testid="form" {...callbacks}>
+      <input type="hidden" name="api_tokens[0][id]" defaultValue="17" />
+      <input name="api_tokens[0][label]" defaultValue="" />
+      <input type="hidden" name="rows[0][id]" defaultValue="a" />
+      <input name="rows[0][name]" defaultValue="" data-testid="note" />
+      <EntryProbe />
+    </Form>
   );
 }
 
@@ -1410,6 +1452,8 @@ const pages: Record<string, PageComponent> = {
   PolledRows,
   KeptRows,
   Locked,
+  Opens,
+  Tokens,
   Pins,
   Picked,
   Stepped,
@@ -4130,6 +4174,153 @@ describe('the rows of a <Form remember>', () => {
     await written();
     await leaveAndReturn();
     expect(value('email')).toBe('ada@example.test');
+  });
+
+  /** The entry as text, `undefined` where there is none. */
+  const entry = () => String(JSON.stringify(entries!.get('form:profile.update')));
+  /** Holds writes back, as the chunk with the rules for sensitive names holds back a document's first one. */
+  const holdWrites = () => {
+    const waiting: Parameters<NonNullable<typeof entries>['set']>[] = [];
+    const held = vi.spyOn(entries!, 'set').mockImplementation((...call) => void waiting.push(call));
+
+    return (pick: 'first' | 'last') => {
+      held.mockRestore();
+
+      return act(async () => entries!.set(...waiting.at(pick === 'first' ? 0 : -1)!));
+    };
+  };
+  const card = ['4111', '1111', '1111', '1111'].join('');
+
+  it('keeps the input of a field the app disables for a while, without a request of the form', async () => {
+    await mount(page('Locked'));
+    await type('note', 'q');
+    await written();
+    await click('busy');
+    await click('busy');
+    await leaveAndReturn();
+    expect(value('note')).toBe('q');
+  });
+
+  it('remembers nothing when a poll changed only values after input was saved', async () => {
+    await mount(rowsPage(['a'], { version: '1' }));
+    await type('note', 'q');
+    await written();
+    await submit();
+    await answer(json(rowsPage(['a'], { version: '1' })));
+    await poll(['a'], { version: '2' });
+    expect(kept()).toBe(false);
+  });
+
+  it('holds the input of a disabled field while the request is open', async () => {
+    await mount(page('Locked'));
+    await type('note', 'q');
+    await written();
+    await submit();
+    expect(entry()).toContain('["note","q"]');
+  });
+
+  it('never remembers a password shown as text whose row moved to another number in its name', async () => {
+    const word = ['hunter', '2'].join('');
+
+    await mount(page('Pins', { rows: ['b'], flat: true }));
+    await type('word-b', word);
+    await click('show-b');
+    await type('note', 'q');
+    await written();
+    const stamp = ++stamps;
+
+    await click('poll');
+    await until(() => expect(server).toHaveLength(1));
+    await act(async () => server[0]!.answer(json(page('Pins', { rows: ['a', 'b'], flat: true, stamp }))));
+    await until(() => expect($('stamp').textContent).toBe(String(stamp)));
+    await type('note', 'q2');
+    expect(entry()).toContain('q2');
+    expect(entry()).not.toContain(word);
+  });
+
+  it('never remembers a password a child opened and showed as text before its first input', async () => {
+    const word = ['hunter', '2'].join('');
+
+    await mount(page('Opens'));
+    await click('add');
+    await click('show-late');
+    await type('word-late', word);
+    await type('note', 'q');
+    await written();
+    expect(entry()).toContain('["note","q"]');
+    expect(entry()).not.toContain(word);
+  });
+
+  it('keeps the ids only of rows it keeps a field of', async () => {
+    await mount(page('Tokens'));
+    await type('note', 'q');
+    await written();
+    expect((entries!.get('form:profile.update') as { ids: unknown }).ids).toEqual([['rows[0]', 'a']]);
+  });
+
+  it.each([
+    ['leaves out', undefined, false],
+    ['keeps, named by include,', true, true],
+  ])('%s a card detail whose name says nothing', async (_case, include, there) => {
+    await mount(page('Opens', { card: true, ...(include ? { include } : {}) }));
+    await click('add');
+    await type('ref', card);
+    await type('note', 'q');
+    await written();
+    expect(entry()).toContain('["note","q"]');
+    expect(entry().includes(card)).toBe(there);
+  });
+
+  it('leaves out a card detail that arrived while a write waited', async () => {
+    await mount(page('Opens', { card: true }));
+    await type('note', 'q');
+    await written();
+    const write = holdWrites();
+
+    await type('note', 'q2');
+    await click('add');
+    ($('ref') as HTMLInputElement).value = card;
+    await write('first');
+    expect(entry()).toContain('q2');
+    expect(entry()).not.toContain(card);
+  });
+
+  it('leaves out a card detail that no longer says so when the waiting write runs', async () => {
+    await mount(page('Opens', { card: true }));
+    await click('add');
+    await type('note', 'q');
+    await written();
+    const write = holdWrites();
+
+    await type('ref', card);
+    $('ref').removeAttribute('autocomplete');
+    await write('last');
+    expect(entry()).toContain('["note","q"]');
+    expect(entry()).not.toContain(card);
+  });
+
+  it.each([
+    ['empty when kept, missing on return', 'hidden', 'saved'],
+    ['missing when kept, empty on return', 'saved', 'hidden'],
+  ])('restores a row whose id field is %s', async (_case, ids, next) => {
+    await mount(rowsPage(['a', ''], { ids }));
+    await click('row-');
+    await written();
+    await reloadWhileAway(['a', ''], { ids: next });
+    expect(checked('row-')).toBe(true);
+  });
+
+  it('keeps the errors of row 10 when only row 1 has another id', async () => {
+    const rows = Array.from({ length: 11 }, (_, index) => `r${index}`);
+    const errors = { 'rows.1.done': ['Taken.'], 'rows.10.done': ['Taken.'] };
+
+    await mount(rowsPage(rows, { as: 'function' }));
+    await click('row-r10');
+    await submit();
+    await answer(json(rowsPage(rows, { as: 'function', errors })));
+    await written();
+    await reloadWhileAway(rows.with(1, 'x'), { as: 'function' });
+    expect([$('errors').textContent, checked('row-r10')]).toEqual(['rows.10.done', true]);
   });
 
   it('restores a row whose visible id field was changed', async () => {
