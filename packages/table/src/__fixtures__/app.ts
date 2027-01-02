@@ -1171,6 +1171,561 @@ export const ROLE_UNIONS = {
   leftOut: roleUnion('union-left-out', roleColumns),
 } as const;
 
+/** Base queries with an `orderBy()` of their own — the table's order while the URL names none. */
+const ordered = (
+  name: string,
+  query: (db: Connection<any>, ctx: TeamContext) => unknown,
+  overrides: Record<string, unknown> = {},
+) => bounded(name, query, { defaultSort: 'name', ...overrides });
+
+const cursorPages = { pagination: { perPage: 2, cursor: true } };
+
+const newest = (db: Connection<any>, ctx: TeamContext) => teamMembers(db, ctx).orderBy('members.created_at', 'desc');
+
+const emailColumns = {
+  id: column('members.id').sortable(),
+  name: column('members.name').sortable().searchable(),
+  email: column('members.email').visible(MemberPolicy, 'viewEmails').sortable(),
+};
+
+/** The same base as an offset table and as a cursor one. */
+const bothPages = (
+  name: string,
+  query: (db: Connection<any>, ctx: TeamContext) => unknown,
+  overrides: Record<string, unknown> = {},
+) => ({
+  offset: ordered(name, query, overrides),
+  cursor: ordered(`${name}-cursor`, query, { ...overrides, ...cursorPages }),
+});
+
+const teams = (db: Connection<any>) => db.selectFrom('teams');
+
+const teamShape = (columns: Record<string, unknown>) => ({
+  key: 'teams.id',
+  columns: { id: column('teams.id').sortable(), name: column('teams.name').sortable(), ...columns },
+  filters: {},
+});
+
+const gauges = (db: Connection<any>, ctx: TeamContext) =>
+  db.selectFrom('gauges' as never).where('gauges.team_id' as never, '=', ctx.team as never) as any;
+
+const gaugeShape = (table = 'gauges') => ({
+  key: `${table}.id`,
+  columns: { id: column(`${table}.id` as never).sortable(), name: column(`${table}.name` as never).sortable() },
+  filters: {},
+});
+
+const contactShape = {
+  columns: {
+    id: column('members.id').sortable(),
+    name: column('members.name').sortable(),
+    contact: column('contact' as never).visible(MemberPolicy, 'viewEmails'),
+  },
+};
+
+const emailShape = (source: string) => ({
+  key: `${source}.id`,
+  columns: {
+    id: column(`${source}.id` as never).sortable(),
+    name: column(`${source}.name` as never).sortable(),
+    email: column(`${source}.email` as never).visible(MemberPolicy, 'viewEmails'),
+  },
+  filters: {},
+});
+
+/** A plugin of an app that renames a column in the statement, as a naming plugin does. */
+const renaming = {
+  transformQuery: ({ node }: { node: unknown }) =>
+    JSON.parse(JSON.stringify(node), (_key, value) =>
+      value?.kind === 'IdentifierNode' && value.name === 'lastSeenAt' ? { ...value, name: 'last_seen_at' } : value,
+    ),
+  transformResult: async ({ result }: { result: unknown }) => result,
+};
+
+export const ORDERED = {
+  newest: bothPages('ordered', newest),
+  implicit: bothPages('ordered-implicit', newest, {
+    columns: { id: column('members.id'), name: column('members.name').sortable().searchable() },
+    defaultSort: undefined,
+  }),
+  seenAsc: bothPages('ordered-seen-asc', (db, ctx) => teamMembers(db, ctx).orderBy('members.last_seen_at', 'asc')),
+  seenDesc: bothPages('ordered-seen-desc', (db, ctx) => teamMembers(db, ctx).orderBy('members.last_seen_at', 'desc')),
+  seenDescLast: bothPages('ordered-seen-desc-last', (db, ctx) =>
+    teamMembers(db, ctx).orderBy('members.last_seen_at', (o) => o.desc().nullsLast()),
+  ),
+  seenAscFirst: bothPages('ordered-seen-asc-first', (db, ctx) =>
+    teamMembers(db, ctx).orderBy('members.last_seen_at', (o) => o.asc().nullsFirst()),
+  ),
+  two: bothPages('ordered-two', (db, ctx) =>
+    teamMembers(db, ctx).orderBy('members.role', 'asc').orderBy('members.created_at', 'desc'),
+  ),
+  byKey: bothPages('ordered-by-key', (db, ctx) => teamMembers(db, ctx).orderBy('members.id', 'desc')),
+  oldest: bothPages('ordered-oldest', (db, ctx) => teamMembers(db, ctx).orderBy('members.created_at', 'asc')),
+  /** A value the query selects, which the file leaves out. */
+  size: bothPages('ordered-size', (db) => teams(db).withCount('members', { as: 'size' }).orderBy('size'), {
+    ...teamShape({ size: column('size').sortable() }),
+    export: {
+      csv: exportCsv().authorize(() => true),
+      bare: exportCsv()
+        .authorize(() => true)
+        .columns(['id', 'name']),
+    },
+  }),
+  hiddenSize: bothPages('ordered-hidden-size', (db) => teams(db).withCount('members', { as: 'size' }).orderBy('size'), {
+    ...teamShape({ size: column('size').visible(MemberPolicy, 'viewEmails') }),
+  }),
+  grouped: bothPages(
+    'ordered-grouped',
+    (db) =>
+      teams(db)
+        .innerJoin('members', 'members.team_id', 'teams.id')
+        .groupBy(['teams.id', 'teams.name'])
+        .select((eb) => eb.fn.count('members.id').as('size'))
+        .orderBy('size'),
+    teamShape({}),
+  ),
+  hidden: bothPages('ordered-hidden', (db, ctx) => teamMembers(db, ctx).orderBy('members.email', 'desc'), {
+    columns: emailColumns,
+  }),
+  raw: bothPages('ordered-raw', (db, ctx) => teamMembers(db, ctx).orderBy(sql`lower(members.name) desc`)),
+  distinct: bothPages('ordered-distinct', (db, ctx) => teamMembers(db, ctx).distinct().orderBy('members.name', 'desc')),
+  union: ordered(
+    'ordered-union',
+    (db, ctx) => {
+      const one = () => teamMembers(db, ctx).select(['members.id as id', 'members.name as name']);
+
+      return one().union(one()).orderBy('name', 'desc');
+    },
+    {
+      key: 'id',
+      columns: { id: column('id' as never).sortable(), name: column('name' as never).sortable() },
+      defaultSort: 'id',
+      filters: {},
+      ...cursorPages,
+    },
+  ),
+  limit: bothPages('ordered-limit', (db, ctx) => newest(db, ctx).limit(2)),
+  distinctOn: bothPages('ordered-distinct-on', (db, ctx) =>
+    teamMembers(db, ctx).distinctOn('members.role').orderBy('members.role').orderBy('members.id', 'desc'),
+  ),
+  // Column types a cursor cannot hold, as a column, under another name and through a derived table.
+  gaugeFlavor: bothPages('ordered-gauge-flavor', (db, ctx) => gauges(db, ctx).orderBy('gauges.flavor'), gaugeShape()),
+  gaugeRatio: bothPages('ordered-gauge-ratio', (db, ctx) => gauges(db, ctx).orderBy('gauges.ratio'), gaugeShape()),
+  gaugeAlias: bothPages(
+    'ordered-gauge-alias',
+    (db, ctx) => gauges(db, ctx).select('gauges.ratio as v').orderBy('v'),
+    gaugeShape(),
+  ),
+  gaugeDerived: bothPages(
+    'ordered-gauge-derived',
+    (db, ctx) =>
+      db
+        .selectFrom(gauges(db, ctx).select(['gauges.id', 'gauges.name', 'gauges.ratio']).as('rows'))
+        .orderBy('rows.ratio' as never),
+    gaugeShape('rows'),
+  ),
+  gaugeBig: bothPages('ordered-gauge-big', (db, ctx) => gauges(db, ctx).orderBy('gauges.big'), gaugeShape()),
+  laterHidden: bothPages(
+    'ordered-later-hidden',
+    (db, ctx) => teamMembers(db, ctx).orderBy('members.role').orderBy('members.email', 'desc'),
+    { columns: emailColumns },
+  ),
+  contact: bothPages(
+    'ordered-contact',
+    (db, ctx) => teamMembers(db, ctx).select('members.email as contact').orderBy('members.email', 'desc'),
+    contactShape,
+  ),
+  computedContact: bothPages(
+    'ordered-computed-contact',
+    (db, ctx) =>
+      teamMembers(db, ctx)
+        .select((eb) => eb.fn('lower', ['members.email']).as('contact'))
+        .orderBy('members.email', 'desc'),
+    contactShape,
+  ),
+  subquery: ordered(
+    'ordered-subquery',
+    (db, ctx) =>
+      teamMembers(db, ctx).orderBy(
+        (eb) => eb.selectFrom('members as other').select('other.email').whereRef('other.id', '=', 'members.id'),
+        'desc',
+      ),
+    { columns: emailColumns },
+  ),
+  rawHidden: ordered('ordered-raw-hidden', (db, ctx) => teamMembers(db, ctx).orderBy(sql`lower(members.email) desc`), {
+    columns: emailColumns,
+  }),
+  counted: bothPages(
+    'ordered-counted',
+    (db) => teams(db).withCount('members', { as: 'size' }).orderBy('size'),
+    teamShape({ size: column('size'), secretive: column('teams.name').visible(MemberPolicy, 'viewEmails') }),
+  ),
+  distinctOnHidden: ordered(
+    'ordered-distinct-on-hidden',
+    (db, ctx) => teamMembers(db, ctx).distinctOn('members.role').orderBy('members.role', 'desc').orderBy('members.email', 'desc'),
+    {
+      columns: { id: column('members.id'), name: column('members.name'), email: emailColumns.email },
+      defaultSort: undefined,
+    },
+  ),
+  rawLimit: ordered('ordered-raw-limit', (db, ctx) => newest(db, ctx).modifyEnd(sql`limit 2`), cursorPages),
+  /** An order by a value only a file shows. */
+  exportOnly: bothPages('ordered-export-only', (db) => teams(db).withCount('members', { as: 'size' }).orderBy('size'), {
+    ...teamShape({ size: column('size').exportOnly() }),
+  }),
+  /** An e-mail under a name of its own, out of a derived table. */
+  derivedTwin: bothPages(
+    'ordered-derived-twin',
+    (db, ctx) =>
+      db
+        .selectFrom(
+          teamMembers(db, ctx)
+            .select(['members.id', 'members.name', 'members.email'])
+            .select((eb) => eb.fn('lower', ['members.email']).as('lower_email'))
+            .as('rows'),
+        )
+        .orderBy('rows.lower_email', 'desc'),
+    emailShape('rows'),
+  ),
+  derivedRaw: bothPages(
+    'ordered-derived-raw',
+    (db, ctx) =>
+      db
+        .selectFrom(
+          teamMembers(db, ctx)
+            .select(['members.id', 'members.name', 'members.email'])
+            .select(sql<string>`lower(members.email)`.as('lower_email'))
+            .as('rows'),
+        )
+        .orderBy('rows.lower_email', 'desc'),
+    emailShape('rows'),
+  ),
+  secondAlias: bothPages(
+    'ordered-second-alias',
+    (db, ctx) => teamMembers(db, ctx).innerJoin('members as buddy', 'buddy.id', 'members.id').orderBy('buddy.email', 'desc'),
+    { columns: emailColumns },
+  ),
+  withTwin: bothPages(
+    'ordered-with-twin',
+    (db, ctx) =>
+      db
+        .with('recent', (inner) =>
+          inner
+            .selectFrom('members')
+            .where('members.team_id', '=', ctx.team)
+            .select(['members.id', 'members.name', 'members.email', 'members.email as copy']),
+        )
+        .selectFrom('recent' as never)
+        .orderBy('recent.copy' as never, 'desc'),
+    emailShape('recent'),
+  ),
+  rawDirection: bothPages(
+    'ordered-raw-direction',
+    (db, ctx) => teamMembers(db, ctx).orderBy('members.role', sql`asc, members.email desc`),
+    { columns: emailColumns },
+  ),
+  rawValue: bothPages(
+    'ordered-raw-value',
+    (db, ctx) =>
+      teamMembers(db, ctx)
+        .select(sql<string>`lower(members.email)`.as('contact'))
+        .orderBy('members.email', 'desc'),
+    contactShape,
+  ),
+  byHiddenName: bothPages(
+    'ordered-by-hidden-name',
+    (db, ctx) => teamMembers(db, ctx).select('members.email as contact').orderBy('contact', 'desc'),
+    contactShape,
+  ),
+  /** A hidden value read out of a derived table: nothing tells which columns it ranks like. */
+  derivedValue: bothPages(
+    'ordered-derived-value',
+    (db, ctx) =>
+      teamMembers(db, ctx)
+        .select((eb) =>
+          eb
+            // Names without a table: only the derived table itself says that they are not columns of one.
+            .selectFrom(eb.selectFrom('members as other').select(['other.id as other_id', 'other.email as e']).as('d'))
+            .select('e')
+            .whereRef('other_id' as never, '=', 'members.id')
+            .as('contact'),
+        )
+        .orderBy('members.created_at', 'desc'),
+    contactShape,
+  ),
+  /** A column of a self-join that the table shows, beside a hidden one of the same name. */
+  selfJoin: bothPages(
+    'ordered-self-join',
+    (db, ctx) => teamMembers(db, ctx).innerJoin('members as boss', 'boss.id', 'members.id').orderBy('boss.email', 'desc'),
+    { columns: { ...emailColumns, boss: column('boss.email' as never).sortable() } },
+  ),
+  /** A column the table does not define, beside a hidden one. */
+  undefinedColumn: bothPages('ordered-undefined-column', newest, { columns: emailColumns }),
+  /** A `with()` of a table's name, with a column that table does not have. */
+  withShadow: bothPages(
+    'ordered-with-shadow',
+    (db, ctx) =>
+      db
+        .with('teams', (inner) =>
+          inner
+            .selectFrom('members')
+            .where('members.team_id', '=', ctx.team)
+            .select(['members.id', 'members.name', 'members.created_at as extra']),
+        )
+        .selectFrom('teams')
+        .orderBy('teams.extra' as never, 'desc'),
+    teamShape({}),
+  ),
+  /** A float seen through a `with()`, where its type cannot be read. */
+  gaugeWith: ordered(
+    'ordered-gauge-with',
+    (db, ctx) =>
+      db
+        .with('g', (inner) =>
+          inner
+            .selectFrom('gauges' as never)
+            .selectAll()
+            .where('team_id' as never, '=', ctx.team as never),
+        )
+        .selectFrom('g' as never)
+        .orderBy('g.ratio' as never),
+    {
+      key: 'g.id',
+      columns: { id: column('g.id' as never), name: column('g.name' as never).sortable() },
+      filters: {},
+      ...cursorPages,
+    },
+  ),
+  frontModifier: bothPages('ordered-front-modifier', (db, ctx) => newest(db, ctx).modifyFront(sql`/* hint */`)),
+  /** A `distinct on` written as raw SQL: the order chooses the row of each role. */
+  frontDistinct: ordered('ordered-front-distinct', (db, ctx) =>
+    teamMembers(db, ctx)
+      .orderBy('members.role')
+      .orderBy('members.created_at', 'desc')
+      .modifyFront(sql`distinct on (members.role)`),
+  ),
+  endModifier: bothPages(
+    'ordered-end-modifier',
+    (db, ctx) =>
+      teamMembers(db, ctx)
+        .orderBy('members.email', 'desc')
+        .modifyEnd(sql`/* bound */`),
+    { columns: emailColumns },
+  ),
+  keptExportOnly: bothPages(
+    'ordered-kept-export-only',
+    (db) =>
+      teams(db)
+        .withCount('members', { as: 'size' })
+        .orderBy('size')
+        .modifyEnd(sql`/* bound */`),
+    teamShape({ size: column('size').exportOnly() }),
+  ),
+  keptHidden: bothPages(
+    'ordered-kept-hidden',
+    (db) =>
+      teams(db)
+        .withCount('members', { as: 'size' })
+        .orderBy('size')
+        .modifyEnd(sql`/* bound */`),
+    teamShape({ size: column('size').visible(MemberPolicy, 'viewEmails') }),
+  ),
+  /** A hidden column goes by the name of a column of the source the order names. */
+  hiddenName: bothPages('ordered-hidden-name', (db, ctx) => teamMembers(db, ctx).orderBy('role' as never, 'desc'), {
+    columns: { ...emailColumns, role: column('members.email' as never).visible(MemberPolicy, 'viewEmails') },
+  }),
+  hiddenAlias: bothPages('ordered-hidden-alias', (db, ctx) => teamMembers(db, ctx).orderBy('contact' as never, 'desc'), {
+    columns: { ...emailColumns, contact: column('members.email' as never).visible(MemberPolicy, 'viewEmails') },
+  }),
+  /** A column only a file has goes by the name of another column of the source. */
+  exportName: bothPages('ordered-export-name', (db, ctx) => teamMembers(db, ctx).orderBy('role' as never, 'desc'), {
+    columns: { ...emailColumns, role: column('members.email' as never).exportOnly() },
+  }),
+  /** A hidden count reads none of the columns it counts. */
+  besideCount: bothPages(
+    'ordered-beside-count',
+    (db, ctx) =>
+      teamMembers(db, ctx)
+        .select((eb) =>
+          eb
+            .selectFrom('teams')
+            .select((inner) => inner.fn.countAll().as('count'))
+            .whereRef('teams.id', '=', 'members.team_id')
+            .as('contact'),
+        )
+        .orderBy('members.created_at', 'desc'),
+    contactShape,
+  ),
+  /** The query selects a column of the table itself. */
+  selectsColumn: bothPages(
+    'ordered-selects-column',
+    (db, ctx) => teamMembers(db, ctx).select('members.created_at').orderBy('created_at', 'desc'),
+    { columns: { ...emailColumns, created_at: column('members.created_at') } },
+  ),
+  /** The same column under its own name. */
+  exportSame: bothPages('ordered-export-same', (db, ctx) => teamMembers(db, ctx).orderBy('created_at', 'desc'), {
+    columns: { ...emailColumns, created_at: column('members.created_at').exportOnly() },
+  }),
+  /** The whole row of the table as one value: which columns it reads is not said. */
+  wholeRow: bothPages(
+    'ordered-whole-row',
+    (db, ctx) =>
+      teamMembers(db, ctx)
+        .select((eb) => eb.fn.toJson('members').as('contact'))
+        .orderBy('members.email', 'desc'),
+    contactShape,
+  ),
+  /** A `with()` under a table's name in another case, which SQLite reads for that name. */
+  withCase: bothPages(
+    'ordered-with-case',
+    (db, ctx) =>
+      db
+        .with('Teams', (inner) =>
+          inner
+            .selectFrom('members')
+            .where('members.team_id', '=', ctx.team)
+            .select(['members.id', 'members.name', 'members.email', 'members.email as copy']),
+        )
+        .selectFrom('teams')
+        .orderBy('teams.copy' as never, 'desc'),
+    emailShape('teams'),
+  ),
+  derivedNames: bothPages(
+    'ordered-derived-names',
+    (db, ctx) =>
+      db
+        .selectFrom(
+          teamMembers(db, ctx)
+            .select(['members.id'])
+            .select((eb) => eb.fn('lower', ['members.email']).as('low'))
+            .as('rows'),
+        )
+        .innerJoin('members', 'members.id', 'rows.id')
+        .select('rows.low as contact' as never)
+        .orderBy('members.email', 'desc'),
+    contactShape,
+  ),
+  derivedBare: bothPages(
+    'ordered-derived-bare',
+    (db, ctx) =>
+      db
+        .selectFrom(
+          teamMembers(db, ctx)
+            .select(['members.id as tid'])
+            .select((eb) => eb.fn('lower', ['members.email']).as('low'))
+            .as('rows'),
+        )
+        .innerJoin('members', 'members.id', 'rows.tid')
+        .select('low as contact' as never)
+        .orderBy('members.email', 'desc'),
+    contactShape,
+  ),
+  withValue: bothPages(
+    'ordered-with-value',
+    (db, ctx) =>
+      db
+        .with('twin', (inner) =>
+          inner
+            .selectFrom('members')
+            .select('members.id')
+            .select((eb) => eb.fn('lower', ['members.email']).as('low')),
+        )
+        .selectFrom('members')
+        .where('members.team_id', '=', ctx.team)
+        .select((eb: any) => eb.selectFrom('twin').select('twin.low').whereRef('twin.id', '=', 'members.id').as('contact'))
+        .orderBy('members.email', 'desc'),
+    contactShape,
+  ),
+  rawBesideHidden: bothPages(
+    'ordered-raw-beside-hidden',
+    (db, ctx) =>
+      teamMembers(db, ctx)
+        .select(sql<string>`lower(members.email)`.as('contact'))
+        .orderBy('members.email', 'desc'),
+    { columns: { ...contactShape.columns, position: column('members.role').visible(MemberPolicy, 'viewEmails') } },
+  ),
+  bareValue: bothPages(
+    'ordered-bare-value',
+    (db, ctx) =>
+      db
+        .selectFrom(
+          teamMembers(db, ctx)
+            .select(['members.id', 'members.name', 'members.email'])
+            .select((eb) => eb.fn('lower', ['members.email']).as('low'))
+            .as('rows'),
+        )
+        .orderBy('low' as never, 'desc'),
+    emailShape('rows'),
+  ),
+  joinedValue: bothPages(
+    'ordered-joined-value',
+    (db, ctx) =>
+      teamMembers(db, ctx)
+        .innerJoin(
+          db
+            .selectFrom('members')
+            .select('members.id as tid')
+            .select((eb) => eb.fn('lower', ['members.email']).as('low'))
+            .as('twin'),
+          'twin.tid',
+          'members.id',
+        )
+        .orderBy('low' as never, 'desc'),
+    { columns: emailColumns },
+  ),
+  /** A `distinctOn()` without an order of its own. */
+  distinctUnordered: ordered('ordered-distinct-unordered', (db, ctx) => teamMembers(db, ctx).distinctOn('members.role')),
+  /** The order depends on who asks. */
+  byUser: ordered(
+    'ordered-by-user',
+    // Another column per user, in one direction: only the order's own names tell the cursors apart.
+    (db, ctx) => teamMembers(db, ctx).orderBy(ctx.user.admin ? 'members.created_at' : 'members.name', 'desc'),
+    cursorPages,
+  ),
+  renamed: bothPages(
+    'ordered-renamed',
+    (db, ctx) => (teamMembers(db, ctx).orderBy('members.lastSeenAt' as never, 'desc') as any).withPlugin(renaming),
+    {
+      columns: {
+        id: column('members.id').sortable(),
+        name: column('members.name').sortable(),
+        seen: column('members.lastSeenAt' as never).visible(MemberPolicy, 'viewEmails'),
+      },
+    },
+  ),
+  stopAtKey: ordered(
+    'ordered-stop-at-key',
+    (db, ctx) =>
+      teamMembers(db, ctx)
+        .orderBy('members.id', 'desc')
+        .orderBy(sql`coalesce(1, 2)`),
+    cursorPages,
+  ),
+  aliasName: bothPages('ordered-alias-name', (db, ctx) => teamMembers(db, ctx).orderBy('joined' as never, 'desc'), {
+    columns: {
+      id: column('members.id').sortable(),
+      name: column('members.name').sortable(),
+      joined: column('members.created_at'),
+    },
+  }),
+  cte: bothPages(
+    'ordered-cte',
+    (db, ctx) =>
+      db
+        .with('recent', (inner) => inner.selectFrom('members').selectAll().where('members.team_id', '=', ctx.team))
+        .selectFrom('recent' as never)
+        .orderBy('recent.created_at' as never, 'desc'),
+    {
+      key: 'recent.id',
+      columns: { id: column('recent.id' as never).sortable(), name: column('recent.name' as never).sortable() },
+      filters: {},
+    },
+  ),
+} as const;
+
+const orderedTables = (): DataTable[] =>
+  Object.values(ORDERED).flatMap((entry) => ('offset' in entry ? [entry.offset, entry.cursor] : [entry]));
+
 /** The page of one bounded table. */
 function boundedPage(table: DataTable) {
   const request = defineRequest({ query: table.query });
@@ -1446,9 +2001,10 @@ const PAGE_PATHS: Readonly<Record<string, string>> = {
   'admin-only': '/admin-only',
   protected: '/protected',
   ...Object.fromEntries(
-    [BOUNDED, GROUPED, ROLE_UNIONS]
-      .flatMap((tables) => Object.values(tables))
-      .map(({ definition }) => [definition.name, `/${definition.name}`]),
+    [...[BOUNDED, GROUPED, ROLE_UNIONS].flatMap((tables) => Object.values(tables)), ...orderedTables()].map(({ definition }) => [
+      definition.name,
+      `/${definition.name}`,
+    ]),
   ),
 };
 
@@ -1505,7 +2061,7 @@ const routes = openRoutes((Route) => {
     .attach(MembersTable.endpoints());
   team.get('/admin-only', AdminOnlyPage).attach(AdminOnlyTable.endpoints());
   team.get('/protected', ProtectedPage).attach(ProtectedTable.endpoints());
-  for (const table of [BOUNDED, GROUPED, ROLE_UNIONS].flatMap((tables) => Object.values(tables)))
+  for (const table of [...[BOUNDED, GROUPED, ROLE_UNIONS].flatMap((tables) => Object.values(tables)), ...orderedTables()])
     team.get(`/${table.definition.name}`, boundedPage(table)).attach(table.endpoints());
   team
     .middleware(traced('registrar'))
@@ -1763,6 +2319,14 @@ export async function tableApp(
   for (const statement of [
     sql`create table member_tags (team_id integer not null, tag varchar(20) not null, note varchar(20) not null, primary key (team_id, tag))`,
     sql`insert into member_tags (team_id, tag, note) values (1, 'x', 'a'), (1, 'y', 'b'), (1, 'z', 'b'), (2, 'x', 'a')`,
+  ])
+    await statement.execute(connections.get());
+  // Column types the schema builder has no word for, and integers above 2^53: by hand as well.
+  const [flavor, ratio] = { mysql: ["enum('b','a')", 'float'], pgsql: ['bytea', 'jsonb'], sqlite: ['blob', 'blob'] }[driver];
+
+  for (const statement of [
+    sql`create table gauges (id integer primary key, team_id integer not null, name varchar(20) not null, flavor ${sql.raw(flavor!)}, ratio ${sql.raw(ratio!)}, big bigint)`,
+    sql`insert into gauges values (1, 1, 'Cy', 'b', '1.5', 9007199254740993), (2, 1, 'Abe', 'a', '2.5', 9007199254740995), (3, 1, 'Dee', 'a', '1.5', 9007199254740992), (4, 1, 'Bo', 'b', '3.5', 9007199254740994)`,
   ])
     await statement.execute(connections.get());
   const queries: QueryEvent[] = [];

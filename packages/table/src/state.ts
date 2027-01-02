@@ -1,4 +1,5 @@
 import { HttpError } from '@marmeon/router';
+import { keepDefaultInQuery } from '@marmeon/router/internal';
 import { rules as r, type Rule } from '@marmeon/validation';
 import type { TableQueryKeys } from './client/index.ts';
 import type { TableDefinition, TableQuerySchema } from './define.ts';
@@ -10,6 +11,8 @@ import type { TableDefinition, TableQuerySchema } from './define.ts';
  */
 export interface TableState {
   readonly sort: { readonly column: string; readonly direction: 'asc' | 'desc' } | undefined;
+  /** The URL names the sort; without it `sort` is the table's default. */
+  readonly sorted: boolean;
   readonly page: number;
   readonly perPage: number;
   readonly cursor: string | undefined;
@@ -208,6 +211,7 @@ export function parseState(definition: TableDefinition, query: Iterable<[string,
         : sort.startsWith('-')
           ? { column: sort.slice(1), direction: 'desc' }
           : { column: sort, direction: 'asc' },
+    sorted: seen.has(keys.sort),
     page,
     perPage,
     cursor,
@@ -216,13 +220,16 @@ export function parseState(definition: TableDefinition, query: Iterable<[string,
   };
 }
 
-/** The state's URL fields without defaults — what an export URL carries and "all matching" sends back. Never the page or cursor. */
-export function stateQuery(definition: TableDefinition, state: TableState): Record<string, string> {
+/**
+ * The state's URL fields without defaults — what an export URL carries and "all matching" sends back. Never the page or cursor.
+ * With `ownOrder` (the table's query has an order of its own) a chosen default sort stays: without it the order would be the query's.
+ */
+export function stateQuery(definition: TableDefinition, state: TableState, ownOrder = false): Record<string, string> {
   const keys = queryKeys(definition);
   const out: Record<string, string> = {};
   const sort = state.sort && (state.sort.direction === 'desc' ? `-${state.sort.column}` : state.sort.column);
 
-  if (sort !== undefined && sort !== definition.defaultSort) out[keys.sort] = sort;
+  if (sort !== undefined && (sort !== definition.defaultSort || (ownOrder && state.sorted))) out[keys.sort] = sort;
   if (state.search) out[keys.search] = state.search;
   for (const [name, value] of Object.entries(state.filters)) out[keys.filter(name)] = value;
 
@@ -257,8 +264,14 @@ export function querySchema(definition: TableDefinition): TableQuerySchema {
   const fields: Record<string, Rule<string | number | undefined, QueryValue>> = {};
 
   // Without a sortable column everyone sees there is no default sort (`undefined`), the key is still the table's.
-  if (Object.values(definition.columns).some((column) => column.isSortable))
-    fields[keys.sort] = strict(definition, keys.sort, definition.defaultSort);
+  if (Object.values(definition.columns).some((column) => column.isSortable)) {
+    const sort = strict(definition, keys.sort, definition.defaultSort);
+
+    // In a base query's own order, naming the default sort is a choice: it stays in the page's query and in the URLs from it.
+    keepDefaultInQuery(sort);
+    fields[keys.sort] = sort;
+  }
+
   if (definition.cursor) fields[keys.cursor] = strict(definition, keys.cursor);
   else fields[keys.page] = strict(definition, keys.page, 1);
   fields[keys.perPage] = strict(definition, keys.perPage, definition.perPage[0]);

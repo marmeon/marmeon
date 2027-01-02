@@ -1,7 +1,15 @@
 import * as v from 'valibot';
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it } from 'vitest';
 import { HttpError } from './errors.ts';
-import { defineRequest, ValidationError, parseQuery, queryInput, type ContextOf, type QueryOf } from './request-definition.ts';
+import {
+  defineRequest,
+  keepDefaultInQuery,
+  ValidationError,
+  parseQuery,
+  queryInput,
+  type ContextOf,
+  type QueryOf,
+} from './request-definition.ts';
 import { claimResponse } from './response.ts';
 import { Route } from './route.ts';
 import { Router, type ResponseContext } from './router.ts';
@@ -826,3 +834,23 @@ export function queryTypeTests(): void {
   defineRequest({ schema: v.object({ name: v.string() }), query: peopleQuery, queryOptions: { onInvalid: 'reject' } });
   defineRequest({ queryOptions: { onInvalid: 'redirect' } });
 }
+
+describe('a field registered to keep its default', () => {
+  const sort = v.optional(v.picklist(['name', '-name']), 'name');
+  const page = v.optional(v.picklist(['1', '2']), '1');
+
+  keepDefaultInQuery(sort);
+  const schema = v.object({ sort, page });
+
+  it('stays in the canonical query when the URL names it, and no other field does', async () => {
+    const parsed = await parseQuery(schema, new URLSearchParams('sort=name&page=1'));
+
+    expect(parsed.canonical).toEqual({ sort: 'name' });
+    expect(parsed.value).toEqual({ sort: 'name', page: '1' });
+  });
+
+  it('is not added when the URL does not name it, or names it with a value that falls back', async () => {
+    expect((await parseQuery(schema, new URLSearchParams(''))).canonical).toEqual({});
+    expect((await parseQuery(schema, new URLSearchParams('sort=nope'))).canonical).toEqual({});
+  });
+});

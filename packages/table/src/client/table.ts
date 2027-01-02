@@ -104,6 +104,13 @@ function refuse(code: `[marmeon:${string}]`, table: string, explanation: string 
 /** The sort value of a column: `name` ascending, `-name` descending. */
 const sortValue = (column: string, direction: SortDirection) => (direction === 'desc' ? `-${column}` : column);
 
+/**
+ * A sort the user asks for. In a table with an order of its own it is written as a list of one: the URL is the same
+ * `?sort=name`, and a list is not equal to the default sort, which would be left out of the URL.
+ */
+const chosenSort = (data: AnyTableData, column: string, direction: SortDirection) =>
+  data.ownOrder ? [sortValue(column, direction)] : sortValue(column, direction);
+
 const list = (names: readonly string[]) => (names.length > 0 ? names.join(', ') : 'nothing');
 
 /**
@@ -218,7 +225,7 @@ export class TableController<T extends AnyTableData = AnyTableData> {
 
     const next = direction ?? (found.sort === 'asc' ? 'desc' : 'asc');
 
-    this.#set({ [data.query.sort]: sortValue(found.name, next), ...this.#firstPage() });
+    this.#set({ [data.query.sort]: chosenSort(data, found.name, next), ...this.#firstPage() });
   }
 
   /** The URL of the page sorted by `column` (toggled like {@link sort}) — for a link that works without JavaScript. */
@@ -543,7 +550,8 @@ export function exportUrl<T extends AnyTableData>(data: T, name: ExportOf<T>): s
 
 /**
  * The URL of `page` sorted by `column` — ascending, or the other way round when it is sorted so — and back on its first page: for a link
- * in the column's heading that works without JavaScript (and on the server). Defaults are left out, as the server parsed them.
+ * in the column's heading that works without JavaScript (and on the server). Defaults are left out, as the server parsed them; in a
+ * base query's own order a chosen default sort stays.
  */
 export function sortUrl<T extends AnyTableData>(
   data: T,
@@ -561,7 +569,10 @@ export function sortUrl<T extends AnyTableData>(
     );
   const first = data.page.type === 'offset' ? data.query.page : data.query.cursor;
 
-  return urlOf(page, { [data.query.sort]: sortValue(found.name, found.sort === 'asc' ? 'desc' : 'asc'), [first]: undefined });
+  return urlOf(page, {
+    [data.query.sort]: chosenSort(data, found.name, found.sort === 'asc' ? 'desc' : 'asc'),
+    [first]: undefined,
+  });
 }
 
 /** The page's URL with its query changed by `patch` (`undefined`: back to the default) — defaults left out, the server's own parse. */

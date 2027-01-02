@@ -1,14 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Gate, PolicyClass } from '@marmeon/auth';
-import {
-  cursorPaginate,
-  outsideTransaction,
-  paginate,
-  sql,
-  type Connection,
-  type CursorEncrypter,
-  type SelectQuery,
-} from '@marmeon/database';
+import { outsideTransaction, paginate, sql, type Connection, type CursorEncrypter } from '@marmeon/database';
 import { SystemClock, type Clock, type Translator } from '@marmeon/core';
 import { json, RedirectResult, type JsonResult } from '@marmeon/http';
 import { ACTION_HEADER, isConflictResult, isJsonResult, isRedirectResult, PAGE_HEADER } from '@marmeon/http/internal';
@@ -153,25 +145,21 @@ export class DataTables {
     const view = await opened.view();
     const matched = await view.matching(new URL(context.request.url).searchParams);
     const { state } = matched;
+    const own = await matched.ownOrder();
+    const sort = await matched.sort();
     const keyName = keyNameOf(definition);
     let rows: Row[];
     let page: TableData['page'];
 
     if (definition.cursor) {
-      const sort = state.sort!;
-      const result = await cursorPaginate(
-        this.#db.selectFrom((await matched.rows()).as('table_rows')).selectAll() as SelectQuery<any, any, Row>,
-        {
-          column: sort.column,
-          key: keyName,
-          cursor: state.cursor,
-          perPage: state.perPage,
-          direction: sort.direction,
-          encrypter: this.#encrypter(),
-          // The table's own cursors only: another table's with the same order does not decrypt here.
-          name: `table:${definition.name}`,
-        },
-      );
+      const pages = await matched.pages();
+      const result = await pages.read({
+        cursor: state.cursor,
+        perPage: state.perPage,
+        encrypter: this.#encrypter(),
+        // The table's own cursors only: another table's with the same order does not decrypt here.
+        name: `table:${definition.name}`,
+      });
 
       rows = result.data;
       page = { type: 'cursor', perPage: state.perPage, perPageOptions: definition.perPage, nextCursor: result.meta.nextCursor };
@@ -188,7 +176,7 @@ export class DataTables {
     const picked = rows.map((row) => view.pick(row));
     const can = await this.#abilities(view.actions, picked);
     const keys = queryKeys(definition);
-    const query = stateQuery(definition, state);
+    const query = stateQuery(definition, state, own);
     const urls = this.#endpoints(definition, context, routes);
     const data: TableData = {
       name: definition.name,
@@ -198,10 +186,11 @@ export class DataTables {
         label: view.label(col),
         sortable: col.isSortable,
         searchable: col.isSearchable,
-        sort: state.sort?.column === name ? state.sort.direction : null,
+        sort: sort?.column === name ? sort.direction : null,
       })),
       rows: picked.map((row, index) => ({ ...row, can: can[index]! })),
-      sort: state.sort ? { column: state.sort.column, direction: state.sort.direction } : null,
+      sort: sort ? { column: sort.column, direction: sort.direction } : null,
+      ...(own ? { ownOrder: true as const } : {}),
       search: view.columns.some(([, col]) => col.isSearchable) ? { value: state.search } : null,
       filters: await Promise.all(
         view.filters.map(async ([name, entry]): Promise<TableFilter> => {
@@ -427,17 +416,17 @@ export class DataTables {
     if (entry.chosen !== undefined && fileColumns.length === 0) throw forbidden();
     const matched = await view.matching(new URL(ctx.request.url).searchParams);
     const { state } = matched;
-    // The file's columns: those of its definition (or all) that this request may see; the query selects the sort column too when the
-    // file has none of it (the keyset needs it), and it is never written.
+    // The file's columns: those of its definition (or all) that this request may see; the query selects what the keyset needs
+    // besides (the sort column, or the items of the query's own order), and that is never written.
     const names = fileColumns.map(([alias]) => alias);
-    const exported = await matched.rows(names);
+    const pages = await matched.pages(names);
     // Before the count and the record: an answer that is no delimiter fails the export with nothing written down.
     const delimiter = await this.#delimiter(entry, ctx);
     const filename = await this.#filename(definition, name, entry, ctx);
     // Its limit first (one count): an export over it is refused before a byte is streamed — never a file cut short.
     // The file's own query is counted, not the filtered one with other columns: which rows `distinct()` leaves depends on what is selected.
     const { count } = (await this.#db
-      .selectFrom(exported.as('exported'))
+      .selectFrom(pages.exported.as('exported'))
       .select(sql<number | string>`count(*)`.as('count'))
       .executeTakeFirstOrThrow()) as { count: number | string };
 
@@ -455,7 +444,7 @@ export class DataTables {
         export: name,
         rows: Number(count),
         columns: names,
-        state: { sort: state.sort && { ...state.sort }, search: state.search, filters: { ...state.filters } },
+        state: { sort: pages.sort && { ...pages.sort }, search: state.search, filters: { ...state.filters } },
       };
 
       await (this.#resolve(entry.recorder) as { handle(info: TableExportInfo, ctx: unknown): unknown }).handle(info, ctx);
@@ -467,16 +456,11 @@ export class DataTables {
     );
     // Batch after batch by the key (keyset), never by OFFSET: each goes on after the last row written — in the table's order, then
     // the key — so a row deleted or added meanwhile shifts no later row out of the file or into it twice.
-    const keyName = keyNameOf(definition);
-    const rows = this.#db.selectFrom(exported.as('table_rows')).selectAll() as SelectQuery<any, any, Row>;
     const encrypter = this.#encrypter();
     const batch = (cursor: string | null) =>
-      cursorPaginate(rows, {
-        column: state.sort?.column ?? keyName,
-        key: keyName,
+      pages.read({
         cursor,
         perPage: EXPORT_BATCH,
-        direction: state.sort?.direction ?? 'asc',
         encrypter,
         // The position never leaves the server; its own context all the same.
         name: `table-export:${definition.name}`,

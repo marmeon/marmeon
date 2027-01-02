@@ -370,6 +370,26 @@ describe('Region — islands in the client core', () => {
     expect(win.requests.filter((request) => !request.headers[REGION_HEADER])).toEqual([]);
   });
 
+  it('reload({ query }) with `undefined` takes a default that the island’s query names out of its URL', async () => {
+    const win = new FakeWindow(`${ORIGIN}/dashboard`);
+
+    win.handler = (url) => {
+      const { pathname, search, searchParams } = new URL(url);
+      const query = Object.fromEntries(searchParams);
+
+      return islandResponse(
+        island(pathname + search, { entries: [] }, { query, queryDefaults: { range: '30d' }, mergeProps: ['entries'] }),
+      );
+    };
+
+    const { navigator } = boot(win, page('/dashboard', {}, 'dashboard/Show'));
+    const region = navigator.use(islands).region('/islands/sign-ins?range=30d');
+
+    await region.load();
+    await region.reload({ query: { range: undefined } });
+    expect(region.url).toBe('/islands/sign-ins');
+  });
+
   it('back on the entry, the island shows the query it was reloaded with — not the one it was embedded with', async () => {
     const win = new FakeWindow(`${ORIGIN}/dashboard`);
 

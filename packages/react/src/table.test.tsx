@@ -13,6 +13,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MarmeonApp } from './app.tsx';
+import { Pagination } from './pagination.tsx';
 import { resolveModulePages, type PageComponent } from './pages.ts';
 import { createSsrRenderer } from './server.tsx';
 import { useTable, type TableLabels } from './table.ts';
@@ -226,7 +227,13 @@ function TanStackPage({ members: data }: { members: Members }) {
   );
 }
 
-const pages: Record<string, PageComponent> = { Members: MembersPage as PageComponent, TanStack: TanStackPage as PageComponent };
+const Paged = () => <Pagination meta={{ page: 1, perPage: 10, total: 30, lastPage: 3, from: 1, to: 10 }} />;
+
+const pages: Record<string, PageComponent> = {
+  Members: MembersPage as PageComponent,
+  TanStack: TanStackPage as PageComponent,
+  Paged,
+};
 const resolve = resolveModulePages(
   Object.fromEntries(
     Object.entries(pages).map(([name, page]) => [`/modules/app/views/${name}.tsx`, async () => ({ default: page })]),
@@ -329,6 +336,33 @@ describe('useTable — accessible markup from the props', () => {
       '/members?sort=joined',
     ]);
     expect($('[data-testid="csv"]').getAttribute('href')).toBe('/members/_tables/members/export/csv?sort=-joined');
+  });
+
+  it("names no sort for a table in its base query's own order, and links the default column by name", async () => {
+    const page = pageOf('/members');
+    const data = page.props.members as Members;
+    const own: Members = {
+      ...data,
+      ownOrder: true,
+      sort: null,
+      columns: data.columns.map((column) => ({ ...column, sort: null })),
+    };
+
+    await mount({ ...page, props: { members: own } });
+    expect([...container.querySelectorAll('thead th[aria-sort]')]).toEqual([]);
+    expect($('[data-testid="status"]').textContent).toBe('3 Mitglieder');
+    expect([...container.querySelectorAll('thead button')].map((button) => button.getAttribute('data-sort-url'))).toEqual([
+      '/members?sort=name',
+      '/members?sort=joined',
+    ]);
+  });
+
+  it('keeps a chosen default sort in the links to other pages', async () => {
+    const page = { ...pageOf('/members?sort=name', 'app/Paged'), queryDefaults: { sort: 'name', page: 1 } };
+    const { html } = await createSsrRenderer(resolve)(page);
+    const markup = typeof html === 'string' ? html : await new Response(html).text();
+
+    expect(markup).toContain('href="/members?sort=name&amp;page=2"');
   });
 
   it('renders the same on the server — nothing selected, no navigator needed', async () => {

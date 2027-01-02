@@ -272,6 +272,7 @@ export interface TableData<R extends object = Record<string, unknown>, C extends
         readonly column: S;
         readonly direction: SortDirection;
     } | null;
+    readonly ownOrder?: true;
     readonly search: {
         readonly value: string;
     } | null;
@@ -817,6 +818,7 @@ export interface TableData<R extends object = Record<string, unknown>, C extends
         readonly column: S;
         readonly direction: SortDirection;
     } | null;
+    readonly ownOrder?: true;
     readonly search: {
         readonly value: string;
     } | null;
