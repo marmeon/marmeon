@@ -1,6 +1,9 @@
 import { createApplication, defineModule } from '@marmeon/core';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import {
+  ClearClientHistory,
+  ClientHistory,
+  Controller,
   DefaultExceptionHandler,
   ExceptionHandler,
   HttpError,
@@ -10,7 +13,7 @@ import {
   type Next,
   type PageObject,
 } from '@marmeon/http';
-import { ACTION_HEADER, ERROR_HEADER, PAGE_HEADER, PROTOCOL_VERSION } from '@marmeon/http/protocol';
+import { ACTION_HEADER, ERROR_HEADER, LOCATION_HEADER, PAGE_HEADER, PROTOCOL_VERSION } from '@marmeon/http/protocol';
 import { VALIDATE_HEADER } from '@marmeon/http/internal';
 import { editableResponse } from '@marmeon/router';
 import { describe, expect, it } from 'vitest';
@@ -31,16 +34,31 @@ class SetsAHeader {
   }
 }
 
+/** Signs out, then refuses: the error page becomes a full load. */
+class SignsOutAndRefuses extends Controller {
+  readonly #history: ClientHistory;
+
+  constructor(history: ClientHistory) {
+    super();
+    this.#history = history;
+  }
+
+  handle(): never {
+    this.#history.clear();
+    throw new HttpError(403);
+  }
+}
+
 /** The app's own error handling: its own page with 403 or 200 for two paths, and one `Response` kept for a third. */
 class OwnHandler extends DefaultExceptionHandler {
-  readonly #kept = new Response('{}', { status: 403, headers: { [PAGE_HEADER]: PROTOCOL_VERSION } });
+  readonly kept = new Response('{}', { status: 403, headers: { [PAGE_HEADER]: PROTOCOL_VERSION } });
 
   override render(error: unknown, request: Request, context: Parameters<DefaultExceptionHandler['render']>[2]) {
     const path = new URL(request.url).pathname;
 
     if (path === '/own/refused') return view('app/Refused', {}, { status: 403 });
     if (path === '/own/fine') return view('app/Fine', {});
-    if (path === '/own/kept') return this.#kept;
+    if (path === '/own/kept') return this.kept;
 
     return super.render(error, request, context);
   }
@@ -48,6 +66,9 @@ class OwnHandler extends DefaultExceptionHandler {
 
 const METHODS = ['post', 'put', 'patch', 'delete'] as const;
 const STATUSES = [400, 403, 404, 413, 419, 429];
+
+/** The handler of the last app made. */
+let handler: OwnHandler;
 
 /** A fresh app: the kept `Response` of its handler is claimed by the first request that gets it. */
 async function app() {
@@ -81,6 +102,7 @@ async function app() {
             Route.post('/own/kept', () => {
               throw new HttpError(422);
             });
+            Route.middleware(ClearClientHistory).post('/sign-out-and-refuse', SignsOutAndRefuses);
             Route.post('/status/forbidden', () => {
               throw new HttpError(403);
             });
@@ -97,7 +119,7 @@ async function app() {
     },
     {
       env: { APP_KEY: generateKey(), LOG_LEVEL: 'silent' },
-      override: (container) => void container.instance(ExceptionHandler, new OwnHandler()),
+      override: (container) => void container.instance(ExceptionHandler, (handler = new OwnHandler())),
     },
   );
   const document = packageTemplate({ script: '/assets/pkg-status-a.js', preloads: [], stylesheets: [] });
@@ -165,6 +187,8 @@ describe('the error page that answers a write', () => {
     const first = await kernel.request('/own/kept', { method: 'POST', headers: VISIT });
 
     expect([first.status, mark(first), await first.text()]).toEqual([403, '1', '{}']);
+    // The mark went into a copy, not into the app's own.
+    expect(mark(handler.kept)).toBeNull();
     const second = await kernel.request('/own/kept', { method: 'POST', headers: VISIT });
 
     expect([second.status, mark(second), await second.text()]).toEqual([500, null, 'Server Error']);
@@ -174,6 +198,12 @@ describe('the error page that answers a write', () => {
     const response = await send('/fails/403');
 
     expect([response.headers.get('x-outer'), mark(response)]).toEqual(['yes', '1']);
+  });
+
+  it('is not marked once signing out turns it into a full load', async () => {
+    const response = await send('/sign-out-and-refuse');
+
+    expect([response.status, response.headers.get(LOCATION_HEADER), mark(response)]).toEqual([409, '/sign-out-and-refuse', null]);
   });
 
   it("is marked for a package entry's client", async () => {

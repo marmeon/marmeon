@@ -1539,6 +1539,7 @@ export class Navigator {
       const page = isPage ? this.#collect((await response.json()) as PageObject) : undefined;
       const html = isPage ? undefined : await response.text();
 
+      if (page) this.#all('reported', page);
       this.#events.emit('exception', callbacks.onException, {
         type: 'server',
         visit,
@@ -1598,6 +1599,7 @@ export class Navigator {
       !validationErrors(page) &&
       !conflictOf(page)
     ) {
+      this.#all('reported', page);
       this.#events.emit('exception', callbacks.onException, {
         type: 'server',
         visit,

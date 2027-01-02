@@ -33,8 +33,9 @@ export interface VisitProgress {
  * - `network`: the server could not be reached (offline, the server is down, the connection broke).
  * - `server`: the server answered with a 5xx, with its error page for a write, or a form's answer was no page (any status, a
  *   proxy's 413 or 429, a JSON error). The answer is its error page (`page`, as `usePage()` shows a page, with the exception in
- *   debug mode) or, from something in front of the server (a proxy), plain HTML (`html`, only for `text/html`). A page the app
- *   itself returns with a 4xx status is none of these: it landed.
+ *   debug mode) or, from something in front of the server (a proxy), plain HTML (`html`, only for `text/html`). A page a
+ *   controller returns with a 4xx status is none of these: it landed. What the exception handler answers a write with is its
+ *   error page, the app's own handler included.
  *
  * Validation errors are no failure: they are the `error` event (the page's `errors` prop, see `useForm`).
  *

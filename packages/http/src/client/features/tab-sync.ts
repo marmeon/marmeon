@@ -102,8 +102,8 @@ export const tabSync = /* @__PURE__ */ defineFeature(
       },
     );
 
-    const post = (): void => {
-      const { channel, epoch } = state();
+    const post = (epoch = state().epoch): void => {
+      const { channel } = state();
 
       if (channel && epoch !== undefined) channel.postMessage({ v: 1, epoch } satisfies TabSyncMessage);
     };
@@ -195,6 +195,21 @@ export const tabSync = /* @__PURE__ */ defineFeature(
         forgetHidden();
         host.fire('stale', false);
       } else change(next, 'self');
+    });
+
+    // A failed request's page can be of another session, and it is not shown: the screen and what was typed stay under their
+    // own epoch, everything else goes.
+    host.on('reported', ({ epoch: next }) => {
+      const current = state();
+      const previous = current.known;
+
+      if (next === undefined || !EPOCH.test(next) || next === previous || host.left) return;
+      current.known = next;
+      notify(listeners, { previous, next, origin: 'self' });
+      if (host.left) return;
+      forgetHidden();
+      host.fire('stale', true);
+      post(next);
     });
 
     // Back/Forward to an entry of another epoch: from the server, never from memory — the whole document, as it is now.

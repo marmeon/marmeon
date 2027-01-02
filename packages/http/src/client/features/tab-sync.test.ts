@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { PageObject } from '../../protocol.ts';
+import { ERROR_HEADER, PAGE_HEADER, PROTOCOL_VERSION } from '../../protocol.ts';
 import { DOCUMENT_HEADER, SESSION_PATH } from '../../tab-sync-protocol.ts';
-import type { Feature } from '../feature.ts';
+import { defineFeature, type Feature } from '../feature.ts';
 import { guard } from './guard.ts';
 import { prefetch } from './prefetch.ts';
 import { remember } from './remember.ts';
@@ -251,6 +252,86 @@ describe('tab sync — navigator.use(tabSync)', () => {
     expect(channels.posted.at(-1)).toEqual({ name: 'marmeon', data: { v: 1, epoch: 'e2' } });
     // The other tab asks and loads again.
     expect([sessionQuestions(c.win).length, c.win.loads]).toEqual([1, ['reload']]);
+  });
+
+  /** Tab `b` on `/users/2`, with unsaved input, whose next write is answered by an error page of `epoch`. */
+  async function failedWrite(status: 403 | 500, epoch: string) {
+    const app = browser();
+    const b = app.tab('/users/1');
+    const c = app.tab('/users/9');
+    const stale: boolean[] = [];
+    const changes: EpochChange[] = [];
+    const reported: string[] = [];
+
+    await b.navigator.visit('/users/2');
+    b.navigator.use(defineFeature('test-stale', (host) => host.on('stale', (value) => void stale.push(value))));
+    let unsaved = true;
+
+    b.navigator.use(guard).add({ message: 'Unsaved', active: () => unsaved });
+    b.navigator.use(tabSync).on('epoch', (change) => void changes.push(change));
+    b.navigator.on('exception', (exception) => reported.push(exception.type));
+    await quiet();
+    const answerOfServer = b.win.handler;
+    const posted = app.channels.posted.length;
+
+    app.server.epoch = epoch;
+    b.win.handler = () =>
+      new Response(JSON.stringify({ ...page('/users/2', {}, 'system/errors/Error'), epoch }), {
+        status,
+        headers: { [PAGE_HEADER]: PROTOCOL_VERSION, ...(status === 403 ? { [ERROR_HEADER]: '1' } : {}) },
+      });
+    const screen = b.navigator.page;
+
+    await b.navigator.visit('/users/2', { method: 'post', ignoreGuards: true });
+    await quiet();
+    b.win.handler = answerOfServer;
+    expect(reported).toEqual(['server']);
+    expect(b.navigator.page).toBe(screen);
+
+    return { ...app, b, c, stale, changes, posted: () => app.channels.posted.slice(posted), save: () => void (unsaved = false) };
+  }
+
+  it.each([403, 500] as const)(
+    'a write answered by an error page (%i) of a new epoch: the other pages go, the tabs hear it — the page and its input stay',
+    async (status) => {
+      const { b, c, stale, changes, posted, save } = await failedWrite(status, 'e2');
+
+      expect(changes).toEqual([{ previous: 'e1', next: 'e2', origin: 'self' }]);
+      expect(b.navigator.use(tabSync).epoch).toBe('e2');
+      expect(posted()).toEqual([{ name: 'marmeon', data: { v: 1, epoch: 'e2' } }]);
+      expect(b.navigator.cachedPages).toBe(1);
+      expect(stale).toEqual([true]);
+      expect([b.win.loads, b.win.asked]).toEqual([[], []]);
+      // The entry on screen is still of the session its page came from.
+      expect(JSON.parse(b.win.current.state).epoch).toBe('e1');
+      expect(c.win.loads).toEqual(['reload']);
+      save();
+      b.win.back();
+      await quiet();
+      expect(b.win.loads).toEqual(['reload']);
+    },
+  );
+
+  it('after an error page of a new epoch, a page of that epoch lands: nothing waits any more', async () => {
+    const { b, stale, changes } = await failedWrite(403, 'e2');
+
+    await b.navigator.reload({ only: ['secret'] });
+    await quiet();
+    expect(stale).toEqual([true, false]);
+    expect(changes).toHaveLength(1);
+    expect(JSON.parse(b.win.current.state).epoch).toBe('e1');
+    expect([b.win.loads, b.win.asked]).toEqual([[], []]);
+  });
+
+  it.each([
+    ['the epoch it has', 'e1'],
+    ['no epoch at all', 'not an epoch!'],
+  ])('an error page with %s changes nothing', async (_case, epoch) => {
+    const { b, stale, changes, posted } = await failedWrite(403, epoch);
+
+    expect([changes, stale, posted()]).toEqual([[], [], []]);
+    expect(b.navigator.cachedPages).toBe(2);
+    expect(b.navigator.use(tabSync).epoch).toBe('e1');
   });
 
   it('the epoch event says what changed and why — before the tab lets go of anything', async () => {

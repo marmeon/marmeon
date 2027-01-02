@@ -100,6 +100,7 @@ export function ServerFailure({
 
   const { page, html, status } = failure;
   const label = status >= 500 ? `Server error ${status}` : `Error ${status}`;
+  const text = status >= 500 ? 'Server Error' : 'Request failed';
 
   return (
     <dialog
@@ -120,7 +121,7 @@ export function ServerFailure({
         // No scripts, no access to this origin: the answer is shown, never run.
         <iframe sandbox="" srcDoc={html} title={label} className="marmeon-failure__frame" />
       ) : (
-        <ErrorPage status={status} title="Server Error" message="Server Error" exception={null} />
+        <ErrorPage status={status} title={text} message={text} exception={null} />
       )}
     </dialog>
   );

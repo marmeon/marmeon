@@ -171,7 +171,7 @@ and gets the `status` and the error `page` when the server answered with one. `<
 `router.on('exception', …)` of [`useRouter()`](navigation.md#visiting-from-code), which hears every visit.
 
 A page your controller returns with a 4xx status and without errors counts as a success, so throw with
-[`abort()`](errors.md#throwing-http-errors) when nothing was saved. A redirect counts as a success too: `authenticate()` redirects a
+[`abort()`](errors.md#throwing-http-errors) when nothing was saved. A redirect to a page of your app without errors counts as a success too: `authenticate()` redirects a
 signed-out user to the login page, and `onSuccess` runs although nothing was saved.
 
 ### Forms by controller

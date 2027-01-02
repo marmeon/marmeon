@@ -33,7 +33,7 @@ export interface SendInit {
 }
 
 /**
- * How a response is read: `replace` the entry on a 409, report a 5xx (`failed`), the guards a full load may pass (`consented`),
+ * How a response is read: `replace` the entry on a 409, report a 5xx or the server's error page for a write (`failed`), the guards a full load may pass (`consented`),
  * and whether the browser may load another document for it (`leave`).
  * @internal
  */
@@ -68,6 +68,7 @@ export interface PlaceOptions {
  */
 export type FeatureEvent =
   | 'write'
+  | 'reported'
   | 'send'
   | 'unload'
   | 'started'

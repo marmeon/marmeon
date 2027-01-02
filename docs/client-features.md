@@ -105,6 +105,10 @@ A tab with unsaved changes stays. It drops what it fetched ahead and, once it is
 again. The question goes to the app's confirm dialog as a `leave` request with `reason: 'session'`, which the
 [dialogs](dialogs.md#asking-the-user) page shows how to word. Live updates pause meanwhile.
 
+A refused write or a server error can bring the new epoch too, on an error page that is shown over the page. The page and what
+was typed into it stay, and no question is asked. The tab drops the other pages it kept and tells the other tabs. Live updates
+pause until a page of the new session lands.
+
 Every history entry remembers the epoch it was written under. Back or Forward to an entry of another epoch loads the page from the
 server, never from memory. Flash messages stay with the tab whose request flashed them, so a poll in another tab never takes them.
 

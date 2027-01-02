@@ -139,6 +139,28 @@ describe('system/errors/<status>', () => {
     await act(async () => root.unmount());
   });
 
+  it.each([
+    [413, 'Error 413', 'Request failed'],
+    [502, 'Server error 502', 'Server Error'],
+  ])('says for an answer of %i with neither a page nor HTML what failed', async (status, label, text) => {
+    const container = document.createElement('div');
+
+    document.body.replaceChildren(container);
+    const root = createRoot(container);
+    const failure = { type: 'server' as const, status, page: undefined, html: undefined } as unknown as Parameters<
+      typeof ServerFailure
+    >[0]['failure'];
+
+    await act(async () => root.render(<ServerFailure failure={failure} resolve={neither} onDismiss={() => {}} />));
+    const dialog = container.querySelector('dialog')!;
+
+    expect(dialog.getAttribute('aria-label')).toBe(label);
+    expect(dialog.querySelector('h1')!.textContent).toBe(text);
+    expect(dialog.textContent).toContain(text);
+    expect(dialog.textContent!.includes('Server Error')).toBe(status >= 500);
+    await act(async () => root.unmount());
+  });
+
   it('labels a failure below 500 as an error, its dialog and the frame of plain HTML', async () => {
     const container = document.createElement('div');
 
@@ -184,10 +206,13 @@ describe('the server’s error page for a refused write', () => {
     '/modules/system/views/errors/404.tsx': async () => ({ default: Missing }),
   });
   let navigator: Navigator | null = null;
+  /** What the answer for `/elsewhere` waits for. */
+  let elsewhere: Promise<void> | undefined;
 
   async function open() {
     history.replaceState(null, '', '/');
-    vi.spyOn(window, 'fetch').mockImplementation(async (_input, init = {}) => {
+    vi.spyOn(window, 'fetch').mockImplementation(async (input, init = {}) => {
+      if (String(input).endsWith('/elsewhere')) await elsewhere;
       const headers: Record<string, string> = { [PAGE_HEADER]: PROTOCOL_VERSION };
 
       if (init.method === 'POST') headers[ERROR_HEADER] = '1';
@@ -256,10 +281,16 @@ describe('the server’s error page for a refused write', () => {
     expect(question()).toBeNull();
     expect(dialog()).not.toBeNull();
 
+    let release!: () => void;
+
+    elsewhere = new Promise((done) => (release = done));
     await follow();
     await until(() => expect(question()).not.toBeNull());
     await pick('Leave');
+    // Gone while the answer is still out.
     await until(() => expect(dialog()).toBeNull());
+    await act(async () => release());
     await act(async () => root.unmount());
+    elsewhere = undefined;
   });
 });

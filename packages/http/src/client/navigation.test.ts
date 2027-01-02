@@ -1426,10 +1426,12 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
       win.handler = () => answered({ ...errorPage(403), flash: [toast] as never }, 403);
       const { navigator } = boot(win, page('/a'));
       const fired: string[] = [];
+      const { events } = record(navigator);
 
       navigator.on('flash', (flash) => fired.push(flash.id));
       await navigator.visit('/b', { method: 'post' });
       await settle();
+      expect(events).toEqual(['start post /b', 'exception server', 'finish /b']);
       expect(fired).toEqual(['m']);
     });
 
