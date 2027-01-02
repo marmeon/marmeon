@@ -59,6 +59,41 @@ describe('the time of masking hostile input', () => {
     }
   });
 
+  it('finds names with brackets in linear time', () => {
+    // 100 000 to 300 000 characters: n² is at least 10¹⁰ steps, seconds against the bound of 200 ms.
+    const redactor = new Redactor({ keys: ['pin'] });
+    const inputs = [
+      'a['.repeat(50_000),
+      '['.repeat(100_000),
+      '%5B'.repeat(40_000),
+      'a[x]= '.repeat(20_000),
+      'a[token]="'.repeat(12_000),
+      '&a[token]=x)'.repeat(10_000),
+      '?a[token'.repeat(15_000),
+      `[${'a.'.repeat(50_000)}`,
+      `a[token]${' '.repeat(200_000)}`,
+      `${'[a]'.repeat(40_000)}=`,
+      `${'['.repeat(100_000)}=`,
+      `${'[redacted]['.repeat(10_000)}=`,
+      `${']['.repeat(50_000)}a=`,
+      '[a]x[b]= '.repeat(12_000),
+      '[[a]: '.repeat(20_000),
+      'ü$['.repeat(40_000),
+    ];
+
+    for (const input of inputs) {
+      const started = performance.now();
+
+      redactor.text(input);
+      expect(performance.now() - started, input.slice(0, 20)).toBeLessThan(200);
+    }
+
+    const started = performance.now();
+
+    redactor.isSensitive('['.repeat(200_000));
+    expect(performance.now() - started).toBeLessThan(200);
+  });
+
   it('masks a query value full of brackets in linear time — the closers look back to the previous bracket or whitespace only', () => {
     // 100 000 to 400 000 characters: a lookbehind that read back to the start of the run from every `)` or `>` would take n² steps.
     const inputs = [

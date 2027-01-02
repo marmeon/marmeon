@@ -154,7 +154,12 @@ Before an entry is written, its context passes the app's `Redactor`. Every key t
 `totp`, have it after a `-` or `_`, or at a camel-case boundary (`otp_code`, `totpCode`, `userOtp`), and the keys that are exactly
 `code`, `auth` or `x-auth`. So `password`, `new_password`, `privateKey` and `api_key` are masked, and so is a harmless
 `passport`. The `code` of an error (`ECONNREFUSED`) stays, because it says what failed, and so do names such as `status_code`
-and `footprint`. The names that packages
+and `footprint`.
+
+A name with brackets is judged by each of its steps too. So `user[code]` and `user[api]_key` are masked, and `user[zip_code]`
+is not.
+
+The names that packages
 and your providers add with `addKeys()`, such as the name of the session cookie, are masked the same way:
 
 ```ts
@@ -213,6 +218,16 @@ Words and path segments of 32 or more characters are masked when they look like 
 separators — not a slug, a UUID or a name in camel case (a pagination cursor like `?cursor=eyJ…` shows as `[redacted]` too). So a foreign error message that quotes a secret is masked too. The limits: a
 hex secret without a key in front of it stays visible (a digest or a trace id is no secret), so do secrets under 32 characters
 without a known prefix, and standard base64 with `+` or `/` is masked only in pieces of 32 or more characters.
+
+`text()` judges a name with brackets by its steps too, in text and in a query, also when the brackets are sent as `%5B` and
+`%5D`: `user[password]=…` is masked. There, `code` counts only in a query and before a JSON quote. These stay readable:
+
+- a name with only `]` (`api]_key=…`);
+- `[password]=…` outside a query, where brackets at the start of a name are a tag, as in `[auth]: user logged in`;
+- quotes or spaces inside the brackets (`user["password"]=…`, `user[my password]=…`);
+- a character such as `@` or `/` next to the term inside the brackets (`user[a@password]=…`, `user[password@a]=…`), right
+  before the first `[` (`users/[password]=…`), or behind the name (`user[password]/x=…`);
+- a term that is percent-encoded itself (`%70assword`), and brackets that are encoded twice (`%255B`).
 
 `code` and `state` count as names in a query parameter. A `?`, `&`, `#`, `;` or `&amp;` in front of them makes them a query parameter, and the value runs to the next `&`, `#`, quote or whitespace.
 

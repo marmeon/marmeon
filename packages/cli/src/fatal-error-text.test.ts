@@ -51,6 +51,17 @@ describe('the text of a fatal error', () => {
     expect(shown).toContain('"password":"[redacted]"');
   });
 
+  it('masks the value under a name with brackets, in a message, a field, a code and a cause', () => {
+    const cause = Object.assign(new Error(`inner user[password]=${marker}`), { code: `user[api]_key=${marker}` });
+    const shown = text(Object.assign(new Error('outer', { cause }), { 'user[session]_id': marker, code: 'EAUTH' }));
+
+    expect(shown).not.toContain(marker);
+    expect(shown).toContain('Caused by: Error: inner user[password]=[redacted]');
+    expect(shown).toContain('"code":"user[api]_key=[redacted]"');
+    expect(shown).toContain('"user[session]_id":"[redacted]"');
+    expect(shown).toContain('"code":"EAUTH"');
+  });
+
   it('prints the errors of an AggregateError, also one that is a cause', () => {
     const refused = (address: string) => new Error(`connect ECONNREFUSED ${address}`);
     const aggregate = new AggregateError([refused('::1'), refused('127.0.0.1')], 'no address');

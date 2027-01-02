@@ -44,6 +44,13 @@ describe('displayCommand', () => {
     [['--private-key', BEGIN, 'PRIVATE', 'KEY-----', 'S3CRET'], '--private-key [redacted]'],
     [['--token', `x ${'a'.repeat(63)}_token=`, 'S3CRET'], '--token [redacted] [redacted]'],
     [[`--password${BEGIN}`, '', ' PRIVATE KEY-----', 'S3CRET'], `--password${BEGIN} [redacted]`],
+    [['--user[password]', 'hunter2'], '--user[password] [redacted]'],
+    [['user[password]=correct horse'], 'user[password]=[redacted]'],
+    [['--user[api]_key=x'], '--user[api]_key=[redacted]'],
+    [['--items[0]', 'x'], '--items[0] x'],
+    [['--user[zip_code]', '123'], '--user[zip_code] 123'],
+    [['--token', 'x user[api]_key=', 'hunter2'], '--token [redacted] [redacted]'],
+    [['--token', 'x user[password]=', 'hunter2'], '--token [redacted] [redacted]'],
   ])('shows %j as %s', (args, shown) => {
     expect(show(args)).toBe(`import ${shown}`);
   });
@@ -69,6 +76,18 @@ describe('displayCommand', () => {
 
     expect(show(['sid= --password=', 'X'], redactor)).toBe('import sid= [redacted] [redacted]');
     expect(show(['--sid', 'user--sid: ', 'X'], redactor)).toBe('import --sid [redacted] [redacted]');
+  });
+
+  it('lets a masked argument announce a value with an added name cut by brackets', () => {
+    const redactor = new Redactor({ keys: ['pin'] });
+
+    expect(show(['--token', 'x user[pi]n=', 'S3CRET'], redactor)).toBe('import --token [redacted] [redacted]');
+  });
+
+  it('lets a masked argument announce a value with an added name that has brackets', () => {
+    const redactor = new Redactor({ keys: ['form[pin]'] });
+
+    expect(show(['--token', 'z form[pin]=', 'S3CRET'], redactor)).not.toContain('S3CRET');
   });
 
   it('finds an added name that ends in punctuation', () => {

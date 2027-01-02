@@ -425,6 +425,25 @@ describe('what the recorder keeps', () => {
     }
   });
 
+  it('records no value under a name with brackets, in the query object or in the URL', async () => {
+    const { app, tester, kernel } = await boot({ NODE_ENV: 'test' }, { test: true });
+
+    try {
+      await kernel.request('/people/7?user%5Bapi%5D_key=key-secret&user%5Bpassword%5D=word-secret&page=2', {
+        headers: { [PAGE_HEADER]: PROTOCOL_VERSION },
+      });
+      const request = tester!.assertRecorded('request', (content) => content.route === 'people.show');
+
+      expect(request.content.query).toEqual({ 'user[api]_key': '[redacted]', 'user[password]': '[redacted]', page: '2' });
+      expect(request.content.url).toBe(
+        'http://localhost/people/7?user%5Bapi%5D_key=[redacted]&user%5Bpassword%5D=[redacted]&page=2',
+      );
+      expect(JSON.stringify(tester!.entries())).not.toMatch(/key-secret|word-secret/);
+    } finally {
+      await app.shutdown();
+    }
+  });
+
   it('a request with its queries, jobs, log entries and events — one batch, tied by the request id', async () => {
     const { app, tester, kernel } = await boot({ NODE_ENV: 'test' }, { test: true });
 

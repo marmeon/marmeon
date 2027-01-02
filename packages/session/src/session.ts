@@ -85,7 +85,7 @@ export interface SessionData {
 
 type Value<K extends string> = K extends keyof SessionData ? SessionData[K] : unknown;
 
-/** `value` without any field, at any depth, named `__proto__` or whose name `redactor` was given (exact, case-insensitive); arrays are walked. */
+/** `value` without any field, at any depth, named `__proto__` or whose name `redactor` was given (the exact name or a step of a bracket name, case-insensitive); arrays are walked. */
 function withoutAddedKeys(given: unknown, redactor: Redactor | undefined): unknown {
   // Like the JSON the store writes: a `Date` is its string, not an object without entries.
   const value =

@@ -4,8 +4,9 @@
  * compile-time check of `useRemember()` keys and `include` lists is built from the same terms.
  * See docs/forms.md#remembering-input and docs/responses.md#flash-data-and-flash-messages.
  *
- * The terms mirror the log redactor in `@marmeon/core` (which browser code cannot import): a change to one list is a change to
- * the other.
+ * The terms overlap with the log redactor's in `@marmeon/core` (which browser code cannot import), and both judge a name with brackets
+ * by its steps. They are not the same list: `sensitive-fields.test.ts` asks both about a list of names and records where they differ; a
+ * new term's name goes there.
  */
 
 // The terms are strings split by `|`, so one list builds the regular expressions and the types below.
@@ -32,14 +33,16 @@ const SENSITIVE_SEGMENT = new RegExp(
 // The camel-case boundary is told by its capital, so it is the one pattern that ignores no case.
 const CAMEL_OTP = /[a-z](?:Otp|Totp|OTP|TOTP)/;
 
-// A name that is not well-formed stays literal (`user[api]_key`), and its brackets or a last dot must not hide a term: read every
-// `[…]` of it as a step of a path too.
+// A name that is not well-formed stays literal (`user[api]_key`), and its brackets or a last dot must not hide a term: read it too
+// with every `[…]` as a step of a path, and with `[]` and `]` dropped and `[` starting a step. Neither covers the other
+// (`x[pa]ss]y` needs the first, `user[api]]_key` the second).
 const readings = (field: string) => [
   field,
   field
     .replace(/\[\]$/, '')
     .replace(/\[([^[\]]*)\]/g, '.$1')
     .replace(/\.$/, ''),
+  field.replaceAll('[]', '').replaceAll(']', '').replaceAll('[', '.').replace(/\.$/, ''),
 ];
 
 /** Whether a field — a name, or a path through nested data — is one whose value is kept in neither flashed nor remembered input. */

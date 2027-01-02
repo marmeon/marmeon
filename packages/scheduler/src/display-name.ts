@@ -9,15 +9,15 @@ import type { JobClass } from '@marmeon/queue';
 import type { CallableTaskClass, TaskDefinition } from './task.ts';
 
 const COMMAND_NAME = /^\w[\w.-]*(?::\w[\w.-]*)*$/;
-const NAMED = /^-*(\w[\w.-]*)\s*[=:]\s*/; // `--name=rest`, `NAME=rest`, `Header: rest`
-const FLAG = /^-+(\w[\w.-]*)$/;
+const NAMED = /^-*(\w[\w.[\]-]*)\s*[=:]\s*/; // `--name=rest`, `NAME=rest`, `Header: rest`
+const FLAG = /^-+(\w[\w.[\]-]*)$/;
 // Nothing with a letter or digit came yet: the value is still awaited.
 const NO_VALUE = /^[^\p{L}\p{N}]*(?:(?:Bearer|Basic)\s*)?$/iu;
 
 const NOT_LETTER_OR_DIGIT = /^[^\p{L}\p{N}]$/u;
-const NAME_CHARACTER = /^[\w.-]$/;
+const NAME_CHARACTER = /^[\w.[\]-]$/;
 const SCHEME = /(?:Bearer|Basic)$/i;
-const NAME_PUNCTUATION = /^[_.-]$/;
+const NAME_PUNCTUATION = /^[_.\]-]$/;
 // The redactor's own patterns read 64 characters on each side of a sensitive word.
 const LONGEST_NAME = 160;
 const PROBE = 'next';
