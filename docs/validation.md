@@ -395,7 +395,8 @@ folder_id: r.integer().exists(FolderRepository, 'id', {
 - **In a list, the size comes first.** `r.array(…).min()`, `.max()` and `.between()` (and `r.list()`'s) check the number of items before
   the first item is looked at, so a list that is too long is refused without one query. The items of a list whose rules are
   asynchronous, database rules, `async` `custom()` rules and `async` `transform()`s, are checked eight at a time per list, not all at once. Without a `max()`, a list
-  is as long as the request body allows: give such a list one.
+  is as long as the request body allows: give such a list one. A form body also has the
+  [limit on fields and groups](requests.md#the-body).
 - **The repository comes from the request.** The router hands every schema the request's scope, so the rule needs no factory.
   Outside a request, in a configuration or a job's payload, a database rule says so instead of guessing.
 

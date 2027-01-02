@@ -1,7 +1,8 @@
-import { describe, expect, expectTypeOf, it } from 'vitest';
+import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { HttpError } from './errors.ts';
 import { RequestNonce } from './nonce.ts';
 import { addVary, clientIp, createRequestState, EXPECTS_JSON_VARY, expectsJson, requestBytes, type Input } from './request.ts';
+import { usedHeap } from './test-helpers/used-heap.ts';
 
 const URL_BASE = 'http://app.test';
 
@@ -243,7 +244,7 @@ describe('ctx.input()', () => {
   });
 
   it('parses a huge list of `a[]` items — forms and multipart alike', async () => {
-    const count = 50_000;
+    const count = 49_999; // with the group `a` exactly the default limit of fields and groups
     const expected = Array.from({ length: count }, (_, index) => `v${index}`);
     const multipart = new FormData();
 
@@ -259,6 +260,167 @@ describe('ctx.input()', () => {
   it('lets a later field replace an earlier one, whatever its shape', async () => {
     expect(await createRequestState(form('a=1&a[b]=2')).input()).toEqual({ a: { b: '2' } });
     expect(await createRequestState(form('a[b]=2&a=1')).input()).toEqual({ a: '1' });
+  });
+});
+
+describe('ctx.input(): the limit on fields and groups', () => {
+  const limit = { maxFormFields: 5 };
+  const message = (count: number) => `The form body has more than ${count} fields and groups.`;
+  /** A multipart body written by hand: one part per name, each with an empty value. */
+  const parts = (boundary: string, count: number) =>
+    `${`--${boundary}\r\nContent-Disposition: form-data; name="f"\r\n\r\n\r\n`.repeat(count)}--${boundary}--\r\n`;
+  const typed = (type: string, body: string) => post('/', body, { 'content-type': type });
+  /** `count` file fields with no file chosen, as a browser sends them, then the field `a[b]`. */
+  const withFiles = (count: number) =>
+    typed(
+      'multipart/form-data; boundary=x',
+      `${'--x\r\nContent-Disposition: form-data; name="f"; filename=""\r\nContent-Type: application/octet-stream\r\n\r\n\r\n'.repeat(count)}--x\r\nContent-Disposition: form-data; name="a[b]"\r\n\r\n1\r\n--x--\r\n`,
+    );
+  const repeated = (field: string, count: number) => Array.from({ length: count }, () => field).join('&');
+
+  it.each([
+    ['plain fields', 'a=1&b=2&c=3&d=4&e=5', 'a=1&b=2&c=3&d=4&e=5&f=6'],
+    ['a repeated field', repeated('a=1', 5), repeated('a=1', 6)],
+    ['a field named `__proto__`', repeated('__proto__=1', 5), repeated('__proto__=1', 6)],
+    ['`a[__proto__]`, which still makes the group `a`', repeated('a[__proto__]=1', 4), repeated('a[__proto__]=1', 5)],
+    ['nested groups', 'rows[0][a]=1&rows[0][b]=2&c=3', 'rows[0][a]=1&rows[0][b]=2&c=3&d=4'],
+    ['a group that replaces a value', 'a[b]=1&a=2&a[b]=3', 'a[b]=1&a=2&a[b]=3&d=4'],
+  ])('takes a form at the limit and refuses one over it with 413: %s', async (_name, at, over) => {
+    await expect(createRequestState(form(at), limit).input()).resolves.toBeDefined();
+    const refused = await rejection(createRequestState(form(over), limit).input());
+
+    expect([refused.status, refused.message]).toEqual([413, message(5)]);
+  });
+
+  it('takes 50,000 fields and groups when no limit is given', async () => {
+    const refused = await rejection(createRequestState(form(repeated('a=1', 50_001))).input());
+
+    expect([refused.status, refused.message]).toEqual([413, message(50_000)]);
+  });
+
+  it('counts the parts with an empty file, though the input has no field for them', async () => {
+    expect(await createRequestState(withFiles(3), limit).input()).toEqual({ a: { b: '1' } });
+    const refused = await rejection(createRequestState(withFiles(4), limit).input());
+
+    expect([refused.status, refused.message]).toEqual([413, message(5)]);
+  });
+
+  it('parses no urlencoded field after the one over the limit', async () => {
+    const state = createRequestState(form(repeated('a=1', 1000)), { maxFormFields: 10 });
+    let calls = 0;
+
+    vi.stubGlobal(
+      'URLSearchParams',
+      class extends URLSearchParams {
+        constructor(text: string) {
+          calls++;
+          super(text);
+        }
+      },
+    );
+
+    try {
+      expect((await rejection(state.input())).status).toBe(413);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    expect(calls).toBeGreaterThan(0);
+    expect(calls).toBeLessThanOrEqual(11);
+  });
+
+  it('refuses too many multipart parts before `formData()` builds any', async () => {
+    const formData = vi.spyOn(Response.prototype, 'formData');
+    const type = 'multipart/form-data; boundary=x';
+
+    try {
+      expect((await rejection(createRequestState(typed(type, parts('x', 6)), limit).input())).status).toBe(413);
+      expect(formData).not.toHaveBeenCalled();
+      await createRequestState(typed(type, parts('x', 5)), limit).input();
+      expect(formData).toHaveBeenCalledTimes(1);
+    } finally {
+      formData.mockRestore();
+    }
+  });
+
+  it.each([
+    ['quoted', 'boundary="q q"', 'q q'],
+    ['escaped', 'boundary="a\\"b"', 'a"b'],
+    ['latin1', 'boundary="\u00e9t\u00e9"', '\u00e9t\u00e9'],
+    ['named in upper case', 'BOUNDARY=up', 'up'],
+    ['behind a parameter whose name ends the same', 'xboundary=a; boundary=up', 'up'],
+  ])('counts the parts of the boundary the parser reads: %s', async (_name, parameter, boundary) => {
+    const type = `multipart/form-data; ${parameter}`;
+
+    await expect(createRequestState(typed(type, parts(boundary, 5)), limit).input()).resolves.toHaveProperty('f');
+    const formData = vi.spyOn(Response.prototype, 'formData');
+
+    try {
+      const refused = await rejection(createRequestState(typed(type, parts(boundary, 6)), limit).input());
+
+      expect([refused.status, refused.message]).toEqual([413, message(5)]);
+      expect(formData).not.toHaveBeenCalled();
+    } finally {
+      formData.mockRestore();
+    }
+  });
+
+  it('refuses two content types in one header rather than count one boundary and parse another', async () => {
+    const type = 'multipart/form-data; boundary=a, multipart/form-data; boundary=b';
+    const refused = await rejection(createRequestState(typed(type, parts('b', 6)), limit).input());
+
+    expect([refused.status, refused.message]).toEqual([400, 'Malformed multipart body.']);
+  });
+
+  it('takes a boundary of 70 characters', async () => {
+    const boundary = 'b'.repeat(70);
+    const request = typed(`multipart/form-data; boundary=${boundary}`, parts(boundary, 1));
+
+    expect(await createRequestState(request).input()).toEqual({ f: '' });
+  });
+
+  it.each([
+    ['of 71 characters', `; boundary=${'b'.repeat(71)}`, 'b'.repeat(71)],
+    ['that is empty', '; boundary=""', ''],
+    ['that is missing', '', 'b'],
+  ])('refuses a boundary %s with 400, before the body is parsed', async (_name, parameter, boundary) => {
+    const formData = vi.spyOn(Response.prototype, 'formData');
+
+    try {
+      const request = typed(`multipart/form-data${parameter}`, parts(boundary, 1));
+      const refused = await rejection(createRequestState(request).input());
+
+      expect([refused.status, refused.message]).toEqual([400, 'Malformed multipart body.']);
+      expect(formData).not.toHaveBeenCalled();
+    } finally {
+      formData.mockRestore();
+    }
+  });
+
+  it('refuses every field under a limit that is not a number, as a JavaScript caller can pass', async () => {
+    const formData = vi.spyOn(Response.prototype, 'formData');
+
+    try {
+      for (const request of [form('a=1'), typed('multipart/form-data; boundary=x', parts('x', 1))]) {
+        expect((await rejection(createRequestState(request, { maxFormFields: NaN }).input())).status).toBe(413);
+      }
+
+      expect(formData).not.toHaveBeenCalled();
+    } finally {
+      formData.mockRestore();
+    }
+  });
+
+  it('gives a second `input()` the same 413', async () => {
+    const state = createRequestState(form(repeated('a=1', 6)), limit);
+    const first = await rejection(state.input());
+
+    expect(first.status).toBe(413);
+    expect(await rejection(state.input())).toBe(first);
+  });
+
+  it('still answers a field nested too deeply with 400', async () => {
+    expect((await rejection(createRequestState(form(`a${'[x]'.repeat(21)}=1`), limit).input())).status).toBe(400);
   });
 });
 
@@ -386,6 +548,43 @@ describe('requestBytes()', () => {
 
     await state.input();
     expect(new TextDecoder().decode(await requestBytes(first))).toBe('{"a":1}');
+  });
+
+  it('keeps the `+` of a form body as it came, whether the bytes were read before input() or after it', async () => {
+    const request = form('a=1+2');
+    const state = createRequestState(request);
+    const before = await requestBytes(request);
+
+    expect(await state.input()).toEqual({ a: '1 2' });
+    expect(new TextDecoder().decode(before)).toBe('a=1+2');
+    expect(new TextDecoder().decode(await requestBytes(request))).toBe('a=1+2');
+  });
+
+  it('a form value of many `+` takes input() about the room of its text', async () => {
+    const request = form(`a=${'+'.repeat(1024 ** 2)}`);
+    const state = createRequestState(request);
+
+    await requestBytes(request);
+    const before = usedHeap();
+    const input = await state.input();
+    const kept = usedHeap() - before;
+
+    expect(input.a).toHaveLength(1024 ** 2);
+    expect(kept).toBeLessThan(8 * 1024 * 1024);
+  });
+
+  it('a file name of many `%22` takes input() about the room of its text', async () => {
+    const part = `Content-Disposition: form-data; name="f"; filename="${'%22a'.repeat(2 ** 18)}"\r\n\r\n1`;
+    const request = post('/', `--x\r\n${part}\r\n--x--\r\n`, { 'content-type': 'multipart/form-data; boundary=x' });
+    const state = createRequestState(request);
+
+    await requestBytes(request);
+    const before = usedHeap();
+    const input = await state.input();
+    const kept = usedHeap() - before;
+
+    expect((input.f as File).name).toBe('"a'.repeat(2 ** 18));
+    expect(kept).toBeLessThan(4 * 1024 * 1024);
   });
 
   it("is held to the state's maxBodyBytes: a body over it is a 413, however it is read", async () => {

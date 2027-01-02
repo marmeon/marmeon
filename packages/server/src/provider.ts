@@ -33,6 +33,12 @@ export const ServerConfig = defineConfig('server', {
       .min(1, 'Expected at least 1 MB')
       .max(1024, 'Expected at most 1024 MB (1 GiB); larger files go through upload()')
       .default(8),
+    /** Most fields and groups one form body may build, a whole number from 1 to 1000000; more is a 413. See docs/requests.md#configuration. */
+    SERVER_MAX_FORM_FIELDS: env
+      .integer('Expected a whole number of fields, like 50000')
+      .min(1, 'Expected at least 1 field')
+      .max(1_000_000, 'Expected at most 1000000 fields')
+      .default(50_000),
     /**
      * The app's proxies (load balancers), comma-separated: addresses or ranges — `127.0.0.1,10.0.0.0/8,fd00::/8` — or
      * `*` when the app is only reachable through its own proxy. Only from these, `X-Forwarded-For` sets `ctx.ip` and
@@ -100,6 +106,7 @@ export const ServerConfig = defineConfig('server', {
     /** The interface to listen on (env `HOST`, default 127.0.0.1). */
     host: e.HOST,
     maxBodyBytes: e.SERVER_MAX_BODY_MB * 1024 ** 2,
+    maxFormFields: e.SERVER_MAX_FORM_FIELDS,
     assetVersion: e.SERVER_ASSET_VERSION,
     appUrl: e.APP_URL,
     trustedProxies: e.SERVER_TRUSTED_PROXIES,

@@ -171,6 +171,8 @@ export interface KernelOptions {
   debug?: boolean;
   /** Largest accepted request body in bytes. Defaults to `ServerConfig.maxBodyBytes` (env `SERVER_MAX_BODY_MB`), else 8 MiB. */
   maxBodyBytes?: number;
+  /** Most fields and groups one form body may build, a positive whole number. Defaults to `ServerConfig.maxFormFields` (env `SERVER_MAX_FORM_FIELDS`), else 50,000. */
+  maxFormFields?: number;
   /** Asset version for 409 reloads. Defaults to `SERVER_ASSET_VERSION`, else the renderer's (the build's), else none. */
   assetVersion?: string | null;
   /** Server rendering (default: `ServerConfig.ssr`, env `SERVER_SSR_ENABLED`, on). Off: every page goes out without markup, the browser renders it. */
@@ -356,6 +358,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
     clientDir,
     debug = container.has(ServerConfig) ? container.make(ServerConfig).debug : false,
     maxBodyBytes = container.has(ServerConfig) ? container.make(ServerConfig).maxBodyBytes : undefined,
+    maxFormFields = container.has(ServerConfig) ? container.make(ServerConfig).maxFormFields : undefined,
     assetVersion = (container.has(ServerConfig) ? container.make(ServerConfig).assetVersion : undefined) ??
       renderer?.version ??
       null,
@@ -366,6 +369,12 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
   } = kernelOptions;
 
   // Before anything else is set up, so a refused start leaves nothing behind.
+  if (maxFormFields !== undefined && (!Number.isSafeInteger(maxFormFields) || maxFormFields <= 0)) {
+    const got = typeof maxFormFields === 'string' ? JSON.stringify(maxFormFields) : String(maxFormFields);
+
+    throw new TypeError(`createHttpKernel(): maxFormFields takes a positive whole number of fields — got ${got}.`);
+  }
+
   refuseUndecidedRoutes(application);
   const router = application.container.make(Router);
   const logger = container.make(Logger).child({ channel: 'http' });
@@ -1301,6 +1310,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
     scope.instance(RequestNonce, nonce);
     const state = createRequestState(request, {
       maxBodyBytes,
+      maxFormFields,
       ip,
       nonce,
       ...(cookieDefaults ? { cookies: cookieDefaults } : {}),

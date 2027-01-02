@@ -13,6 +13,7 @@ describe('ServerConfig: variable names', () => {
   it('keeps the defaults under the new names', async () => {
     expect(await resolve({})).toMatchObject({
       maxBodyBytes: 8 * 1024 * 1024,
+      maxFormFields: 50_000,
       trustedProxies: [],
       ssr: true,
       health: '/up',
@@ -25,6 +26,7 @@ describe('ServerConfig: variable names', () => {
     expect(
       await resolve({
         SERVER_MAX_BODY_MB: '2',
+        SERVER_MAX_FORM_FIELDS: '1000',
         SERVER_TRUSTED_PROXIES: '10.0.0.0/8',
         SERVER_ASSET_VERSION: 'abc',
         SERVER_SSR_ENABLED: 'false',
@@ -34,6 +36,7 @@ describe('ServerConfig: variable names', () => {
       }),
     ).toMatchObject({
       maxBodyBytes: 2 * 1024 * 1024,
+      maxFormFields: 1000,
       trustedProxies: ['10.0.0.0/8'],
       assetVersion: 'abc',
       ssr: false,
@@ -64,6 +67,21 @@ describe('ServerConfig: variable names', () => {
       'Expected at most 1024 MB (1 GiB); larger files go through upload()',
     );
     expect((await resolve({ SERVER_MAX_BODY_MB: '1024' })).maxBodyBytes).toBe(1024 ** 3);
+  });
+
+  it.each([
+    ['0', 'Expected at least 1 field'],
+    ['-1', 'Expected at least 1 field'],
+    ['1.5', 'Expected a whole number of fields, like 50000'],
+    ['lots', 'Expected a whole number of fields, like 50000'],
+    ['1000001', 'Expected at most 1000000 fields'],
+  ])('stops the start when SERVER_MAX_FORM_FIELDS is %s', async (value, message) => {
+    await expect(resolve({ SERVER_MAX_FORM_FIELDS: value })).rejects.toThrow(message);
+  });
+
+  it('takes 1 to 1000000 for SERVER_MAX_FORM_FIELDS', async () => {
+    expect((await resolve({ SERVER_MAX_FORM_FIELDS: '1' })).maxFormFields).toBe(1);
+    expect((await resolve({ SERVER_MAX_FORM_FIELDS: '1000000' })).maxFormFields).toBe(1_000_000);
   });
 
   it.each([

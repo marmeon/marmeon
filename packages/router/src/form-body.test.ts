@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { formBodyFields } from './form-body.ts';
+import { formBodyFields, formBodyText } from './form-body.ts';
+import { usedHeap } from './test-helpers/used-heap.ts';
 
 /** A seeded generator (mulberry32): the same bodies in every run. */
 function random(seed: number): () => number {
@@ -105,5 +106,44 @@ describe('formBodyFields()', () => {
   ])('reads a leading question mark and empty fields as URLSearchParams does (%j)', (text, expected) => {
     expect([...formBodyFields(text)]).toEqual(expected);
     expect([...new URLSearchParams(text)]).toEqual(expected);
+  });
+});
+
+// What splits and escapes a body, then bytes that are no UTF-8 on their own.
+const byteParts = [
+  ...['+', '+', '&', '&', '=', '=', '?', '%', '%2B', '%2b', '%26', 'a', 'B', '2', ',', ' ', 'ä', '😀', '\uFEFF'].map((part) => [
+    ...new TextEncoder().encode(part),
+  ]),
+  ...[[0xc3], [0xf0, 0x9f], [0xa4], [0x80], [0xff]],
+];
+
+describe('formBodyText()', () => {
+  it('gives the fields URLSearchParams gives for the decoded bytes, and leaves the bytes as they are', () => {
+    const next = random(2);
+    const differing: string[] = [];
+    const changed: string[] = [];
+
+    for (let body = 0; body < 20_000; body++) {
+      const length = Math.floor(next() * 13);
+      const bytes = new Uint8Array(Array.from({ length }, () => byteParts[Math.floor(next() * byteParts.length)]!).flat());
+      const given = bytes.join();
+      const expected = JSON.stringify([...new URLSearchParams(new TextDecoder().decode(bytes))]);
+
+      if (JSON.stringify([...formBodyFields(formBodyText(bytes))]) !== expected) differing.push(given);
+      if (bytes.join() !== given) changed.push(given);
+    }
+
+    expect(differing).toEqual([]);
+    expect(changed).toEqual([]);
+  });
+
+  it('keeps a value of many `+` in about the room of its text', () => {
+    const bytes = new TextEncoder().encode(`a=${'+'.repeat(1024 ** 2)}`);
+    const before = usedHeap();
+    const fields = [...formBodyFields(formBodyText(bytes))];
+    const kept = usedHeap() - before;
+
+    expect(fields[0]![1]).toHaveLength(1024 ** 2);
+    expect(kept).toBeLessThan(8 * 1024 * 1024);
   });
 });
