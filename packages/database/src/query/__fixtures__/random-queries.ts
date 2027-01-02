@@ -1506,7 +1506,9 @@ export function joinedStatement(seed: number, of: 'joined' | 'merged' | 'grouped
   function paged(form: string): Select {
     const one = alias();
     const { table, to, by } = pick(KEYS);
-    const grouped = ['id', ...['n', by].filter(() => chance(50))];
+    // MySQL finds no row by `in()` of UUIDs whose query reads a group of two columns or more, so such a group has them.
+    const byUuid = chance(40);
+    const grouped = ['id', ...['n', by].filter((name) => (byUuid && name === 'n') || chance(50))];
     const key = (): Expr => columnOf(one, pick(grouped));
     const asked = (): Expr => {
       const from = alias();
@@ -1563,7 +1565,14 @@ export function joinedStatement(seed: number, of: 'joined' | 'merged' | 'grouped
      */
     const listed = (): Expr => {
       const [from, of] = [alias(), alias()];
-      const found: Expr = { is: 'inQuery', of: key(), query: select({ as: of, read: to }, { x: columnOf(of, number()) }) };
+      // Of UUIDs, the query of the list reads the group outside.
+      const found: Expr = byUuid
+        ? {
+            is: 'inQuery',
+            of: columnOf(from, 'u'),
+            query: select({ as: of, read: to }, { x: columnOf(of, 'u') }, { where: [compare(columnOf(of, number()), key())] }),
+          }
+        : { is: 'inQuery', of: key(), query: select({ as: of, read: to }, { x: columnOf(of, number()) }) };
       const made: Expr = {
         is: 'exists',
         query: select(

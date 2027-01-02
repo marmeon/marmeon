@@ -1,10 +1,12 @@
-import { sql as kyselySql } from 'kysely';
+import { CompiledQuery, sql as kyselySql } from 'kysely';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { drivers, freshConnections } from '../__fixtures__/databases.ts';
 import type { Connections, QueryEvent } from '../connections.ts';
 import { authors } from './__fixtures__/authors.ts';
+import { seed } from './__fixtures__/random-run.ts';
 import { databaseOf } from './database.ts';
 import type { TwinTables } from './__fixtures__/twins.ts';
+import { migrated } from './__fixtures__/written.ts';
 import { and, coalesce, exists, not, or, readsOn, selecting, sql } from './builder.ts';
 import { constant } from './constant.ts';
 import { render } from './render.ts';
@@ -266,6 +268,148 @@ describe.each(drivers)('groups and what is computed from many rows, on %s', (dri
         .select((_, fn) => ({ n: fn.count() }));
 
       expect(render(selecting(query as never, 'test'), connections.metadata()).sql).toContain('min(`p`.`user_id`)');
+    });
+  });
+
+  describe('in() of a UUID column whose query reads a group outside', () => {
+    let own: Awaited<ReturnType<typeof migrated>>;
+    let random: any;
+    let sent: CompiledQuery;
+
+    beforeAll(async () => {
+      own = await migrated(driver, 'random', 'groups-uuid');
+      random = databaseOf(own.connections);
+      await seed(random);
+      own.connections.onQuery(({ sql: text, parameters }) => void (sent = CompiledQuery.raw(text, [...parameters])));
+    });
+    afterAll(() => own.close());
+
+    const notes = (alias: string) => random.from({ [alias]: 'random_notes' });
+    /** The UUIDs of the notes below the note with the number of the team. */
+    const below = (id: unknown, more: (y: any) => unknown = (y) => y.id.isNotNull()) =>
+      notes('y')
+        .where(({ y }: any) => and(y.parent_id.eq(id), more(y) as any))
+        .select(({ y }: any) => ({ v: y.u }));
+    /** The notes whose UUID is among them. */
+    const alike = (list: unknown, more: (x: any) => unknown = (x) => x.id.isNotNull()) =>
+      notes('x')
+        .where(({ x }: any) => and(x.u.in(list as any), more(x) as any))
+        .select(({ x }: any) => ({ id: x.id }));
+    const counted = (id: unknown) =>
+      notes('x')
+        .where(({ x }: any) => x.u.in(below(id)))
+        .select((_: any, fn: any) => ({ k: fn.count() }))
+        .asValue();
+
+    /** The numbers of the groups of teams that meet the condition. */
+    async function teams(having: (o: any) => unknown): Promise<number[]> {
+      const rows = await random
+        .from({ o: 'random_teams' })
+        .groupBy(({ o }: any) => [o.id, o.n])
+        .having(({ o }: any) => having(o))
+        .orderBy(({ o }: any) => o.id)
+        .select(({ o }: any) => ({ id: o.id }))
+        .rows();
+
+      return rows.map(({ id }: any) => Number(id));
+    }
+
+    it.each<[string, (o: any) => unknown, number[]]>([
+      ['exists()', (o) => exists(alike(below(o.id))), [1, 2, 4]],
+      ['not(exists())', (o) => not(exists(alike(below(o.id)))), [3, 5]],
+      ['a count', (o) => counted(o.id).gt(2), [1, 2]],
+      [
+        'a list with a group and a having() of its own',
+        (o) =>
+          exists(
+            alike(
+              notes('y')
+                .where(({ y }: any) => y.parent_id.eq(o.id))
+                .groupBy(({ y }: any) => y.u)
+                .having(({ y }: any, fn: any) => and(y.u.isNotNull(), fn.count().lte(o.id)))
+                .select(({ y }: any) => ({ v: y.u })),
+            ),
+          ),
+        [2, 4],
+      ],
+      [
+        'two queries deep',
+        (o) =>
+          exists(
+            notes('w')
+              .where(({ w }: any) => exists(alike(below(o.id), (x) => x.id.eq(w.id))))
+              .select(({ w }: any) => ({ id: w.id })),
+          ),
+        [1, 2, 4],
+      ],
+      [
+        'with values before, in and behind the list',
+        (o) =>
+          exists(
+            notes('x')
+              .where(({ x }: any) => and(x.id.gt(3), x.u.in(below(o.id, (y) => y.m.lt(3))), x.m.lt(2)))
+              .select(({ x }: any) => ({ id: x.id })),
+          ),
+        [1, 2],
+      ],
+    ])('finds the groups by %s', async (_, having, expected) => {
+      expect(await teams(having)).toEqual(expected);
+    });
+
+    it('writes no if() where the query of the list reads no group, or the column holds no UUID', async () => {
+      const conditions = [
+        exists(alike(below(1))),
+        exists(
+          notes('x')
+            .where(({ x }: any) => x.n.in(notes('y').select(({ y }: any) => ({ v: y.n }))))
+            .select(({ x }: any) => ({ id: x.id })),
+        ),
+      ];
+
+      for (const condition of conditions) {
+        await teams(() => condition);
+        expect(sent.sql).not.toContain('if(true');
+      }
+
+      await teams((o) =>
+        exists(
+          notes('x')
+            .where(({ x }: any) =>
+              x.n.in(
+                notes('y')
+                  .where(({ y }: any) => y.parent_id.eq(o.id))
+                  .select(({ y }: any) => ({ v: y.n })),
+              ),
+            )
+            .select(({ x }: any) => ({ id: x.id })),
+        ),
+      );
+      expect(sent.sql).not.toContain('if(true');
+      await random
+        .from({ o: 'random_teams' })
+        .where(({ o }: any) => exists(alike(below(o.id))))
+        .select(({ o }: any) => ({ id: o.id }))
+        .rows();
+      expect(sent.sql).not.toContain('if(true');
+    });
+
+    // `if()` around the `in` instead would read every note for each group.
+    it.runIf(driver === 'mysql')('still reads the notes by the index of their UUID', async () => {
+      const run = async (statement: CompiledQuery) => (await (own.connections.get() as any).executeQuery(statement)).rows;
+
+      await run(CompiledQuery.raw('create index random_notes_u on random_notes (u)'));
+      await run(
+        CompiledQuery.raw(
+          `insert into random_notes (m, u) with recursive k (i) as (select 1 union all select i + 1 from k where i < 900) select 1, concat('00000000-0000-4000-8000-', lpad(i, 12, '0')) from k`,
+        ),
+      );
+      await run(CompiledQuery.raw('analyze table random_notes, random_teams'));
+      await teams((o) => exists(alike(below(o.id))));
+      const plan = await run(CompiledQuery.raw(`explain format=traditional ${sent.sql}`, [...sent.parameters]));
+
+      expect(plan.filter(({ table }: any) => table === 'x')).toEqual([
+        expect.objectContaining({ type: 'ref', key: 'random_notes_u' }),
+      ]);
     });
   });
 

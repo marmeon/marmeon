@@ -11,6 +11,8 @@ import {
 } from '../pagination.ts';
 import { kin, SECRET, type KinTables } from './__fixtures__/kin.ts';
 import { and, coalesce, exists, sql } from './builder.ts';
+import { seed } from './__fixtures__/random-run.ts';
+import { migrated } from './__fixtures__/written.ts';
 import { databaseOf } from './database.ts';
 import { cursorPaginate, paginate } from './pages.ts';
 import { all, countOf, has, related } from './relations.ts';
@@ -551,6 +553,48 @@ describe.each(drivers)('pages, on %s', (driver) => {
         read.map(({ id }) => id),
         direction,
       ).toEqual(expected);
+    }
+  });
+
+  it('orders groups by a count over in() of a UUID column, whose query reads the group', async () => {
+    const own = await migrated(driver, 'random', 'pages-uuid');
+
+    try {
+      const random = databaseOf(own.connections) as any;
+
+      await seed(random);
+      const notes = (alias: string) => random.from({ [alias]: 'random_notes' });
+      const query = random
+        .from({ o: 'random_teams' })
+        .groupBy(({ o }: any) => [o.id, o.n])
+        .select(({ o }: any) => ({
+          id: o.id,
+          v: notes('x')
+            .where(({ x }: any) =>
+              x.u.in(
+                notes('y')
+                  .where(({ y }: any) => y.parent_id.eq(o.id))
+                  .select(({ y }: any) => ({ v: y.u })),
+              ),
+            )
+            .select((_: any, fn: any) => ({ k: fn.count() }))
+            .asValue(),
+        }));
+      const ascending = [3, 5, 4, 1, 2];
+
+      for (const [direction, expected] of [
+        ['asc', ascending],
+        ['desc', ascending.toReversed()],
+      ] as const) {
+        const read = await pages(query, { column: 'v', key: 'id', direction, perPage: 1 });
+
+        expect(
+          read.map(({ id }) => Number(id)),
+          direction,
+        ).toEqual(expected);
+      }
+    } finally {
+      await own.close();
     }
   });
 

@@ -507,6 +507,8 @@ class Rendering {
   #once = false;
   /** What is written belongs to a value or a `having` with an aggregate, of a select that gives a row where it finds none. */
   #rowless = false;
+  /** Above 0 while the query of a list of UUIDs is written a second time: how many selects stand around that `in()`. */
+  #aroundList = 0;
   /** How many selects were written: one inside a part shows by it. */
   #selects = 0;
   #appText = false;
@@ -3033,7 +3035,9 @@ class Rendering {
     const nulled = this.#metadata.driver === 'mysql' && (holdsQuery(of) || (of.kind === 'column' && outers));
     const kept = (piece: Piece): Piece => (nulled ? { ...piece, text: `if(true, ${piece.text}, null)` } : piece);
     let left = kept(written);
-    let inner = this.#oneColumn(query, position);
+    const between = this.#parameters.length;
+    const listed = this.#watched(() => this.#oneColumn(query, position));
+    let inner = listed.written;
     const { quote, instant, limitInList, uuidAsText } = this.#dialect;
     const [type, other] = alike(left.type, inner.piece.type);
 
@@ -3056,6 +3060,18 @@ class Rendering {
 
     // The forms a list looks for, made of what the query gives: it is written once, and the left side stays bare for its index.
     if (uuidAsText && type.class === 'uuid') {
+      // SECURITY: over such a list of UUIDs, MySQL finds no row by the bare `min()` of a group outside that is grouped by two
+      // columns or more. So each `min()` of a group around this `in()` stands in `if()` inside the query of the list, and not the `in`
+      // itself, which would then read its table for each group without the index of the column. Held by groups.test.ts and random-queries.test.ts.
+      if (listed.outers) {
+        const around = this.#aroundList;
+
+        this.#parameters.length = between;
+        this.#aroundList = this.#scopes.length;
+        inner = this.#oneColumn(query, position);
+        this.#aroundList = around;
+      }
+
       const form = `${quote(FORMS)}.${quote('n')}`;
       const forms = `case ${form} when 0 then ${column} when 1 then lower(${column}) else upper(${column}) end`;
       const numbers = `(select 0 as ${quote('n')} union all select 1 union all select 2) as ${quote(FORMS)}`;
@@ -3271,7 +3287,7 @@ class Rendering {
 
       for (const counted of within ? this.#scopes.slice(0, level + 1) : [scope]) counted.leasts++;
 
-      return smallest(text);
+      return level < this.#aroundList ? `if(true, ${smallest(text)}, null)` : smallest(text);
     }
 
     return this.#scopes.slice(level + 1).some((inner) => inner.having) ? `(select ${text})` : text;
