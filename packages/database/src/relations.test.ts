@@ -821,16 +821,17 @@ describe.each(drivers)('relations on %s', (driver) => {
     });
 
     // With `lower_case_table_names=1` the server takes `Z` and `z` for one table, and a sorted column must not become text.
-    it.runIf(driver === 'mysql')('compares the table of an order item without case, that of a selection as written', () => {
+    it.runIf(driver === 'mysql')('takes a table that differs from an own source in case for that source', () => {
       const { sql: compiled } = query((q) =>
         q
           .innerJoin('articles as Z', 'Z.id', 'articles.id')
-          .select(['articles.title', 'z.title as other', sql`(select 1)`.as('one')])
+          .select(['articles.title', 'z.kind as rank', sql`(select 1)`.as('one')])
           .orderBy(sql.ref('z.id')),
       ).compile();
 
       expect(compiled).toContain('over(order by `z`.`id`)');
-      expect(compiled).toContain('coalesce(`z`.`title`) as `other`');
+      expect(compiled).toContain('`z`.`kind` as `rank`');
+      expect(compiled).not.toContain('coalesce(`z`');
     });
 
     it('keeps an own column of a common table expression, named without it, under distinct', async () => {

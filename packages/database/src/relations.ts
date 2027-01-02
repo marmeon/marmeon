@@ -1307,8 +1307,9 @@ function hasUnnamedSource(query: SelectQueryNode): boolean {
 
 /**
  * Whether a column is one of an outer row. A qualified one is unless its table is a source of the select, compared as written, since
- * MySQL may know `USERS` and `users` as two tables; beside a source without a name, only if a select around has a source of that name.
- * One without a table only if a select around has it and none of the own is known to.
+ * MySQL may know `USERS` and `users` as two tables. Where it may also know them as one (a source differs only in case), and beside a
+ * source without a name, it is outer only if a select around has a source of exactly that name. One without a table is outer only if a
+ * select around has it and none of the own is known to.
  */
 function isOuter(
   { ref, column }: NamedColumn,
@@ -1319,8 +1320,9 @@ function isOuter(
 ): boolean {
   if (ref !== undefined) {
     if (own.some((source) => source.ref === ref)) return false;
+    const doubtful = unnamed || own.some((source) => foldIdentifier(source.ref) === foldIdentifier(ref));
 
-    return !unnamed || around.some((query) => knownSources(query, kinds).some((source) => source.ref === ref));
+    return !doubtful || around.some((query) => knownSources(query, kinds).some((source) => source.ref === ref));
   }
 
   const has = (source: KnownSource) => source.columns?.includes(foldIdentifier(column)) === true;
