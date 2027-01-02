@@ -93,6 +93,18 @@ describe('a migration lock lost with a driver error that quotes a secret', () =>
       'error: [marmeon:D22] The migration lock was lost: its database connection ended (connect postgres://app:***@db.internal/shop refused, tenant_ref=[redacted]). The run stops here; look at the database before migrating again.',
     ]);
   });
+
+  it('names the holder of a held lock in full, also on a host whose name reads like a secret', async () => {
+    const migrating = new Migrator(app, {} as Connections);
+    const held = new MigrationLockTimeoutError({ owner: 'auth-token-worker-1:4711', since: undefined });
+
+    vi.spyOn(migrating, 'locked').mockRejectedValue(held);
+    const { printed, input: given } = input({ force: true });
+
+    expect(await new MigrateRollbackCommand(migrating).handle(given)).toBe(1);
+    expect(printed.filter((line) => line.startsWith('error:'))).toEqual([`error: ${held.message}`]);
+    expect(held.message).toContain('(auth-token-worker-1:4711)');
+  });
 });
 
 describe.each(otherDrivers)('the migration lock on %s', (driver) => {

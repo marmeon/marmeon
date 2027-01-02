@@ -95,7 +95,7 @@ export class MigrationLockLostError extends Error {
 const ENDED = /^(.*?its database connection ended \()(.*)(\)\. The run stops here;.*)$/s;
 
 /**
- * `message` of a lost or held lock for a terminal: the driver's text alone goes through `mask`, so a masked value cannot swallow the
+ * `message` of a lost lock for a terminal: the driver's text alone goes through `mask`, so a masked value cannot swallow the
  * advice after it; a message of another form is masked whole. @internal
  */
 export function maskedLockMessage(message: string, mask: (text: string) => string): string {
