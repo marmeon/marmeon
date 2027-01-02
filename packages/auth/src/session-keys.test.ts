@@ -4,10 +4,12 @@ import { APP_GUARD_NAMES, guardNames } from './guard-names.ts';
 import {
   changeSignIn,
   guardsThatActed,
+  noteActed,
   SIGN_IN_FIELDS,
   type AuthSessionKeys,
   type SignInChange,
   type SignInValues,
+  writeAuth,
 } from './session-keys.ts';
 
 const office = guardNames('office');
@@ -62,8 +64,8 @@ const VALUES: { readonly [C in SignInChange]: SignInValues<C> } = {
 
 const CHANGES = Object.keys(VALUES) as SignInChange[];
 
-const apply = <C extends SignInChange>(session: Session, change: C, completes?: boolean) =>
-  changeSignIn(session, change, office, () => VALUES[change], completes);
+const apply = <C extends SignInChange>(session: Session, change: C) =>
+  changeSignIn(session, change, office, () => VALUES[change]);
 
 /** The fields of the former state the table keeps at `change`. */
 const kept = (change: SignInChange) =>
@@ -104,27 +106,49 @@ describe('changeSignIn()', () => {
     expect(FIELDS.filter((field) => field !== 'pending' && SIGN_IN_FIELDS[field][change] !== 'forget')).toEqual([]);
   });
 
-  it('notes the guard as having acted after signedIn', () => {
-    const { session } = filled();
-
-    apply(session, 'signedIn');
-
-    expect([...guardsThatActed(session)]).toEqual(['office']);
-  });
-
-  it('notes nobody when completes is false', () => {
-    const { session } = filled();
-
-    apply(session, 'signedIn', false);
-
-    expect([...guardsThatActed(session)]).toEqual([]);
-  });
-
-  it.each(['held', 'takenBack', 'dated'] as const)('notes nobody after %s', (change) => {
+  it.each(CHANGES)('notes nobody after %s', (change) => {
     const { session } = filled();
 
     apply(session, change);
 
     expect([...guardsThatActed(session)]).toEqual([]);
+  });
+});
+
+describe('writeAuth()', () => {
+  it.each(['confirmedAt', 'twoFactorAt'] as const)('notes the guard as having acted after %s', (key) => {
+    const { session } = filled();
+
+    writeAuth(session, key, 1, office);
+
+    expect([...guardsThatActed(session)]).toEqual(['office']);
+  });
+
+  it('notes nobody after id', () => {
+    const { session } = filled();
+
+    writeAuth(session, 'id', 1, office);
+
+    expect([...guardsThatActed(session)]).toEqual([]);
+  });
+
+  it('notes nobody after twoFactorAt when completes is false', () => {
+    const { session } = filled();
+
+    writeAuth(session, 'twoFactorAt', 1, office, false);
+
+    expect([...guardsThatActed(session)]).toEqual([]);
+  });
+});
+
+describe('noteActed()', () => {
+  it.each(['held', 'takenBack'] as const)('keeps both guards noted after %s of one', (change) => {
+    const { session } = filled();
+
+    noteActed(session, 'web');
+    noteActed(session, 'office');
+    apply(session, change);
+
+    expect([...guardsThatActed(session)]).toEqual(['web', 'office']);
   });
 });

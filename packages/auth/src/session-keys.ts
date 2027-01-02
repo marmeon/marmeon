@@ -140,10 +140,10 @@ export function readAuth(session: Session, key: keyof AuthSessionKeys, names?: P
   return session.get((names?.session ?? AUTH_SESSION_KEYS)[key]);
 }
 
-/** The sign-in keys whose write means a guard completed a sign-in, a password confirmation or a second factor. */
-const COMPLETING = new Set<keyof AuthSessionKeys>(['id', 'confirmedAt', 'twoFactorAt']);
+/** The keys whose write is a completed password confirmation or second factor. Not `id`: a sign-in can still be held or taken back after it. */
+const COMPLETING = new Set<keyof AuthSessionKeys>(['confirmedAt', 'twoFactorAt']);
 
-/** The guards that completed one of those on this request, by session. Only {@link writeAuth} adds to it. */
+/** The guards that completed something on this request, by session. Only {@link noteActed} adds to it. */
 const ACTED = new WeakMap<Session, Set<string>>();
 
 /**
@@ -154,7 +154,20 @@ export function guardsThatActed(session: Session): ReadonlySet<string> {
   return ACTED.get(session) ?? new Set();
 }
 
-/** Writes a sign-in key with the type {@link AuthSessionKeys} names for it; a key that completes something notes the guard as having acted, unless `completes` is false: a restore from the remember-me cookie signs nobody in on this request. */
+/**
+ * Notes that `guard` completed something on this request. For a sign-in, call it only once the sign-in stands: a note is never taken back.
+ */
+export function noteActed(session: Session, guard: string): void {
+  const acted = ACTED.get(session) ?? new Set<string>();
+
+  acted.add(guard);
+  ACTED.set(session, acted);
+}
+
+/**
+ * Writes a sign-in key with the type {@link AuthSessionKeys} names for it. A completed password confirmation or second factor notes the guard
+ * as having acted, unless `completes` is false: a restore from the remember-me cookie proves nothing on this request.
+ */
 export function writeAuth<K extends keyof AuthSessionKeys>(
   session: Session,
   key: K,
@@ -163,25 +176,18 @@ export function writeAuth<K extends keyof AuthSessionKeys>(
   completes = true,
 ): void {
   session.put<string>((names?.session ?? AUTH_SESSION_KEYS)[key], value);
-  if (completes && COMPLETING.has(key)) {
-    const acted = ACTED.get(session) ?? new Set<string>();
-
-    acted.add(names?.name ?? 'web');
-    ACTED.set(session, acted);
-  }
+  if (completes && COMPLETING.has(key)) noteActed(session, names?.name ?? 'web');
 }
 
 /**
  * Applies `change` to the sign-in fields of the guard `names`, as {@link SIGN_IN_FIELDS} says. It forgets before it asks `values`, so at
- * `signedIn` and `held` a value that cannot be computed leaves no sign-in in the session; `session.regenerate()` is the caller's. `completes` is
- * that of {@link writeAuth}.
+ * `signedIn` and `held` a value that cannot be computed leaves no sign-in in the session; `session.regenerate()` is the caller's.
  */
 export function changeSignIn<C extends SignInChange>(
   session: Session,
   change: C,
   names: Pick<GuardNames, 'session' | 'name'>,
   values: () => SignInValues<C>,
-  completes = true,
 ): void {
   const fields = Object.keys(SIGN_IN_FIELDS) as (keyof AuthSessionKeys)[];
 
@@ -193,6 +199,6 @@ export function changeSignIn<C extends SignInChange>(
     const value = given[field];
 
     if ((rule === 'write' || rule === 'write-or-forget') && value !== undefined)
-      writeAuth<keyof AuthSessionKeys>(session, field, value, names, completes);
+      writeAuth<keyof AuthSessionKeys>(session, field, value, names);
   }
 }

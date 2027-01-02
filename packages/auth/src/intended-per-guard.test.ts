@@ -7,8 +7,9 @@ import { PAGE_HEADER, PROTOCOL_VERSION, VALIDATE_HEADER } from '@marmeon/http/pr
 import { createHttpKernel, ServerServiceProvider } from '@marmeon/server';
 import { CsrfProtection, SessionServiceProvider, SessionStore, sessionKey } from '@marmeon/session';
 import { isSessionIdentityKey } from '@marmeon/session/internal';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { defineGuard, type GuardAuth, type GuardTwoFactor } from './define-guard.ts';
+import { SIGN_IN_WHILE } from './auth.ts';
 import { APP_GUARD_NAMES, guardNames } from './guard-names.ts';
 import {
   Auth,
@@ -23,6 +24,7 @@ import {
   type AuthUser,
 } from './index.ts';
 import { twoFactorCode } from './testing.ts';
+import { SignInThrottle } from './sign-in-throttle.ts';
 import { confirmedSecondFactor, twoFactor } from './two-factor/index.ts';
 import { TwoFactor } from './two-factor/two-factor.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
@@ -96,6 +98,55 @@ async function act(
 
     default:
       return { error: 'unknown' };
+  }
+}
+
+/** What became of each sign-in of `signInEnding`. */
+const endings: string[] = [];
+
+/** A sign-in that may be held or taken back, after a password confirmation with `x-confirm`. What became of it. */
+async function signInEnding(auth: Auth, user: AuthUser, ctx: HttpContext): Promise<string> {
+  const { headers } = ctx.request;
+
+  if (headers.has('x-confirm') && !(await auth.checkPassword('secret')).ok) return 'not confirmed';
+  const answers = [true, false];
+
+  try {
+    return headers.get('x-sign-in') === 'while'
+      ? await auth[SIGN_IN_WHILE](user, async () => answers.shift()!)
+      : await auth.signIn(user);
+  } catch (error) {
+    return (error as Error).message;
+  }
+}
+
+class AppEnding extends Controller {
+  static readonly inject = [Auth] as const;
+  readonly #auth: Auth;
+  constructor(auth: Auth) {
+    super();
+    this.#auth = auth;
+  }
+
+  async handle(ctx: HttpContext) {
+    endings.push(await signInEnding(this.#auth, app.rows.get(1)!.user, ctx));
+
+    return this.redirect('/fallback').intended();
+  }
+}
+
+class OfficeEnding extends Controller {
+  static readonly inject = [OfficeAuth] as const;
+  readonly #auth: OfficeAuth;
+  constructor(auth: OfficeAuth) {
+    super();
+    this.#auth = auth;
+  }
+
+  async handle(ctx: HttpContext) {
+    endings.push(await signInEnding(this.#auth as never as Auth, office.rows.get(1)!.user as never, ctx));
+
+    return this.redirect('/fallback').intended();
   }
 }
 
@@ -326,6 +377,9 @@ const routes = openRoutes((Route) => {
   Route.middleware(OfficeGuard.throttle('login')).post('/office/throttled-sign-in', OfficeSignIn);
   Route.middleware(OfficeGuard.guest(OFFICE)).post('/app/under-office-guest', AppSignIn);
   Route.post('/both/sign-in', BothSignIn);
+  // Each stamped for the other guard, so the route's stamp and the guard that signs in disagree.
+  Route.middleware(OfficeGuard.guest(OFFICE)).post('/app/ending', AppEnding);
+  Route.middleware(guest()).post('/office/ending', OfficeEnding);
   Route.post('/app/remember', AppRememberSignIn);
   Route.post('/office/restore-then-sign-in', RestoreThenOfficeSignIn);
   const appOnly = Route.middleware(authenticate());
@@ -566,6 +620,103 @@ async function boot(env: Record<string, string> = {}) {
 
   return { browser };
 }
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  endings.length = 0;
+});
+
+/** The ways a sign-in ends that does not stay: what the second read of the factors does, and how the sign-in is made. */
+const UNDONE = [
+  {
+    sign: 'held by a factor switched on meanwhile',
+    second: (spy: FactorsSpy) => spy.mockResolvedValueOnce(['totp']),
+    signIn: 'app',
+    ending: 'two-factor-required',
+  },
+  {
+    sign: 'taken back by a check that no longer holds',
+    second: (spy: FactorsSpy) => spy.mockResolvedValueOnce([]),
+    signIn: 'while',
+    ending: 'refused',
+  },
+  {
+    sign: 'taken back by a second read that throws',
+    second: (spy: FactorsSpy) => spy.mockRejectedValueOnce(new Error('down')),
+    signIn: 'app',
+    ending: 'down',
+  },
+  {
+    sign: 'taken back because the count of failed sign-ins cannot be cleared',
+    second: (spy: FactorsSpy) => {
+      vi.spyOn(SignInThrottle.prototype, 'clearAccount').mockRejectedValueOnce(new Error('down'));
+
+      return spy.mockResolvedValueOnce([]);
+    },
+    signIn: 'app',
+    ending: 'down',
+  },
+];
+
+type FactorsSpy = ReturnType<typeof spyOnFactors>;
+
+/** The first read of the factors finds none; the caller says what the second one does. */
+const spyOnFactors = () => vi.spyOn(TwoFactorStore.prototype, 'factors').mockResolvedValueOnce([]);
+
+const OTHER = { app: 'office', office: 'app' } as const;
+
+describe('a sign-in that is held or taken back', () => {
+  describe.each(UNDONE)('$sign', ({ sign, second, signIn, ending }) => {
+    it.each(['app', 'office'] as const)(`does not count a sign-in that is ${sign} (%s)`, async (who) => {
+      const other = OTHER[who];
+      const { browser } = await boot();
+      const b = browser();
+
+      await b.visit('/r/app-page');
+      await b.visit('/r/office-page');
+      const factors = spyOnFactors();
+
+      second(factors);
+
+      expect(await b.form('POST', `/${who}/ending`, { 'x-sign-in': signIn })).toBe(`/r/${other}-page`);
+      expect(factors).toHaveBeenCalledTimes(2);
+      expect(endings).toEqual([ending]);
+      expect(await b.wishes()).toEqual({ [who]: `/r/${who}-page`, [other]: undefined });
+    });
+
+    it.each(['app', 'office'] as const)('still counts an earlier confirmation of the same guard (%s)', async (who) => {
+      const other = OTHER[who];
+      const { browser } = await boot();
+      const b = browser();
+
+      expect(await b.send(who, 'login')).toEqual({ ok: true });
+      await b.forget(NAMES[who].session.confirmedAt);
+      await b.visit(`/r/${who}-sudo`);
+      await b.visit(`/r/${other}-page`);
+      const factors = spyOnFactors();
+
+      second(factors);
+
+      expect(await b.form('POST', `/${who}/ending`, { 'x-sign-in': signIn, 'x-confirm': '1' })).toBe(`/r/${who}-sudo`);
+      expect(factors).toHaveBeenCalledTimes(2);
+      expect(endings).toEqual([ending]);
+      expect((await b.wishes())[other]).toBe(`/r/${other}-page`);
+    });
+  });
+
+  it.each(['app', 'office'] as const)('counts a `signIn()` that stands (%s)', async (who) => {
+    const other = OTHER[who];
+    const { browser } = await boot();
+    const b = browser();
+
+    await b.visit('/r/app-page');
+    await b.visit('/r/office-page');
+
+    expect(await b.form('POST', `/${who}/ending`, { 'x-sign-in': 'app' })).toBe(`/r/${who}-page`);
+    expect(endings).toEqual(['signed-in']);
+    expect((await b.wishes())[other]).toBe(`/r/${other}-page`);
+  });
+});
 
 describe('the page a guest wanted, kept per guard', () => {
   it("keeps the package guard's wish under its own key and leaves the app's key unset", async () => {

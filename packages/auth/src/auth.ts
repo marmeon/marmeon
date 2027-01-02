@@ -41,6 +41,7 @@ import { Hasher } from './hashing.ts';
 import { missingMiddleware, RequestGuard } from './guard-stamp.ts';
 import {
   changeSignIn,
+  noteActed,
   PENDING_ENDS_KEY,
   readAuth,
   writeAuth,
@@ -293,8 +294,8 @@ export class Auth {
     writeAuth(this.#session, key, value, this.#guard.names, completes);
   }
 
-  #change<C extends SignInChange>(change: C, values: () => SignInValues<C>, completes = true): void {
-    changeSignIn(this.#session, change, this.#guard.names, values, completes);
+  #change<C extends SignInChange>(change: C, values: () => SignInValues<C>): void {
+    changeSignIn(this.#session, change, this.#guard.names, values);
   }
 
   /** This request knows nobody any more. */
@@ -1188,7 +1189,8 @@ export class Auth {
   /**
    * Signs in. The remember-me token it made, if any (the cookie value), the sign-in's row, and `stand()`, the caller's to await once the
    * sign-in stands: it clears the account's count of password sign-ins (not for a remember-me sign-in) and queues the `SignedIn` event,
-   * dispatched when the request's session is written (a request whose session is not written announces nothing). `resumed`: the row of the remember-me token that signs in, which continues.
+   * dispatched when the request's session is written (a request whose session is not written announces nothing). It also notes the guard as
+   * having acted (not for a remember-me sign-in). `resumed`: the row of the remember-me token that signs in, which continues.
    */
   async #completeSignIn(
     credentials: Credentials,
@@ -1255,19 +1257,15 @@ export class Auth {
     }
 
     this.#forgetUser();
-    this.#change(
-      'signedIn',
-      () => ({
-        throttleKey: randomBytes(16).toString('base64url'),
-        id: idOf(user),
-        password: this.#guard.fingerprints.of(credentials), // what the caller read just now: the rule at `#verified` holds
-        signedInAt: this.#now(),
-        viaRemember: viaRemember ? true : undefined,
-        rememberUntil: viaRemember ? rememberUntil : undefined,
-        signIn,
-      }),
-      !viaRemember,
-    );
+    this.#change('signedIn', () => ({
+      throttleKey: randomBytes(16).toString('base64url'),
+      id: idOf(user),
+      password: this.#guard.fingerprints.of(credentials), // what the caller read just now: the rule at `#verified` holds
+      signedInAt: this.#now(),
+      viaRemember: viaRemember ? true : undefined,
+      rememberUntil: viaRemember ? rememberUntil : undefined,
+      signIn,
+    }));
     this.#verified = credentials;
     this.#user = Promise.resolve(user);
     // Another person may sit at this browser now: pages kept from before the sign-in must not come back.
@@ -1285,6 +1283,8 @@ export class Auth {
         this.#session.afterSave(() =>
           this.#emit(new SignedIn(user, { remember: token !== undefined || viaRemember, via, ip, userAgent }, at)),
         );
+        // Last, so that a sign-in undone because something above threw is not counted.
+        if (!viaRemember) noteActed(this.#session, this.#guard.names.name);
       },
     };
   }
