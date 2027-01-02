@@ -642,9 +642,10 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
         touched.current.set(control, {
           first: placesOf(form).get(control),
           // A controlled `<select>` marks no option as its default: that is unknown, not the first option.
-          defaults: control.matches('select:not(:has(option[selected]))')
-            ? undefined
-            : entriesOf(defaultFormEntries(form), name, ''),
+          defaults:
+            control.matches('select') && !control.querySelector('option[selected]')
+              ? undefined
+              : entriesOf(defaultFormEntries(form), name, ''),
         });
 
       // Between a success and its commit this is still the user's key, not a callback's change: the snapshot takes it over.
