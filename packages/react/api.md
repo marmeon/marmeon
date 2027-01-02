@@ -222,7 +222,7 @@ export type FormProps<N extends string> = {
     onConflict?: (conflict: FormConflict<ActionConflictOf<N>>) => void;
     onError?: (errors: Record<string, string>) => void;
     onFinish?: () => void;
-} & ParamsProp<N> & Omit<FormHTMLAttributes<HTMLFormElement>, 'action' | 'method' | 'children' | 'onSubmit'>;
+} & ParamsProp<N> & Omit<FormHTMLAttributes<HTMLFormElement>, 'action' | 'method' | 'children' | 'onSubmit' | 'onError'>;
 // FormRenderState
 export interface FormRenderState<F, C = unknown> {
     readonly errors: Partial<Record<string, string>>;

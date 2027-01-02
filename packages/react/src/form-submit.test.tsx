@@ -30,8 +30,7 @@ const rejected: unknown[] = [];
 const callbacks = {
   onSuccess: () => log.push('success'),
   onConflict: () => log.push('conflict'),
-  // `unknown`: on `<Form>` the prop also has to take what the DOM's `onError` of a form gets.
-  onError: (errors: unknown) => {
+  onError: (errors: Record<string, string>) => {
     log.push('error');
     rejected.push(errors);
   },
