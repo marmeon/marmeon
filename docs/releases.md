@@ -134,8 +134,15 @@ The promise of a version covers the public API. These are part of it:
 - Other interfaces an app implements itself, such as the drivers of cache, queue and storage: a new required member is a break. An
   extension arrives as an optional member, or as an optional argument a driver may ignore.
 - Interfaces your code is given but does not implement: `Disk`, `Storage`, `Broadcaster`, `HttpKernel`, `Prompt`, `Output`,
-  `CommandInput`, `DevtoolsStore`, `JobContext`, `JobMiddlewareContext`, `GuardDefinition`, `GuardSlot` and `TwoFactorGuardSlot`.
-  A later release may add a member to them. A disk of your own implements `DiskDriver`.
+  `CommandInput`, `DevtoolsStore`, `JobContext`, `JobMiddlewareContext`, `GuardDefinition`, `GuardTwoFactorDefinition`,
+  `GuardPasskeysDefinition`, `GuardAccessTokensDefinition`, `EffectiveGuardSettings`, `GuardSlot` and `TwoFactorGuardSlot`. A later
+  release may add a member to them. A disk of your own implements `DiskDriver`.
+  A later release may also add a member to an object that a service of the framework returns to your code, such as `SignIn` or
+  `PasskeySummary`, or that the framework passes to a callback or a method of yours, such as `QueryEvent` or `MailMessage`. This does
+  not hold for a type your own code builds for the framework, even when the framework returns or passes that type too: what you pass
+  to it, and what a callback or a method of yours returns, such as `SignInRecord` (from a `SignInStore`), `Credentials` (from a
+  `UserProvider`) or `OpenedFile` (from a `DiskDriver`). There a new required member is a break. Where another point of this list
+  fixes a format or a shape, that point decides.
 - A class you extend (`Repository`, `Controller` …) may gain members in a minor release. A member of your subclass
   with the same name may then need another name; the [upgrade guide](../UPGRADING.md) lists each such member with a `Low` line.
 - The names and defaults of environment variables.
