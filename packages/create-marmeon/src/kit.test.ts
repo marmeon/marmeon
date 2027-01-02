@@ -233,7 +233,7 @@ it('the starter kit works: make:auth, migrate, typecheck, lint, build and its te
   // … and clears what hangs on it, a reset link stored meanwhile included; on Postgres it locks sign-ins, then passkeys, first.
   expect(ran('account-deletion', 'AccountDeletion clears what hangs on the account')).toBe(3);
   // The passkey tests ran with the app's database (the software authenticator stands in for the browser), the mails' and the browser code's too.
-  expect(ran('passkeys', 'passkeys')).toBe(24);
+  expect(ran('passkeys', 'passkeys')).toBe(26);
   expect(ran('passkeys', 'the mails about passkeys')).toBe(8);
   expect(ran('passkeys', 'marmeon auth:reset-two-factor and passkeys')).toBe(2);
   expect(ran('passkeys', 'an account with the authenticator app and a passkey')).toBe(1);

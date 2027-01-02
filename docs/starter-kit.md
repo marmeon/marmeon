@@ -236,7 +236,8 @@ pages and listeners that use it, and its entry in the [settings navigation](#the
 
 The login page has a button "Sign in with a passkey" (and the browser's autofill in the e-mail field offers them too), but only after the
 page has loaded and only in a browser that has passkeys: without JavaScript there is the password form alone. A passkey signs in without a
-password and without a second step. On `/settings/passkeys` a user adds a passkey with a name and **their password, for every passkey**, renames it, and removes it. The first passkey
+password and without a second step. On `/settings/passkeys` a user adds a passkey with a name and **their password, for every passkey**, renames it, and removes it. When the password confirmation or the second factor is too old for a change, the page
+changes nothing and shows a button that leads to that step and back. The first passkey
 turns on two-factor authentication: the page shows ten recovery codes once, and from then on a sign-in with the
 password asks for a passkey, a code or a recovery code on `/two-factor-challenge`. A passkey that looks copied is suspended and shown with a form to release it.
 What `Passkeys` decides on the way (the password for every change, the sessions it ends, the suspension) is on the

@@ -212,6 +212,8 @@ export default {
     codes_intro: 'Bewahre diese Codes jetzt sicher auf — sie werden nicht noch einmal angezeigt. Jeder gilt einmal.',
     done: 'Fertig',
     confirm_again: 'Bestätige dein Passwort noch einmal',
+    factor_expired: 'An deinem Konto wurde nichts geändert: Die Bestätigung deines zweiten Faktors ist zu lange her.',
+    confirm_factor_again: 'Bestätige deinen zweiten Faktor noch einmal',
   },
   tokens: {
     title: 'API-Tokens',

@@ -9,7 +9,7 @@ import { createPasskey, passkeysAvailable, postJson } from '@marmeon/auth/passke
 type Props = PageProps<ShowPasskeysController>;
 
 /** What went wrong, and where it is shown: `target` names the form of a row, without one the message sits with the form that adds a passkey. */
-type Problem = { field?: string; message: string; sudo?: boolean; target?: { form: 'release' | 'remove'; id: number } };
+type Problem = { field?: string; message: string; sudo?: boolean; factor?: boolean; target?: { form: 'release' | 'remove'; id: number } };
 
 // The page works with JavaScript only: a passkey is made by the browser's API, and every answer is JSON. The forms still say they post, so a
 // field that holds a password never goes into an address when the script is not there.
@@ -32,8 +32,12 @@ export default function Passkeys({ passkeys, lastFactor, firstFactor, verified }
   useEffect(() => setSupported(passkeysAvailable()), []);
 
   // Sudo mode ran out (423): the page asks for the password again, nothing is retried by itself.
-  const fail = (result: { status: number; data: Record<string, any> }, target?: Problem['target']) =>
+  const fail = (result: { status: number; data: Record<string, any> }, target?: Problem['target']) => {
+    // The second factor was proven too long ago: no field is wrong, so the message is with the button that leads to the proof.
+    if (result.status === 403 && result.data.error === 'two_factor_unverified')
+      return setError({ message: t('passkeys.factor_expired'), factor: true });
     setError({ field: result.data.field, message: typeof result.data.error === 'string' ? result.data.error : t('passkeys.register_failed'), sudo: result.status === 423, ...(target ? { target } : {}) });
+  };
 
   async function add() {
     setWorking(true);
@@ -72,12 +76,14 @@ export default function Passkeys({ passkeys, lastFactor, firstFactor, verified }
   }
 
   async function release(id: number, confirmation: string) {
+    setError(null);
     const done = await postJson(route('auth.passkeys.release', { passkey: id }), { password: confirmation });
     if (done.ok) window.location.reload();
     else fail(done, { form: 'release', id });
   }
 
   async function remove(id: number, confirmation: string) {
+    setError(null);
     const done = await postJson(route('auth.passkeys.destroy', { passkey: id }), { password: confirmation });
     if (done.ok) window.location.reload();
     else fail(done, { form: 'remove', id });
@@ -129,6 +135,15 @@ export default function Passkeys({ passkeys, lastFactor, firstFactor, verified }
           {/* The page itself asks for the password again (its route is behind sudo mode) and comes back here. */}
           <button type="button" className="button-secondary" data-size="small" onClick={() => window.location.reload()}>
             {t('passkeys.confirm_again')}
+          </button>
+        </div>
+      )}
+      {error?.factor && (
+        <div role="alert" className="notice" data-kind="error">
+          <p>{error.message}</p>
+          {/* A reload is a visit, so the factor's page comes back here. A link to it would not: the refused request dropped the page to return to. */}
+          <button type="button" className="button-secondary" data-size="small" autoFocus onClick={() => window.location.reload()}>
+            {t('passkeys.confirm_factor_again')}
           </button>
         </div>
       )}
@@ -281,7 +296,7 @@ export default function Passkeys({ passkeys, lastFactor, firstFactor, verified }
                 />
                 {error?.field === 'password' && !error.target && <small role="alert"> {error.message}</small>}
               </div>
-              {error && error.field !== 'password' && !error.target && <p role="alert">{error.message}</p>}
+              {error && !error.factor && error.field !== 'password' && !error.target && <p role="alert">{error.message}</p>}
               <button type="submit" className="button" disabled={working || password === ''}>
                 {working ? t('passkeys.working') : t('passkeys.add')}
               </button>
