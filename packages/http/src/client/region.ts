@@ -316,8 +316,8 @@ export class Region {
       const values: Record<string, unknown> = { ...(current ? pageQueryOf(current) : {}) };
 
       for (const [key, value] of Object.entries(query)) {
+        // Left out, the field is its default again — also where the island's query named that default.
         if (value !== undefined) values[key] = value;
-        else if (current?.queryDefaults && Object.hasOwn(current.queryDefaults, key)) values[key] = current.queryDefaults[key];
         else delete values[key];
       }
 

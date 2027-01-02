@@ -201,7 +201,7 @@ type RouteLinkProps<N extends string> = LinkOptions &
     route: CheckPageRouteName<N>;
     /**
      * The query, typed by the route's query schema — a wrong key or value is a compile error. For the page on
-     * screen, fields that are just its defaults are left out of the URL.
+     * screen, fields that are just its defaults are left out of the URL, except a data table's sort that the URL names.
      */
     query?: QueryParams<N>;
     /**

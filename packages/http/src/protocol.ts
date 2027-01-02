@@ -109,7 +109,7 @@ export interface PageObject {
   matchPropsOn?: string[];
   /**
    * The page's query, parsed by its request's `query` schema — only the fields the URL set validly, without
-   * defaults (the canonical query). The browser never parses a URL itself: `useQueryState` reads this. Absent for a
+   * defaults (the canonical query; a data table's sort stays when the URL names the default). The browser never parses a URL itself: `useQueryState` reads this. Absent for a
    * route without a query schema.
    */
   query?: Record<string, unknown>;

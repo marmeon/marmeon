@@ -73,7 +73,7 @@ The rules of every query schema hold here as well, and the [requests](requests.m
   `reload({ data: { tag: ['work', 'home'] } })` asks for `?tag=work&tag=home`.
 - **The browser never parses a URL.** The page carries the query as the server parsed it, without its defaults, and the defaults
   beside it. `<Pagination>`, `<Link query>` and `useQueryState()` build their URLs from these, and leave the defaults out:
-  `?page=1` is no page's URL.
+  `?page=1` is no page's URL. One exception: a [data table](tables.md#sorting-and-pages)'s sort stays when the URL names it.
 
 A [data table](tables.md#the-url-is-strict) is stricter on purpose: an unknown sort or filter there answers 400.
 

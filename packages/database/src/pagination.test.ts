@@ -8,6 +8,7 @@ import { rules as r } from '@marmeon/validation';
 import { testEncrypter } from './__fixtures__/encrypter.ts';
 import { workspaceTempDir } from '../../../scripts/test/temp-dir.js';
 import { migratorConnection } from './migrator-connection.ts';
+import { keysetPage, ownOrderContext, type KeysetItem } from './pagination.ts';
 import {
   cursorPaginate,
   InvalidCursorError,
@@ -559,5 +560,186 @@ describe.each(drivers)('a page ordered by a secret column on %s', (driver) => {
 describe('the page of a request', () => {
   it("comes from the route's parsed query alone — pageQuery() in its schema, paginate(ctx.query); nothing reads the search params", async () => {
     expect(Object.keys(await import('./index.ts'))).not.toContain('paginationFrom');
+  });
+});
+
+describe.each(drivers)('pages by keyset along an order of its own on %s', (driver) => {
+  interface Tables {
+    items: { id: number; rank: number | null; label: string | null };
+    events: { id: number; happened: string; serial: string };
+  }
+  let connections: Connections;
+  let close: () => Promise<void>;
+  let db: Kysely<Tables>;
+  const encrypter = testEncrypter();
+  const directions = ['asc', 'desc'] as const;
+  const places = ['first', 'last'] as const;
+
+  beforeAll(async () => {
+    ({ connections, close } = await freshConnections(driver, { managed: false }));
+    const schema = migratorConnection(connections).schema;
+
+    await schema
+      .createTable('items')
+      .addColumn('id', 'integer', (c) => c.primaryKey())
+      .addColumn('rank', 'integer')
+      .addColumn('label', 'varchar(20)')
+      .execute();
+    await schema
+      .createTable('events')
+      .addColumn('id', 'integer', (c) => c.primaryKey())
+      .addColumn('happened', driver === 'pgsql' ? sql`timestamptz(6)` : driver === 'mysql' ? sql`datetime(6)` : sql`text`)
+      .addColumn('serial', 'bigint')
+      .execute();
+    db = connections.get<Tables>();
+    const ranks = [2, null, 1, 2, null, 3, 1, 2, null];
+    const labels = ['b', 'a', null, null, 'c', 'a', 'a', 'b', null];
+
+    await db
+      .insertInto('items')
+      .values(ranks.map((rank, index) => ({ id: index + 1, rank, label: labels[index]! })))
+      .execute();
+    // Microseconds and integers above 2^53 that a number or a Date cannot tell apart.
+    await db
+      .insertInto('events')
+      .values(
+        [3, 1, 5, 2, 4, 6].map((step, index) => ({
+          id: index + 1,
+          happened: `2026-03-01 10:00:00.00000${step}`,
+          serial: `900719925474099${step}`,
+        })),
+      )
+      .execute();
+  }, 60_000);
+  afterAll(() => close());
+
+  async function walk<O extends Record<string, unknown> & { id: number }>(
+    query: Parameters<typeof keysetPage<Tables, keyof Tables, O>>[0],
+    order: readonly KeysetItem[],
+    rows: number,
+  ): Promise<number[]> {
+    const context = ownOrderContext(
+      'items',
+      order.map((item) => ({ ...item, label: item.name })),
+    );
+    const seen: number[] = [];
+    let cursor: string | null = null;
+
+    do {
+      const page: { data: O[]; meta: { nextCursor: string | null } } = await keysetPage(query, order, {
+        cursor,
+        perPage: 1,
+        encrypter,
+        context,
+        name: 'items',
+      });
+
+      seen.push(...page.data.map((row) => row.id));
+      cursor = page.meta.nextCursor;
+      expect(seen.length, 'paging never ends').toBeLessThanOrEqual(rows);
+    } while (cursor);
+
+    return seen;
+  }
+
+  it('orders by items of opposite directions, NULLs first or last in each', async () => {
+    for (const direction of directions) {
+      for (const rankNulls of places) {
+        for (const labelNulls of places) {
+          const other = direction === 'asc' ? 'desc' : 'asc';
+          const order: KeysetItem[] = [
+            { name: 'rank', direction, nulls: rankNulls },
+            { name: 'label', direction: other, nulls: labelNulls },
+            { name: 'id', direction: 'asc', nulls: 'last' },
+          ];
+          const whole = await db
+            .selectFrom('items')
+            .select('id')
+            .orderBy('rank', (o) => (rankNulls === 'first' ? o[direction]().nullsFirst() : o[direction]().nullsLast()))
+            .orderBy('label', (o) => (labelNulls === 'first' ? o[other]().nullsFirst() : o[other]().nullsLast()))
+            .orderBy('id')
+            .execute();
+
+          expect(
+            await walk(db.selectFrom('items').select(['id', 'rank', 'label']), order, 9),
+            `${direction} ${rankNulls} ${labelNulls}`,
+          ).toEqual(whole.map((row) => row.id));
+        }
+      }
+    }
+  });
+
+  // SQLite keeps the native value: a cast there loses digits of a real.
+  it.runIf(driver !== 'sqlite')('goes on from a position held as text, without losing digits', async () => {
+    const asText = (column: 'happened' | 'serial') =>
+      sql<string>`cast(${sql.ref(column)} as ${sql.raw(driver === 'mysql' ? 'char' : 'text')})`;
+
+    for (const column of ['happened', 'serial'] as const) {
+      for (const direction of directions) {
+        const query = db.selectFrom('events').select(['id', asText(column).as('position')]);
+        const order: KeysetItem[] = [
+          { name: column, direction, nulls: 'last', held: 'position' },
+          { name: 'id', direction, nulls: 'last' },
+        ];
+        const ascending = [2, 4, 1, 5, 3, 6];
+
+        expect(await walk(query, order, 6), `${column} ${direction}`).toEqual(
+          direction === 'asc' ? ascending : ascending.toReversed(),
+        );
+      }
+    }
+  });
+
+  it('takes a cursor of its own order and name only', async () => {
+    const order: KeysetItem[] = [
+      { name: 'rank', direction: 'asc', nulls: 'last' },
+      { name: 'id', direction: 'asc', nulls: 'last' },
+    ];
+    const labelled = order.map((item) => ({ ...item, label: item.name }));
+    const context = ownOrderContext('items', labelled);
+    const query = db.selectFrom('items').select(['id', 'rank']);
+    const page = (cursor: string | null, under: string) =>
+      keysetPage(query, order, { cursor, perPage: 1, encrypter, context: under, name: 'items' });
+    const own = (await page(null, context)).meta.nextCursor!;
+
+    expect((await page(own, context)).data).toHaveLength(1);
+    const others = [
+      ownOrderContext('other', labelled),
+      ownOrderContext('items', [{ ...labelled[0]!, direction: 'desc' }, labelled[1]!]),
+      ownOrderContext('items', [{ ...labelled[0]!, nulls: 'first' }, labelled[1]!]),
+      ownOrderContext('items', [{ ...labelled[0]!, label: 'label' }, labelled[1]!]),
+    ];
+
+    for (const other of others) await expect(page(own, other), other).rejects.toBeInstanceOf(InvalidCursorError);
+    const plain = await cursorPaginate(query, { column: 'rank', perPage: 1, encrypter, name: 'items' });
+
+    await expect(page(plain.meta.nextCursor, context)).rejects.toBeInstanceOf(InvalidCursorError);
+    await expect(
+      cursorPaginate(query, { column: 'rank', perPage: 1, encrypter, name: 'items', cursor: own }),
+    ).rejects.toBeInstanceOf(InvalidCursorError);
+  });
+
+  it('refuses to go on from a position that does not move', async () => {
+    const order: KeysetItem[] = [{ name: 'id', direction: 'asc', nulls: 'last', held: 'position' }];
+    const context = ownOrderContext('items', [{ label: 'id', direction: 'asc', nulls: 'last' }]);
+    const query = db.selectFrom('items').select(['id', sql<number>`0`.as('position')]);
+    const page = (cursor: string | null) => keysetPage(query, order, { cursor, perPage: 2, encrypter, context, name: 'items' });
+    const first = await page(null);
+
+    await expect(page(first.meta.nextCursor)).rejects.toThrow(
+      '"items": paging does not move, the position after the rows read is the one they were read from. Order by columns that hold the same value on every run.',
+    );
+  });
+
+  it('builds a context no label or name can be read into another', () => {
+    const item = { direction: 'asc', nulls: 'last' } as const;
+
+    expect(ownOrderContext('a:own:b', [{ ...item, label: 'x' }])).toBe('marmeon:cursor@a%3Aown%3Ab:own:asc:last:x');
+    expect(ownOrderContext('t', [{ ...item, label: 'x,asc:last:y' }])).not.toBe(
+      ownOrderContext('t', [
+        { ...item, label: 'x' },
+        { ...item, label: 'y' },
+      ]),
+    );
   });
 });

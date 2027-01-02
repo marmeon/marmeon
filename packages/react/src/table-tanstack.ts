@@ -33,7 +33,8 @@ const apply = <S>(updater: Updater<S>, current: S): S =>
 /**
  * The options of TanStack's `useTable` for a `useTable` table: its rows (by key), columns, and the state the server owns — sorting,
  * pagination — plus the entry's selection, each with the handler that sends it back. Manual sorting, filtering and pagination: TanStack
- * never sorts or pages rows itself (it sees one page). One column sorts at a time, and a sort is never removed (the table has a default).
+ * never sorts or pages rows itself (it sees one page). One column sorts at a time, and a sort is never removed: the table has a default,
+ * and one in its base query's own order has no sort to remove.
  */
 export function toTanStack<F extends TableFeatures, T extends AnyTableData>(
   table: Table<T>,

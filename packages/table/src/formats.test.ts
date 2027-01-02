@@ -3,7 +3,7 @@ import { Encrypter } from '@marmeon/encryption';
 import { readdirSync, readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readCsv } from './csv-read.ts';
-import { drivers, endpoint, LedgerTable, tableApp, type TableTestApp, type TestDriver } from './__fixtures__/app.ts';
+import { drivers, endpoint, LedgerTable, ORDERED, tableApp, type TableTestApp, type TestDriver } from './__fixtures__/app.ts';
 
 // The cases on MySQL run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
 
@@ -127,7 +127,11 @@ describe.each(drivers)('frozen formats of the table package on %s', (driver) => 
   it('opens every cursor fixture: the context it is sealed under and the payload of the feed table', async () => {
     open = await tableApp(driver);
     const directory = new URL('./__fixtures__/formats/cursor/', import.meta.url);
-    const names = readdirSync(directory).filter((name) => name.endsWith('.json'));
+    const files = readdirSync(directory).filter((name) => name.endsWith('.json'));
+    const names = files.filter((name) => /^v\d+\.json$/.test(name));
+
+    // The others are of a base query's own order, opened below: nothing in the directory goes unchecked.
+    expect(files.filter((name) => !names.includes(name)).every((name) => /^v\d+-own-order\.json$/.test(name))).toBe(true);
 
     expect(names).toEqual(expect.arrayContaining(['v1.json']));
     for (const name of names) {
@@ -157,6 +161,47 @@ describe.each(drivers)('frozen formats of the table package on %s', (driver) => 
 
       expect(
         second.feed.rows.map((row) => row.name),
+        name,
+      ).toEqual(['Edsger', 'Alan']);
+    }
+  });
+
+  it("opens every cursor fixture of a base query's own order", async () => {
+    open = await tableApp(driver);
+    const directory = new URL('./__fixtures__/formats/cursor/', import.meta.url);
+    const names = readdirSync(directory).filter((name) => /^v\d+-own-order\.json$/.test(name));
+    const { name: table } = ORDERED.seenDescLast.cursor.definition;
+    // The position is the column's value as the database casts it to text; SQLite keeps the text it stores.
+    const written = {
+      sqlite: '["2026-10-01 10:00:00",1]',
+      pgsql: '["2026-10-01 10:00:00+00",1]',
+      mysql: '["2026-10-01 10:00:00.000",1]',
+    }[driver];
+
+    expect(names).toEqual(expect.arrayContaining(['v1-own-order.json']));
+    for (const name of names) {
+      const fixture = JSON.parse(readFileSync(new URL(name, directory), 'utf8')) as { context: string; payload: string };
+      const sealed = {
+        encrypt: async (plaintext: string, context: string) => `${context}|${plaintext}`,
+        decrypt: async (_cursor: string, context: string) => {
+          if (context !== fixture.context) throw new Error('The payload is invalid.');
+
+          return fixture.payload;
+        },
+      };
+
+      open.application.container.instance(Encrypter, sealed as unknown as Encrypter);
+      const first = (await (await open.request(`/teams/1/${table}`, { user: ADA })).json()) as {
+        table: { page: { nextCursor: string } };
+      };
+
+      expect(first.table.page.nextCursor, name).toBe(`${fixture.context}|${written}`);
+      const second = (await (await open.request(`/teams/1/${table}?cursor=sealed`, { user: ADA })).json()) as {
+        table: { rows: { name: string }[] };
+      };
+
+      expect(
+        second.table.rows.map((row) => row.name),
         name,
       ).toEqual(['Edsger', 'Alan']);
     }

@@ -44,6 +44,9 @@ const ALL: Row[] = [
   { id: 3, name: 'Alan', joined: '2026-03-01' },
 ];
 
+/** Whether the table's base query has an order of its own (`ownOrder` in the props). */
+let ownOrder = false;
+
 /** The table's props as the server resolves them for a query. */
 function members(query: URLSearchParams, rows = live): Members {
   const sort = query.get('sort') ?? 'name';
@@ -58,6 +61,7 @@ function members(query: URLSearchParams, rows = live): Members {
   return {
     name: 'members',
     key: 'id',
+    ...(ownOrder ? { ownOrder: true as const } : {}),
     columns: [
       { name: 'name', label: null, sortable: true, searchable: true, sort: column === 'name' ? direction : null },
       { name: 'joined', label: null, sortable: true, searchable: false, sort: column === 'joined' ? direction : null },
@@ -332,6 +336,57 @@ describe('the headless table on the client core alone', () => {
 
     expect(table.sortUrl('name', app.navigator.page)).toBe('/members?sort=-name');
     expect(table.sortUrl('joined', app.navigator.page)).toBe('/members?sort=joined');
+  });
+
+  it('writes the default sort into the URL when the table has an order of its own without ?sort=', async () => {
+    ownOrder = true;
+    try {
+      const own = app.table();
+      const props = own.data;
+      const unsorted = { ...props, ownOrder: true as const, columns: props.columns.map((entry) => ({ ...entry, sort: null })) };
+
+      expect(new TableController(app.navigator, unsorted).sortUrl('name', app.navigator.page)).toBe('/members?sort=name');
+      expect(new TableController(app.navigator, { ...unsorted, ownOrder: undefined }).sortUrl('name', app.navigator.page)).toBe(
+        '/members',
+      );
+      new TableController(app.navigator, unsorted).sort('name');
+      await settle();
+      expect(requests.at(-1)!.url).toBe('/members?sort=name');
+      new TableController(app.navigator, app.navigator.page.props.members as Members).filter('locale', 'de');
+      await settle();
+      expect(requests.at(-1)!.url).toBe('/members?sort=name&filter%5Blocale%5D=de');
+      new TableController(app.navigator, app.navigator.page.props.members as Members).goTo(2);
+      await settle();
+      expect(requests.at(-1)!.url).toBe('/members?sort=name&page=2&filter%5Blocale%5D=de');
+    } finally {
+      ownOrder = false;
+    }
+  });
+
+  it('keeps the sort a visit still under way asked for when a filter follows at once', async () => {
+    ownOrder = true;
+    try {
+      history.replaceState(null, '', '/members');
+      const table = app.table();
+      const own = { ...table.data, ownOrder: true as const, state: { sort: 'name' } };
+      const controller = new TableController(app.navigator, own);
+
+      controller.sort('joined');
+      controller.filter('locale', 'de');
+      await settle();
+      expect(requests.at(-1)!.url).toBe('/members?sort=joined&filter%5Blocale%5D=de');
+    } finally {
+      ownOrder = false;
+    }
+  });
+
+  it("keeps the other table's chosen default sort in a sort link", () => {
+    const data = app.table().data;
+    const other = { ...data, ownOrder: true as const, query: { ...data.query, sort: 'b_sort', page: 'b_page' } };
+    const unsorted = { ...other, columns: other.columns.map((entry) => ({ ...entry, sort: null })) };
+    const page = { url: '/members?a_sort=name', query: { a_sort: 'name' }, queryDefaults: { a_sort: 'name', b_sort: 'name' } };
+
+    expect(new TableController(app.navigator, unsorted).sortUrl('name', page)).toBe('/members?a_sort=name&b_sort=name');
   });
 
   it('selects rows in the slot of the page’s history entry — a sort is another entry, which starts with nothing selected', async () => {

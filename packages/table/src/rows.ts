@@ -1,14 +1,28 @@
 import type { Gate, PolicyClass } from '@marmeon/auth';
-import { sql, type Connection, type SelectQuery } from '@marmeon/database';
+import {
+  cursorPaginate,
+  sql,
+  type Connection,
+  type CursorEncrypter,
+  type CursorPaginated,
+  type SelectQuery,
+} from '@marmeon/database';
 import {
   driverOf,
   groupWhere,
+  keysetPage,
   leaveOutSelections,
+  orderOf,
+  ownOrderContext,
   partNamesOf,
   rowBoundsOf,
   selectedExpression,
+  selectedReads,
   selectionsOf,
   unknownDriver,
+  type KeysetItem,
+  type QueryOrder,
+  type QueryOrderItem,
 } from '@marmeon/database/internal';
 import type { Translator } from '@marmeon/core';
 import { HttpError, type ClassResolver, type HttpContext } from '@marmeon/router';
@@ -49,13 +63,14 @@ interface ResolvedOptions {
   readonly allowed: ReadonlySet<string>;
 }
 
-/** What `DataTables` reads of the schema's metadata: the relations, the columns (without the secret ones) and the primary key of each table. */
+/** What `DataTables` reads of the schema's metadata: the relations, the columns (without the secret ones), their types and the primary key of each table. */
 export interface RelationMetadata {
   readonly fresh: boolean;
   readonly relations: {
     get(table: string): ReadonlyMap<string, { readonly table: string; readonly localKey: string }> | undefined;
   };
   readonly columns: { get(table: string): readonly string[] | undefined };
+  readonly types: { get(table: string): ReadonlyMap<string, string> | undefined };
   readonly primaryKeys: { get(table: string): readonly string[] | undefined };
 }
 
@@ -63,6 +78,25 @@ export interface RelationMetadata {
 interface ColumnRead {
   readonly table: string | undefined;
   readonly column: string;
+}
+
+/** One item of the base query's own order, as a keyset holds it. */
+interface HeldItem {
+  /** What names the item in a cursor's context. */
+  readonly label: string;
+  readonly value: NonNullable<QueryOrderItem['value']>;
+  /** The position is read as text, so that no digit of it is lost on the way through a number or a `Date`. */
+  readonly text: boolean;
+  readonly direction: 'asc' | 'desc';
+  readonly nulls: 'first' | 'last';
+}
+
+/** The base query's own `orderBy()`, where it applies to the request. */
+interface OwnOrder {
+  /** The direction the key breaks ties in. */
+  readonly last: 'asc' | 'desc';
+  /** The items before the key; `undefined` when a cursor cannot hold one of them. */
+  readonly held: readonly HeldItem[] | undefined;
 }
 
 /**
@@ -287,7 +321,7 @@ class TableView {
   /** The row with this (parsed) key in the base query — no filter state. */
   async rowWithKey(key: string | number): Promise<SelectQuery<any, any, Row>> {
     const { definition } = this.#scope;
-    const query = await narrowableQuery(this.#scope, this.columns);
+    const query = await narrowableQuery(this.#scope, this);
 
     return project(definition, query, this.columns).where(definition.key, '=', key).limit(1);
   }
@@ -295,7 +329,7 @@ class TableView {
   /** The rows with these (parsed) keys in the base query — no filter state. */
   async rowsWithKeys(keys: readonly (string | number)[]): Promise<SelectQuery<any, any, Row>> {
     const { definition } = this.#scope;
-    const query = await narrowableQuery(this.#scope, this.columns);
+    const query = await narrowableQuery(this.#scope, this);
 
     return project(definition, query, this.columns).where(definition.key, 'in', keys);
   }
@@ -316,6 +350,8 @@ class MatchingRows {
   readonly state: TableState;
   readonly #scope: Scope;
   readonly #view: TableView;
+  #base: Promise<SelectQuery<any, any, any>> | undefined;
+  #own: Promise<OwnOrder | undefined> | undefined;
 
   constructor(scope: Scope, view: TableView, state: TableState) {
     this.#scope = scope;
@@ -324,13 +360,14 @@ class MatchingRows {
   }
 
   /**
-   * Filtered and projected to these columns (the page's by default), in no order. The sort column is selected too when `names` lacks
-   * it: a keyset needs it. A name the request may not see throws.
+   * Filtered and projected to these columns (the page's by default). The sort column is selected too when `names` lacks it: a
+   * keyset needs it. A name the request may not see throws. The base query's order is gone unless it chooses the rows
+   * (`withoutOrder()`) or `asWritten` asks for it; a value it names then stays selected, beside the columns.
    *
    * A limit of the base query is still in this query, and a caller's `limit()` would replace it: this one is for a caller that
    * wraps it, `inOrder()` for one that limits.
    */
-  async rows(names?: readonly string[]): Promise<SelectQuery<any, any, Row>> {
+  async rows(names?: readonly string[], asWritten = false): Promise<SelectQuery<any, any, Row>> {
     const { definition } = this.#scope;
     let used = this.#view.columns;
 
@@ -348,12 +385,121 @@ class MatchingRows {
       });
     }
 
-    return project(definition, await filteredQuery(this.#scope, this.state, this.#view, used), used);
+    const read = await this.#read();
+    const query = asWritten ? read : withoutOrder(read);
+    // An order that stays names values the query selects, so they stay selected.
+    const ordering = new Set(orderOf(query)?.items.flatMap((item) => (item.selected ? [item.name!] : [])));
+    const base = leaveOut(definition, query, used, ordering);
+
+    return project(definition, await filteredQuery(this.#scope, this.state, this.#view, base), used);
   }
 
-  /** `rows()` in the state's order, then the key. */
+  /** Whether the base query's own order is the table's for this request, while the URL names no sort. */
+  async ownOrder(): Promise<boolean> {
+    const own = await this.#ownOrder();
+
+    // A cursor table has one order for all its paths, so there it has to be one a cursor can hold.
+    return own !== undefined && (!this.#scope.definition.cursor || own.held !== undefined);
+  }
+
+  /** The column the rows are sorted by; `undefined` in the base query's own order. */
+  async sort(): Promise<TableState['sort']> {
+    return !this.state.sorted && (await this.ownOrder()) ? undefined : this.state.sort;
+  }
+
+  /** `rows()` in the table's order, then the key. */
   async inOrder(): Promise<SelectQuery<any, any, Row>> {
-    return ordered(this.#scope.definition, await this.rows(), this.state, driverOf(this.#scope.services.db));
+    const own = !this.state.sorted && (await this.ownOrder()) ? await this.#ownOrder() : undefined;
+    const { db } = this.#scope.services;
+
+    const rows = await this.rows(undefined, own !== undefined);
+    const shown = [...new Set([...this.#view.columns.map(([alias]) => alias), keyNameOf(this.#scope.definition)])];
+
+    return ordered(this.#scope.definition, db, rows, own ? { last: own.last } : { sort: this.state.sort, shown });
+  }
+
+  /**
+   * The keyset a cursor page and a file read: the base query's own order, or else the sort and the key. `exported` is the query
+   * its rows come from, for a count.
+   */
+  async pages(names?: readonly string[]): Promise<{
+    readonly exported: SelectQuery<any, any, Row>;
+    readonly sort: TableState['sort'];
+    read(options: {
+      cursor: string | null | undefined;
+      perPage: number;
+      encrypter: CursorEncrypter;
+      name: string;
+    }): Promise<CursorPaginated<Row>>;
+  }> {
+    const { definition, services } = this.#scope;
+    const { db } = services;
+    const keyName = keyNameOf(definition);
+    const own = !this.state.sorted && (await this.ownOrder()) ? await this.#ownOrder() : undefined;
+    const held = own?.held;
+    const rows = await this.rows(names);
+    const used = new Set([...(names ?? this.#view.columns.map(([alias]) => alias)), keyName]);
+
+    if (own === undefined || held === undefined) {
+      const { sort } = this.state;
+      const inner = db.selectFrom(rows.as('table_rows'));
+      // An order that stayed may hold values of its own, which are no part of a row.
+      const paged = (
+        orderOf(rows) === undefined ? inner.selectAll() : inner.select([...new Set([...used, ...(sort ? [sort.column] : [])])])
+      ) as SelectQuery<any, any, Row>;
+
+      return {
+        exported: rows,
+        sort,
+        read: ({ cursor, perPage, encrypter, name }) =>
+          cursorPaginate(paged, {
+            column: sort?.column ?? keyName,
+            key: keyName,
+            cursor,
+            perPage,
+            direction: sort?.direction ?? 'asc',
+            encrypter,
+            name,
+          }),
+      };
+    }
+
+    // Each item is selected under a name of its own, so that the keyset orders by, compares and reads exactly that value.
+    const inner = rows.select(held.map((item, at) => sql`${item.value}`.as(`__marmeon_o${at}`))) as SelectQuery<any, any, Row>;
+    const text = textType(driverOf(db));
+    const paged = db.selectFrom(inner.as('table_rows')).select([
+      ...used,
+      ...held.map((item, at) => {
+        const column = sql.ref(`__marmeon_o${at}`);
+
+        return (item.text ? sql`cast(${column} as ${text})` : column).as(`__marmeon_c${at}`);
+      }),
+    ]) as SelectQuery<any, any, Row>;
+    const key = { label: keyName, direction: own.last, nulls: 'last' } as const;
+    const order: KeysetItem[] = [
+      ...held.map(({ direction, nulls }, at) => ({
+        name: `__marmeon_o${at}`,
+        held: `__marmeon_c${at}`,
+        direction,
+        nulls,
+      })),
+      { name: keyName, direction: key.direction, nulls: key.nulls },
+    ];
+
+    return {
+      exported: inner,
+      sort: undefined,
+      read: ({ cursor, perPage, encrypter, name }) =>
+        keysetPage(paged, order, { cursor, perPage, encrypter, context: ownOrderContext(name, [...held, key]), name }),
+    };
+  }
+
+  #read(): Promise<SelectQuery<any, any, any>> {
+    return (this.#base ??= readBase(this.#scope));
+  }
+
+  #ownOrder(): Promise<OwnOrder | undefined> {
+    return (this.#own ??= this.#read().then((query) => ownOrderOf(this.#scope, this.#view, query)));
   }
 }
 
@@ -361,8 +507,8 @@ export type { MatchingRows, OpenTable, TableView };
 
 // --- the query ------------------------------------------------------------------------------------------------------------
 
-/** The base query — without the values it selects for a column this request may not see (`withCount(…)` of a hidden column) or does not use. */
-async function baseQuery({ services, definition, ctx }: Scope, used: Columns): Promise<SelectQuery<any, any, any>> {
+/** The base query as the definition builds it, once it was checked for what a table never shows. */
+async function readBase({ services, definition, ctx }: Scope): Promise<SelectQuery<any, any, any>> {
   let query = definition.query(services.db, ctx, services.resolve);
 
   // `selectAll()` is spelled out only with the schema loaded: without it a part of a set operation names nothing to compare.
@@ -391,33 +537,49 @@ async function baseQuery({ services, definition, ctx }: Scope, used: Columns): P
     );
   }
 
+  return query;
+}
+
+/**
+ * The query without the values it selects for a column this request may not see (`withCount(…)` of a hidden column) or does not
+ * use — but for those an order it keeps names (`ordering`).
+ */
+function leaveOut(
+  definition: TableDefinition,
+  query: SelectQuery<any, any, any>,
+  used: Columns,
+  ordering?: ReadonlySet<string>,
+): SelectQuery<any, any, any> {
+  const selected = selectedBy(query);
   const shown = new Set(used.map(([, col]) => col));
   const hidden = new Set(
-    Object.values(definition.columns).flatMap((col) => (selected.has(col.ref) && !shown.has(col) ? [col.ref] : [])),
+    Object.values(definition.columns).flatMap((col) =>
+      selected.has(col.ref) && !shown.has(col) && !ordering?.has(col.ref) ? [col.ref] : [],
+    ),
   );
 
   return leaveOutSelections(query, hidden);
 }
 
 /** The base query, for a caller that adds a condition of its own. */
-async function narrowableQuery(scope: Scope, used: Columns): Promise<SelectQuery<any, any, any>> {
-  const query = await baseQuery(scope, used);
+async function narrowableQuery(scope: Scope, view: TableView): Promise<SelectQuery<any, any, any>> {
+  const query = leaveOut(scope.definition, await readBase(scope), view.columns);
 
   assertNarrowable(scope.definition, query);
   await assertGroupNarrowable(scope, query, []);
 
-  return groupWhere(query);
+  // No order is asked of rows named by their keys, and the query's own may name a value that was just left out.
+  return groupWhere(query.clearOrderBy());
 }
 
-/** The base query with the state's filters and search — on visible columns and filters only (checked before). */
+/** `base` with the state's filters and search — on visible columns and filters only (checked before). */
 async function filteredQuery(
   scope: Scope,
   state: TableState,
   view: TableView,
-  used: Columns,
+  base: SelectQuery<any, any, any>,
 ): Promise<SelectQuery<any, any, any>> {
   const { services, definition } = scope;
-  const base = await baseQuery(scope, used);
   // What a condition is added to: the base query's own `where()` stays one operand.
   const whole = groupWhere(base);
   let query = whole;
@@ -519,7 +681,7 @@ export function keyNameOf(definition: TableDefinition): string {
 
 /**
  * The query with the columns `used` (the visible ones, by name) and the key selected — nothing else: a hidden column never reaches the SQL. A value the
- * base query selects itself (`withCount(…, { as })`) is in its rows already, under its name ({@link baseQuery} left out the hidden ones).
+ * base query selects itself (`withCount(…, { as })`) is in its rows already, under its name ({@link leaveOut} left out the hidden ones).
  */
 function project(definition: TableDefinition, query: SelectQuery<any, any, any>, used: Columns): SelectQuery<any, any, Row> {
   const keyName = keyNameOf(definition);
@@ -555,33 +717,267 @@ export function fileColumnsOf(entry: AnyExport, seen: Columns): Columns {
 }
 
 /**
- * Ordered by the state's sort (NULLs last, either way — the same on SQLite and Postgres), then by the key. On MySQL, a value the base query
- * computes under a name (`withCount(…, { as })`) is ordered by its own expression: MySQL may read a column of that name instead of the name
- * inside the test for NULL that stands for `NULLS LAST`, and refuses the statement otherwise. The rows come in the same order.
+ * Ordered by the sort (NULLs last, either way — the same on SQLite and Postgres), then by the key; or, given `last`, by the
+ * query's own order and then the key in that direction. On MySQL, a value the base query computes under a name
+ * (`withCount(…, { as })`) is sorted by its own expression: MySQL may read a column of that name instead of the name inside the
+ * test for NULL that stands for `NULLS LAST`, and refuses the statement otherwise. The rows come in the same order.
  *
  * For a caller that sets a limit of its own (an offset page, "all matching"): a query with its own limit is refused, not overwritten.
  */
 function ordered(
   definition: TableDefinition,
+  db: Connection<any>,
   query: SelectQuery<any, any, Row>,
-  state: TableState,
-  driver: 'sqlite' | 'pgsql' | 'mysql' | undefined,
+  order: { readonly last: 'asc' | 'desc' } | { readonly sort: TableState['sort']; readonly shown: readonly string[] },
 ): SelectQuery<any, any, Row> {
   refuseBounds(definition, rowBoundsOf(query).limits);
-  const direction = state.sort?.direction ?? 'asc';
-  let out = query;
+  if ('last' in order) return query.orderBy((eb) => eb.ref(definition.key), order.last);
+  const { sort, shown } = order;
+  const direction = sort?.direction ?? 'asc';
+  const kept = withoutOrder(query);
+  const stays = orderOf(kept) !== undefined;
+  // An order that chooses the rows stays, so another order goes around the query, by the names it selects. So does the sort of a
+  // distinctOn() query without one: its first order has to be the columns it is distinct on.
+  const wrapped = stays || (sort !== undefined && rowBoundsOf(query).shapes.includes('distinctOn()'));
+  let out = kept;
 
-  if (state.sort) {
-    const ref = definition.columns[state.sort.column]!.ref;
-    const computed = driver === 'mysql' && selectionsOf(query).selected.has(ref) ? selectedExpression(query, ref) : undefined;
+  if (wrapped) {
+    const around = db.selectFrom(kept.as('table_rows'));
+
+    out = (stays ? around.select(shown) : around.selectAll()) as SelectQuery<any, any, Row>;
+  }
+
+  if (sort) {
+    const ref = wrapped ? sort.column : definition.columns[sort.column]!.ref;
+    const computed =
+      !wrapped && driverOf(db) === 'mysql' && selectionsOf(query).selected.has(ref) ? selectedExpression(query, ref) : undefined;
 
     out = out.orderBy(
       (eb) => computed ?? eb.ref(ref),
-      (order) => (direction === 'asc' ? order.asc() : order.desc()).nullsLast(),
+      (by) => (direction === 'asc' ? by.asc() : by.desc()).nullsLast(),
     );
   }
 
-  return out.orderBy((eb) => eb.ref(definition.key), direction);
+  return out.orderBy((eb) => eb.ref(wrapped ? keyNameOf(definition) : definition.key), direction);
+}
+
+/**
+ * The query without its `orderBy()` — except where that order chooses the rows: `limit()`, `offset()`, `fetch()`, `distinctOn()`,
+ * or a bound written as raw SQL (`modifyFront()`, `modifyEnd()`). Security: clearing it there would show, and let act on, other rows than the query's.
+ */
+function withoutOrder<Q extends SelectQuery<any, any, any>>(query: Q): Q {
+  const { limits, shapes } = rowBoundsOf(query);
+
+  const { endModifiers, frontModifiers } = query.toOperationNode();
+  const raw = !!endModifiers?.length || !!frontModifiers?.some((modifier) => modifier.modifier !== 'Distinct');
+
+  return limits.length > 0 || shapes.includes('distinctOn()') || raw ? query : (query.clearOrderBy() as Q);
+}
+
+/**
+ * Whether the order may tell how a column of the table ranks that this request may not see: it names the column, or what the
+ * column's selected value reads, or raw SQL is involved, which is not read. A name is compared with the table it means, without
+ * schema, case and underscores, so a plugin that renames `lastSeenAt` to `last_seen_at` changes nothing.
+ */
+function ordersByHidden(
+  definition: TableDefinition,
+  view: TableView,
+  query: SelectQuery<any, any, any>,
+  order: QueryOrder,
+): boolean {
+  const seen = new Set(view.fileColumns.map(([, col]) => col));
+  const columns = Object.entries(definition.columns);
+  const hidden = columns.flatMap(([, col]) => (seen.has(col) ? [] : [col.ref]));
+
+  if (hidden.length === 0) return false;
+  const node = query.toOperationNode() as any;
+  const ctes = new Set<string>((node.with?.expressions ?? []).map((cte: any) => cte.name.table.table.identifier.name));
+  const tables = tablesOf(node).filter(({ table, schema }) => schema !== undefined || !ctes.has(table));
+  const items = (node.from?.froms?.length ?? 0) + (node.joins?.length ?? 0);
+  // What `ref` reads is a column of a real table; a name without a table, only where `bare` says it can be no other.
+  const real = (ref: string, bare: boolean, inner: readonly string[] = []) => {
+    const { table } = columnOf(ref);
+
+    return table === undefined ? bare : inner.includes(table) || tables.some((item) => item.as === table);
+  };
+  // A column's name as a plugin may write it (`lastSeenAt`, `last_seen_at`), without its table: any table may hold the same data.
+  const bareName = (ref: string) =>
+    ref
+      .slice(ref.lastIndexOf('.') + 1)
+      .replaceAll('_', '')
+      .toLowerCase();
+  const selected = selectedBy(query);
+  const read = new Set<string>();
+  let blind = false;
+
+  for (const ref of hidden) {
+    const value = selected.has(ref) ? selectedReads(query, ref) : { names: [ref], sources: [], raw: false };
+    const inner = value.sources.flatMap((source) => (source && !ctes.has(source.table) ? [source.as] : []));
+
+    blind ||=
+      value.raw ||
+      inner.length < value.sources.length ||
+      !value.names.every((name) => real(name, items === tables.length, inner));
+    for (const name of value.names) read.add(bareName(name));
+  }
+
+  const shown = columns.filter(([, col]) => seen.has(col));
+
+  return order.items.some(({ name, plain, selected }) => {
+    if (!plain || name === undefined) return true;
+    if (!selected && (name === definition.key || name === keyNameOf(definition))) return false;
+    if (shown.some(([, col]) => col.ref === name)) return false;
+    // A value the query selects under a name of its own is what the query says, not what a column of that name shows.
+    if (selected) return true;
+    if (!blind && !read.has(bareName(name)) && real(name, items === 1 && tables.length === 1)) return false;
+
+    // A name without a table that a column of the table goes by means that column, as SQL reads it in ORDER BY.
+    return !(shown.some(([alias]) => alias === name) && !read.has(bareName(name)));
+  });
+}
+
+/** The base query's own order for this request; `undefined` without an `orderBy()`, or when it may rank a hidden column. */
+async function ownOrderOf(scope: Scope, view: TableView, query: SelectQuery<any, any, any>): Promise<OwnOrder | undefined> {
+  const order = orderOf(query);
+
+  if (!order || ordersByHidden(scope.definition, view, query, order)) return undefined;
+
+  return heldOrder(scope, query, order);
+}
+
+/** The order as a keyset can hold it, item by item. */
+async function heldOrder(
+  { services, definition }: Scope,
+  query: SelectQuery<any, any, any>,
+  order: QueryOrder,
+): Promise<OwnOrder> {
+  const unheld = { last: order.last, held: undefined };
+  const driver = driverOf(services.db);
+
+  if (driver === undefined) return unheld;
+  const schema = await schemaOf(services);
+  const node = query.toOperationNode() as any;
+  const keyName = keyNameOf(definition);
+  const held: HeldItem[] = [];
+
+  for (const item of order.items) {
+    const { name, selected, direction } = item;
+    let { value } = item;
+
+    if (value === undefined) return unheld;
+    // The key is unique: nothing after it orders anything, and the keyset ends with it in its direction.
+    if (name === definition.key || name === keyName) return { last: direction, held };
+    let ref: string | undefined;
+
+    if (name !== undefined && selected) ref = selectionNamed(node, name) ?? undefined;
+    else if (name !== undefined) {
+      // An unqualified name that a column of the table goes by means that column, as SQL reads it in ORDER BY.
+      const aliased = !name.includes('.') && Object.hasOwn(definition.columns, name) ? definition.columns[name]!.ref : undefined;
+
+      if (aliased !== undefined) value = sql.ref(aliased);
+      ref = aliased ?? name;
+    }
+
+    const found = ref === undefined ? { type: undefined } : columnIn(node, ref, schema);
+
+    // A column the schema does not list for its table is a secret one, or none at all: it is never selected.
+    if (found === undefined) return unheld;
+    const { type, unread } = found;
+
+    // MySQL compares a float, an enum or a set another way than their text: a column whose type is not seen is not held there.
+    if (driver === 'mysql' && unread) return unheld;
+    if (type !== undefined && !holds(type, driver)) return unheld;
+    held.push({
+      label: name!,
+      value,
+      // SQLite's cast of a real loses digits; elsewhere text is exact for every type held.
+      text: driver !== 'sqlite' || /int/i.test(type ?? ''),
+      direction,
+      nulls: item.nulls ?? nullsOf(driver, direction),
+    });
+  }
+
+  return { last: order.last, held };
+}
+
+/**
+ * The type of the column `ref` names in the query `node`, followed through a derived table's plain selections — `unread` when no
+ * table or derived table lists it. `undefined` when a table of the query lists no such column, or a derived table asks for it
+ * with `secret()`: such a column is never selected.
+ */
+function columnIn(
+  node: any,
+  ref: string,
+  schema: RelationMetadata | undefined,
+): { readonly type: string | undefined; readonly unread?: boolean } | undefined {
+  const { table, column } = columnOf(ref);
+  const ctes = new Set((node.with?.expressions ?? []).map((cte: any) => cte.name.table.table.identifier.name));
+  // A table of another schema is looked up by its bare name too: what it does not list is not selected.
+  const known = tablesOf(node)
+    .filter((item) => (table === undefined || item.as === table) && (item.schema !== undefined || !ctes.has(item.table)))
+    .flatMap((item) => {
+      const columns = schema?.columns.get(item.table);
+
+      return columns ? [{ table: item.table, columns }] : [];
+    });
+  const found = known.find(({ columns }) => columns.includes(column));
+
+  if (found) return { type: schema?.types.get(found.table)?.get(column) };
+  for (const source of [...(node.from?.froms ?? []), ...(node.joins ?? []).map((join: any) => join.table)]) {
+    if (source.node?.kind !== 'SelectQueryNode' || (table !== undefined && source.alias?.name !== table)) continue;
+    if (selectionsOf({ toOperationNode: () => source.node } as never).secret.has(column)) return undefined;
+    const inner = selectionNamed(source.node, column);
+
+    if (inner !== undefined) return inner === null ? { type: undefined } : columnIn(source.node, inner, schema);
+  }
+
+  return known.length > 0 ? undefined : { type: undefined, unread: true };
+}
+
+/**
+ * The column a query's selection `name` is, as `table.column` or `column`; `null` for any other value, `undefined` when it selects
+ * no such name.
+ */
+function selectionNamed(node: any, name: string): string | null | undefined {
+  let all = false;
+
+  for (const { selection } of node.selections ?? []) {
+    if (selection.kind === 'AliasNode') {
+      if (selection.alias.name === name) return plainReference(selection.node) ?? null;
+    } else if (selection.kind === 'SelectAllNode' || selection.column?.kind === 'SelectAllNode') all = true;
+    else if (selection.column?.column?.name === name) return plainReference(selection) ?? null;
+  }
+
+  return all ? name : undefined;
+}
+
+/** `table.column` or `column` of a node that is a column reference and nothing else. */
+function plainReference(node: any): string | undefined {
+  if (node?.kind !== 'ReferenceNode' || node.column?.kind !== 'ColumnNode') return undefined;
+  const table = node.table?.table.identifier.name;
+  const column = node.column.column.name;
+
+  return table === undefined ? column : `${table}.${column}`;
+}
+
+/** Whether a position of a column of this type compares, as text, the way the column sorts. */
+function holds(type: string, driver: 'sqlite' | 'pgsql' | 'mysql'): boolean {
+  if (/^jsonb?$|^bytea$|blob|binary/i.test(type)) return false;
+
+  return driver !== 'mysql' || !/^(?:float|bit|enum|set)\b/i.test(type);
+}
+
+/** Where a driver puts NULLs when the query does not say, so that a keyset keeps the order of the page. */
+function nullsOf(driver: 'sqlite' | 'pgsql' | 'mysql', direction: 'asc' | 'desc'): 'first' | 'last' {
+  switch (driver) {
+    case 'pgsql':
+      return direction === 'asc' ? 'last' : 'first';
+    case 'sqlite':
+    case 'mysql':
+      return direction === 'asc' ? 'first' : 'last';
+    default:
+      return unknownDriver(driver);
+  }
 }
 
 /** Refuses a query that a condition added to it would not narrow: it would run before the query's limit, or past a part of it. */

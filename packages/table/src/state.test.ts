@@ -20,6 +20,7 @@ describe("the table's state in the URL", () => {
       cursor: undefined,
       search: '',
       filters: {},
+      sorted: false,
     });
     expect(
       parseState(
@@ -33,6 +34,7 @@ describe("the table's state in the URL", () => {
       cursor: undefined,
       search: 'ada',
       filters: { role: 'admin', joined: '..2026-01-31' },
+      sorted: true,
     });
   });
 
@@ -98,6 +100,11 @@ describe("the table's state in the URL", () => {
 
     expect(stateQuery(members, state)).toEqual({ sort: '-joined', 'filter[role]': 'admin', search: 'a' });
     expect(stateQuery(members, parseState(members, search('sort=name')))).toEqual({});
+  });
+
+  it('keeps a chosen default sort for a table that has an order of its own without ?sort=', () => {
+    expect(stateQuery(members, parseState(members, search('sort=name')), true)).toEqual({ sort: 'name' });
+    expect(stateQuery(members, parseState(members, search('')), true)).toEqual({});
   });
 
   it("is a query schema that throws the 400 out of the router's parsing — no per-field fallback for a table", async () => {

@@ -62,6 +62,9 @@ tenant can be shown, changed or downloaded. The base query selects nothing but v
 [count](queries.md#counting-related-rows). The table selects the visible columns and the key itself. Type its `ctx` as
 `TableContext<…>` with what the routes' middleware adds, such as `Authenticated`.
 
+An `orderBy()` of the base query is the table's default order: the rows come in it while the URL names no `?sort=`. Some
+orders do not apply to every user or on every path: see the exceptions in [Sorting and pages](#sorting-and-pages).
+
 An untyped `db` sees every table of the app. To keep the query inside its module, annotate it as the module's
 [`Database<'members'>`](queries.md#module-boundaries): the module's own tables and the ones other modules expose, and any other
 table is a compile error. The table's columns are still typed from the query.
@@ -130,6 +133,7 @@ columns: { name: column('rows.name').sortable().searchable() },
 - Select every column that the table and its filters use inside the derived table.
 - Over a set operation, let every part select all of them under the same names, then use `db.selectFrom(query.as('rows'))`.
 - Over a grouped query, the derived table can hold only grouped columns and aggregates.
+- An `orderBy()` inside the derived table is not the table's order. Put the order on the query the table gets.
 - [`filter.has()`](#filtering-by-a-relation) needs a table with relations, so it does not work on a derived table.
 
 #### What the query receives
@@ -305,11 +309,59 @@ reads `ctx.query['filter[x]']` itself gets a value that was only checked for its
 
 ### Sorting and pages
 
-`defaultSort` is the sort without a `?sort=`: an alias, with `-` in front for descending. Without it, the table sorts by its first
-sortable column that everyone sees; with none, there is no default sort and `ctx.query.sort` is optional. The key breaks ties in
-the direction of the sort: rows with the same value come in ascending key order under `?sort=name` and in descending key order
-under `?sort=-name`, so a page never repeats or skips a row. A default sort by a column with `.visible(…)` is refused, as a
-compile error and when `defineTable()` runs, because it would answer 400 to everyone who may not see the column.
+The order in force is the first of these:
+
+1. the `?sort=` of the URL,
+2. the [base query](#the-base-query)'s own `orderBy()`,
+3. `defaultSort`, an alias with `-` in front for descending,
+4. the first sortable column that everyone sees,
+5. the key.
+
+With neither a `defaultSort` nor a sortable column that everyone sees, there is no default sort and `ctx.query.sort` is
+optional. `ctx.query.sort` still gives the default sort when the URL names none, so it does not tell whether the base query's order is in force.
+
+The key breaks ties in the direction of the sort: rows with the same value come in ascending key order under `?sort=name` and in
+descending key order under `?sort=-name`, so a page never repeats or skips a row. In the base query's own order, the key follows
+the direction of its last item: after `orderBy('users.created_at', 'desc')`, rows with the same time come in descending key order.
+A default sort by a column with `.visible(…)` is refused, as a compile error and when `defineTable()` runs, because it would
+answer 400 to everyone who may not see the column.
+
+A user who may not see one of the table's columns gets the base query's order only when each item of it is the key, a column they
+see, or a plain column of a table the query reads directly (no derived table, no `with()`) that no hidden column's value is read
+from, by that name in any table. Otherwise they get the default sort, or key order without one; to keep an order for them, give
+the table a column for the value, visible to those who should get the order.
+
+With `limit()`, `offset()`, `fetch()`, `distinctOn()`, `modifyEnd()` or `modifyFront()`, the order still chooses which rows the
+query returns, for every user and under every sort. Do not choose rows by a column that some users may not see.
+
+A cursor page and a file go on from the last row they read, so they need each item of the order as a value they can select and
+compare. A column, and a value the query selects by its name (`withCount(…, { as })`, an aggregate or expression with `.as()`),
+work. A selected value that the order names must be the same on every run, so it cannot hold `now()` or `random()`. Order by
+the column behind it instead. These do not work:
+
+- an expression or a collation written in `orderBy()` itself, such as raw SQL, a function, `case` or an aggregate,
+- a [secret column](migrations.md#secret-columns),
+- a JSON or binary column, and on MySQL a `float`, `bit`, `enum` or `set` column, also under an alias or through a derived table,
+- on MySQL, a column read through `with()`,
+- any order of a query with `distinct()` or a set operation.
+
+The table does not see a type through `with()` or of a computed value, so do not order by a computed `float` on MySQL, such as
+`max()` of a `float` column. A cursor table with an order from the list sorts by the default sort on every path. An offset table
+shows the page and "all matching" in the base query's order, and its file comes in the default sort. For `distinct()` or a set
+operation, order a [derived table](#queries-the-table-cannot-narrow) over the query; select an expression or a collation under a
+name and order by the name:
+
+```ts
+query: (db: Database<'members'>, ctx: TableContext<Authenticated>) =>
+  db
+    .selectFrom('users')
+    .where('users.team_id', '=', ctx.user.team_id)
+    .select((eb) => eb.fn('lower', ['users.name']).as('lower_name'))
+    .orderBy('lower_name'),
+```
+
+In the base query's own order, choosing the default sort is a choice too, and the URL names it. `<Link query>` and
+`useQueryState()` keep the default sort only when the URL already names it, so choose it with `table.sort()` or `sortUrl()`.
 
 `pagination` pages by number with a total, by default. `perPage` lists the page sizes `?per_page=` allows, and the first one is the
 default: `[25, 50, 100]` unless you say otherwise. `{ cursor: true }` pages by an encrypted cursor instead, for "load more", without
@@ -478,7 +530,10 @@ names) stop the start with an error that names both paths. A page's own paramete
 - Each row has the key and the visible columns, nothing else. `can` holds one boolean per row action, computed for the whole page
   with one policy call per ability, never a policy's reason.
 - `search` is `null` when no visible column is searchable.
-- `state` is the table's state in the URL, without defaults.
+- `sort` and each column's `sort` are `null` in the base query's own order. `ownOrder: true` says that without `?sort=` the rows
+  come in that order.
+- `state` is the table's state in the URL, without defaults. With `ownOrder`, it keeps a chosen default sort, so a filter, a page,
+  an export and "all matching" go on in that sort.
 - Actions, bulk actions and exports the user may not use are not in the props at all.
 - `filters` stays an array in the definition's order, and each entry carries the kind its definition gave it: the entry named
   `locale` is a `select` with `options`, the one named `joined` a `dateRange` without. Read one by name with `table.filter('locale')`
@@ -738,7 +793,8 @@ A handler that answers for itself is typed as what the browser gets: for `json({
   left out of the props and of `tables.exports()`. A file whose columns depend on the request, not on the table, is a [file of your own](#a-csv-file-of-your-own).
 - **A record.** `exportCsv().onExport(Recorder)` runs `handle(info, ctx)` of the class once the export is authorized, its URL checked
   and its rows counted within the limit, and before the first byte. `info` holds the `table`, the `export`, the number of `rows`
-  that matched when the export started, its `columns` and the `state` (`sort`, `search`, `filters`); `ctx` is the request's, with
+  that matched when the export started, its `columns` and the `state` (`sort`, `search`, `filters`; `sort` is `undefined` when
+  the file comes in the base query's own order); `ctx` is the request's, with
   the user and the route parameters. A refused export (401, 403, 404, 400 or 422) never reaches it, and the client cannot skip it.
   If `handle` throws, no file is sent and the download fails with that error. The entry records an export that started: if its
   first query fails or the stream breaks, the entry stays though the file was not delivered in full. It runs in the handler: a row
@@ -760,11 +816,11 @@ A handler that answers for itself is typed as what the browser gets: for `json({
   request's context, for the log and the request id, and **outside** any transaction that was open around the handler. Each batch
   goes on after the last row written, by the table's order and then the key, never at an offset. A row deleted meanwhile moves no
   later row out of the file, and a row added meanwhile shows at most once. **Each batch runs the base query again**, wrapped as
-  a subquery, with the sort and the position. In key order (a table with no sortable column) a batch is a range of the key's index, so the
-  time of a file grows with its rows. With a sort, the position is a condition the database cannot use as an index range (it
-  keeps rows without a value last), so each batch reads every row before its position, whatever index exists, and the time of a
-  file grows with the square of its rows. Keep a sorted export small with filters and the table's `max`, and export a large file
-  from a table of its own in key order.
+  a subquery, with the order and the position. In key order (a table with no sortable column and no `orderBy()`
+  beyond the key) a batch is a range of the key's index, so the time of a file grows with its rows. With a sort or an order of the
+  base query, the position is a condition the database cannot use as an index range, so each batch reads every row before its
+  position, whatever index exists, and the time of a file grows with the square of its rows. Keep a sorted export small with
+  filters and the table's `max`, and export a large file from a table of its own in key order.
 - **The name of the file.** By default the table's name and a day (`members-<day>.csv`, the UTC day of the app's `Clock`, so
   `app.freeze()` fixes it). `exportCsv().filename(…)` names the file after what it holds: a string, or a function that answers per
   request with the same arguments as `delimiter()`. Give the name without the extension; the day comes from `resolve(Clock)`:
@@ -916,7 +972,7 @@ Every endpoint starts again at the beginning. Nothing the browser sends is trust
 | Attack | What stops it |
 | --- | --- |
 | A hidden column read anyway, in the props, the devtools' query log, a cursor or the CSV | Two measures: the **projection** selects only the visible columns and the key, so the column is not in the SQL, and the **props** pick only the visible columns by name, even when the base query selects more. |
-| Sorting by a column you may not see: the order alone tells its values | The **allowlist**: a sort, a filter, a search or a page size the definition does not offer is a 400, never a fallback. Sorting or filtering by a hidden column is a 400 too, and the search never looks into one. |
+| Sorting by a column you may not see: the order alone tells its values | The **allowlist**: a sort, a filter, a search or a page size the definition does not offer is a 400, never a fallback. Sorting or filtering by a hidden column is a 400 too, and the search never looks into one. The base query's `orderBy()` is also left out where it could rank a hidden column ([Sorting and pages](#sorting-and-pages)); a `limit()` or `distinctOn()` still chooses its rows by it. |
 | Another tenant's rows | The **base query**: a row action looks its row up there, a bulk action intersects with it, an export reads from it. |
 | A related row of another tenant chosen through a filter, its existence told by the count | `filter.has()` takes only the table's declared relation and column, binds the value, and accepts a value of the **options of this request** only (a 400 otherwise). The options function scopes like the base query. |
 | An endpoint without the page's protection | `endpoints()` hangs on the **page's route**: its middleware, bindings, checks and the `authorize` of its request. A page without what the base query needs does not compile. |

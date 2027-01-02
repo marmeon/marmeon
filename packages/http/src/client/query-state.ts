@@ -73,9 +73,9 @@ export function assertQueryPage(
   }
 }
 
-/** A query as a stable key: its URL form, sorted (the order of fields changes nothing). */
-function keyOf(values: Readonly<Record<string, unknown>>, defaults: PageObject['queryDefaults']): string {
-  const search = toSearchParams(withoutDefaults(values, defaults));
+/** A page's query as a stable key: its URL form, sorted (the order of fields changes nothing). */
+function keyOf(page: Pick<PageObject, 'query' | 'queryDefaults'>): string {
+  const search = toSearchParams(withoutDefaults(pageQueryOf(page), page.queryDefaults, page.query));
 
   search.sort();
 
@@ -94,6 +94,8 @@ export class QueryState<Q extends Record<string, unknown> = Record<string, unkno
   /** The latest options (an adapter passes them again on every render). */
   options: QueryStateOptions;
   #draft: Q | undefined;
+  /** Fields set to `undefined` since the draft began: the URL leaves them out, also where the page's query names the default. */
+  readonly #reset = new Set<string>();
   #timer: ReturnType<typeof setTimeout> | undefined;
   /** Visits of this state still under way. */
   #pending = 0;
@@ -128,11 +130,13 @@ export class QueryState<Q extends Record<string, unknown> = Record<string, unkno
 
     for (const [key, value] of Object.entries(patch)) {
       if (value === undefined) {
+        this.#reset.add(key);
         const defaults = this.#navigator.page.queryDefaults ?? {};
 
         if (Object.hasOwn(defaults, key)) next[key] = defaults[key];
         else delete next[key];
       } else {
+        this.#reset.delete(key);
         next[key] = value;
       }
     }
@@ -195,12 +199,14 @@ export class QueryState<Q extends Record<string, unknown> = Record<string, unkno
     let landed: PageObject | undefined;
 
     try {
-      landed = await this.#navigator.visit(queryUrl(page, draft), options);
+      const named = Object.fromEntries(Object.entries(draft).filter(([key]) => !this.#reset.has(key)));
+
+      landed = await this.#navigator.visit(queryUrl(page, named), options);
     } finally {
       this.#pending--;
     }
 
-    if (landed) this.#answered = keyOf(pageQueryOf(landed), landed.queryDefaults);
+    if (landed) this.#answered = keyOf(landed);
     // Cancelled by Back/Forward, say: the page moved on without this state.
     this.#onPage();
   }
@@ -209,8 +215,9 @@ export class QueryState<Q extends Record<string, unknown> = Record<string, unkno
     if (this.#draft === undefined || this.#timer !== undefined || this.#pending > 0) return;
     const page = this.#navigator.page;
 
-    if (keyOf(pageQueryOf(page), page.queryDefaults) === this.#answered) return;
+    if (keyOf(page) === this.#answered) return;
     this.#draft = undefined;
+    this.#reset.clear();
     this.#notify();
   }
 

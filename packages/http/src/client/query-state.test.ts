@@ -15,6 +15,8 @@ const DEFAULTS = { q: '', sort: 'name' };
 const PEOPLE = ['Ada Lovelace', 'Alan Turing', 'Grace Hopper', 'Hedy Lamarr'];
 const requests: { url: string; headers: Record<string, string> }[] = [];
 let slow: Promise<void> | undefined;
+/** The server keeps a `sort` the URL names in `query` even when it is the default, as for a registered field. */
+let keepsSort = false;
 
 /** `/people?q=&sort=` as the server answers it: the query parsed (trimmed, an unknown sort falls back), `people` merged. */
 async function server(input: string, init: RequestInit = {}): Promise<Response> {
@@ -29,6 +31,8 @@ async function server(input: string, init: RequestInit = {}): Promise<Response> 
 
   if (sort === '-name') people.reverse();
   const query = withoutDefaults({ q, sort }, DEFAULTS) as Record<string, unknown>;
+
+  if (keepsSort && url.searchParams.has('sort')) query.sort = sort;
   const partial = headers[PARTIAL_COMPONENT_HEADER] === 'people/List' ? headers[PARTIAL_DATA_HEADER]?.split(',') : undefined;
   const props = partial ? { people } : { people, title: 'People' };
   const body: PageObject = {
@@ -43,13 +47,13 @@ async function server(input: string, init: RequestInit = {}): Promise<Response> 
   return new Response(JSON.stringify(body), { headers: { [PAGE_HEADER]: PROTOCOL_VERSION, 'content-type': 'application/json' } });
 }
 
-function start(url = '/people') {
+function start(url = '/people', query: Record<string, unknown> = {}) {
   window.history.replaceState(null, '', url);
   const initialPage: PageObject = {
     component: 'people/List',
     url,
     props: { people: PEOPLE, title: 'People' },
-    query: {},
+    query,
     queryDefaults: DEFAULTS,
     mergeProps: ['people'],
   };
@@ -63,6 +67,7 @@ function start(url = '/people') {
 afterEach(() => {
   requests.length = 0;
   slow = undefined;
+  keepsSort = false;
 });
 
 describe('query state in the client core (no UI framework)', () => {
@@ -76,6 +81,79 @@ describe('query state in the client core (no UI framework)', () => {
     expect(pageQueryOf({ query: { sort: '-name' }, queryDefaults: DEFAULTS })).toEqual({ q: '', sort: '-name' });
     expect(linkQuery({ url: '/people?q=a', queryDefaults: DEFAULTS }, '/people', { q: 'a', sort: 'name' })).toEqual({ q: 'a' });
     expect(linkQuery({ url: '/people', queryDefaults: DEFAULTS }, '/users/1', { sort: 'name' })).toEqual({ sort: 'name' }); // another page: as given
+  });
+
+  it('keeps a default that the page’s query holds, and only that one', () => {
+    const page = { url: '/people', queryDefaults: DEFAULTS, query: { sort: 'name' } };
+
+    expect(queryUrl(page, { q: '', sort: 'name' })).toBe('/people?sort=name');
+    expect(queryUrl(page, { q: 'a', sort: '-name' })).toBe('/people?q=a&sort=-name');
+    expect(linkQuery(page, '/people', { q: '', sort: 'name' })).toEqual({ sort: 'name' });
+    // A page whose query does not hold the default drops it, as before.
+    expect(queryUrl({ ...page, query: { sort: '-name' } }, { sort: 'name' })).toBe('/people');
+    expect(queryUrl({ ...page, query: {} }, { sort: 'name' })).toBe('/people');
+  });
+
+  it('drops the draft of an explicit default sort when Back leads to the page without it', async () => {
+    keepsSort = true;
+    window.fetch = server as typeof fetch;
+    const { navigator, stop } = start();
+    const state = navigator.use(queryState).create<{ q: string; sort: string | string[] }>({ only: ['people'] });
+
+    // A list of one is not equal to the default, so it reaches the URL.
+    state.set({ sort: ['name'] });
+    await vi.waitFor(() => expect(window.location.search).toBe('?sort=name'));
+    window.history.back();
+    await vi.waitFor(() => expect(navigator.page.url).toBe('/people'));
+    await vi.waitFor(() => expect(state.draft).toBeUndefined());
+    stop();
+    state.dispose();
+  });
+
+  it('takes a field whose named default the page holds back to the default: the URL no longer names it', async () => {
+    keepsSort = true;
+    window.fetch = server as typeof fetch;
+    const { navigator, stop } = start('/people?sort=name', { sort: 'name' });
+    const state = navigator.use(queryState).create<{ q: string; sort: string | string[] | undefined }>({ only: ['people'] });
+
+    state.set({ sort: undefined });
+    expect(state.value().sort).toBe('name');
+    await vi.waitFor(() => expect(requests.at(-1)?.url).toBe('/people'));
+    await vi.waitFor(() => expect(navigator.page.url).toBe('/people'));
+    // The reset holds for a change that follows while nothing else names the field.
+    state.set({ q: 'a' });
+    await vi.waitFor(() => expect(navigator.page.url).toBe('/people?q=a'));
+    state.set({ sort: ['name'] });
+    await vi.waitFor(() => expect(navigator.page.url).toBe('/people?q=a&sort=name'));
+    stop();
+    state.dispose();
+  });
+
+  it('keeps the reset of a field for a change that follows before the page arrived', async () => {
+    keepsSort = true;
+    window.fetch = server as typeof fetch;
+    const { navigator, stop } = start('/people?sort=name', { sort: 'name' });
+    const state = navigator.use(queryState).create<{ q: string; sort: string | string[] | undefined }>({ only: ['people'] });
+    let release!: () => void;
+
+    slow = new Promise((resolve) => (release = resolve));
+    state.set({ sort: undefined });
+    state.set({ q: 'a' });
+    release();
+    await vi.waitFor(() => expect(navigator.page.url).toBe('/people?q=a'));
+    stop();
+    state.dispose();
+  });
+
+  it('takes a page-like object whose query is unknown, as a URL builder did before', () => {
+    const page: { url: string; queryDefaults: Record<string, unknown>; query: unknown } = {
+      url: '/people',
+      queryDefaults: DEFAULTS,
+      query: 'sort=name',
+    };
+
+    expect(queryUrl(page, { sort: 'name' })).toBe('/people');
+    expect(linkQuery(page, '/people', { sort: 'name' })).toEqual({});
   });
 
   it('belongs to its route’s page — elsewhere it says so', () => {

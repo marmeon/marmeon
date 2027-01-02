@@ -164,8 +164,16 @@ export interface TableData<
   readonly key: string;
   readonly columns: readonly TableColumn<C>[];
   readonly rows: readonly (R & { readonly can: { readonly [K in A]: boolean } })[];
-  /** How the table is sorted — always by a sortable column (`S`: the names of those). */
+  /**
+   * How the table is sorted — always by a sortable column (`S`: the names of those); `null` also in the base query's own order,
+   * while the URL names no sort.
+   */
   readonly sort: { readonly column: S; readonly direction: SortDirection } | null;
+  /**
+   * The table's base query has an `orderBy()` that applies to this user: without a sort in the URL the rows come in that order.
+   * See `docs/tables.md#sorting-and-pages`.
+   */
+  readonly ownOrder?: true;
   /** The search, when a visible column is searchable — null otherwise. */
   readonly search: { readonly value: string } | null;
   readonly filters: readonly TableFilter<F, FK>[];
@@ -174,7 +182,7 @@ export interface TableData<
   readonly query: TableQueryKeys;
   /**
    * The table's state as the URL had it, without defaults — what "select all matching" sends back (`{ all: true, query: state }`;
-   * the server parses it again) and what an export URL carries.
+   * the server parses it again) and what an export URL carries. With `ownOrder`, a chosen default sort stays in it.
    */
   readonly state: Readonly<Record<string, string>>;
   readonly actions: readonly TableActionEntry<A>[];

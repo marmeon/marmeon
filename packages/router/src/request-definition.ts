@@ -721,13 +721,33 @@ export function nothingToValidate(): HttpError {
   return new HttpError(400, 'A live validation needs a route with a request schema: this route validates no body.');
 }
 
+/** Where {@link keepDefaultInQuery} marks a field. `Symbol.for`: two copies of this module agree. */
+const KEEP_DEFAULT = Symbol.for('marmeon.router.keepDefault');
+
+/**
+ * @internal A query field whose default stays in the canonical query when the URL names it — for a field where leaving it out
+ * means something else than naming the default, such as a table's sort. `field` is the rule in the schema's `entries`.
+ */
+export function keepDefaultInQuery(field: object): void {
+  Object.defineProperty(field, KEEP_DEFAULT, { value: true });
+}
+
+/** Whether the schema's field `name` was marked; a schema without `entries` has none. */
+function keepsDefault(schema: StandardSchemaV1, name: string): boolean {
+  const entries = (schema as { readonly entries?: unknown }).entries;
+
+  if (typeof entries !== 'object' || entries === null || !Object.hasOwn(entries, name)) return false;
+
+  return (entries as Record<string, { [KEEP_DEFAULT]?: true } | undefined>)[name]?.[KEEP_DEFAULT] === true;
+}
+
 /** A query, parsed against its schema. */
 export interface ParsedQuery {
   /** The parsed query, defaults filled in — `ctx.query`. */
   readonly value: Record<string, unknown>;
   /**
-   * The fields the URL set — valid, parsed, and not just the default: what the page object carries (`PageObject.query`)
-   * and what the canonical URL has.
+   * The fields the URL set — valid, parsed, and not just the default (a field marked to keep it stays): what the page object
+   * carries (`PageObject.query`) and what the canonical URL has.
    */
   readonly canonical: Record<string, unknown>;
   /** What an empty query parses to — the defaults (the browser leaves them out of URLs it builds). */
@@ -826,7 +846,7 @@ async function readQuery(
 
   for (const key of Object.keys(input)) {
     if (!Object.hasOwn(value, key)) dropped.add(key); // unknown to the schema
-    else if (!sameValue(value[key], defaults[key])) canonical[key] = value[key];
+    else if (!sameValue(value[key], defaults[key]) || keepsDefault(schema, key)) canonical[key] = value[key];
   }
 
   return { query: { value, canonical, defaults, dropped: [...dropped] }, judged: !empty.issues };

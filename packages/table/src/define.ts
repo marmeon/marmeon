@@ -554,7 +554,10 @@ export interface TableExportInfo {
   readonly rows: number;
   /** The columns the file holds, by name, in its order: the ones of `exportCsv().columns()` this request may see, or all it may see. */
   readonly columns: readonly string[];
-  /** The sort, search and filters of the request, as the table parsed and checked them. */
+  /**
+   * The search and filters of the request and the sort the file comes in, as the table parsed and checked them. `sort` is
+   * `undefined` in the base query's own order.
+   */
   readonly state: {
     readonly sort: { readonly column: string; readonly direction: 'asc' | 'desc' } | undefined;
     readonly search: string;
@@ -1183,7 +1186,10 @@ export interface TableInput<
     | { readonly column: CheckKeyColumn<DbOf<Q>, TbOf<Q>, K, OutOf<Q>>; readonly type: KeyType };
   readonly columns: Cols & NoInfer<CheckColumns<DbOf<Q>, TbOf<Q>, Cols, OutOf<Q>>>;
   readonly filters?: Filters & NoInfer<CheckFilters<DbOf<Q>, TbOf<Q>, Filters, OutOf<Q>>>;
-  /** The sort without `?sort=` — `'-joined'`; default: the first sortable column. The key is always the last order. */
+  /**
+   * The sort without `?sort=` — `'-joined'`; default: the first sortable column. An `orderBy()` of the base query comes before it.
+   * The key is always the last order. See `docs/tables.md#sorting-and-pages`.
+   */
   readonly defaultSort?: CheckSort<Cols, Sort>;
   readonly pagination?: Pg;
   readonly actions?: Actions & NoInfer<CheckActions<RowOf<DbOf<Q>, TbOf<Q>, Cols, K, OutOf<Q>>, Actions>>;

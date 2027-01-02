@@ -234,18 +234,87 @@ export async function cursorPaginate<DB, TB extends keyof DB, O extends Record<s
     name,
   }: CursorOptions<keyof O & string>,
 ): Promise<CursorPaginated<O>> {
-  checkPerPage(perPage);
   const { columns, context } = cursorOrder({ column, key, direction, name });
-  const after = cursor ? await cursorValues(encrypter, cursor, context, columns.length) : undefined;
-  const rows = await keyset(query, columns, after, direction, perPage + 1).execute();
+
+  const { data, meta } = await readPage(query, uniformOrder(columns, direction), { cursor, perPage, encrypter, context });
+
+  return { data, meta };
+}
+
+/** @internal One column of a keyset's order. The last one of an order is the unique key, which is never NULL. */
+export interface KeysetItem {
+  readonly name: string;
+  readonly direction: 'asc' | 'desc';
+  readonly nulls: 'first' | 'last';
+  /** The row's property with the position, where the query selects it apart from `name` (as text, say). */
+  readonly held?: string;
+}
+
+/** The order of `columns` in one direction, NULLs last. */
+const uniformOrder = (columns: readonly string[], direction: 'asc' | 'desc'): KeysetItem[] =>
+  columns.map((name) => ({ name, direction, nulls: 'last' }));
+
+/** @internal One page of `query` along `order`, after the row a cursor of `context` holds. */
+export async function keysetPage<DB, TB extends keyof DB, O extends Record<string, unknown>>(
+  query: SelectQuery<DB, TB, O>,
+  order: readonly KeysetItem[],
+  options: PageAt & { readonly name: string },
+): Promise<CursorPaginated<O>> {
+  const { data, meta, stuck } = await readPage(query, order, options);
+
+  // The position of the next page is that of this one: paging on would give the same rows again, without end.
+  if (stuck) {
+    throw new Error(
+      `"${options.name}": paging does not move, the position after the rows read is the one they were read from. Order by columns that hold the same value on every run.`,
+    );
+  }
+
+  return { data, meta };
+}
+
+/** Where a page starts, how big it is, and what reads and writes the cursor. */
+interface PageAt {
+  readonly cursor?: string | null | undefined;
+  readonly perPage: number;
+  readonly encrypter: CursorEncrypter;
+  readonly context: string;
+}
+
+/** One page along `order`, and whether the next one would start where this one did. */
+async function readPage<DB, TB extends keyof DB, O extends Record<string, unknown>>(
+  query: SelectQuery<DB, TB, O>,
+  order: readonly KeysetItem[],
+  { cursor, perPage, encrypter, context }: PageAt,
+): Promise<CursorPaginated<O> & { readonly stuck: boolean }> {
+  checkPerPage(perPage);
+  const after = cursor ? await cursorValues(encrypter, cursor, context, order.length) : undefined;
+  const rows = await keysetQuery(query, order, after, perPage + 1).execute();
   const data = rows.slice(0, perPage);
   const last = data.at(-1);
+  const key = order.at(-1)!;
 
-  if (last && !Object.hasOwn(last, key)) throw keyNotSelected(key);
+  if (last && !Object.hasOwn(last, key.held ?? key.name)) throw keyNotSelected(key.name);
 
-  const next = rows.length > perPage && last ? columns.map((name) => cursorValue(last[name])) : undefined;
+  const next = rows.length > perPage && last ? order.map((item) => cursorValue(last[item.held ?? item.name])) : undefined;
 
-  return { data, meta: { perPage, nextCursor: next ? await encrypter.encrypt(JSON.stringify(next), context) : null } };
+  return {
+    data,
+    meta: { perPage, nextCursor: next ? await encrypter.encrypt(JSON.stringify(next), context) : null },
+    stuck: next !== undefined && JSON.stringify(next) === JSON.stringify(after),
+  };
+}
+
+/**
+ * @internal The context of cursors along an order a query brought itself, for the list `name`: each item's direction, NULL place
+ * and label. It equals no context of a cursor by column, which goes on with a direction where this one says `own`.
+ */
+export function ownOrderContext(
+  name: string,
+  items: readonly { readonly label: string; readonly direction: 'asc' | 'desc'; readonly nulls: 'first' | 'last' }[],
+): string {
+  const order = items.map(({ label, direction, nulls }) => `${direction}:${nulls}:${encodeURIComponent(label)}`);
+
+  return `${CURSOR_CONTEXT}@${encodeURIComponent(name)}:own:${order.join(',')}`;
 }
 
 /**
@@ -259,49 +328,65 @@ export function keyset<DB, TB extends keyof DB, O>(
   direction: 'asc' | 'desc',
   limit: number,
 ): SelectQuery<DB, TB, O> {
+  return keysetQuery(query, uniformOrder(columns, direction), after, limit);
+}
+
+/** {@link keyset} along items that each have their own direction and NULL place. */
+function keysetQuery<DB, TB extends keyof DB, O>(
+  query: SelectQuery<DB, TB, O>,
+  items: readonly KeysetItem[],
+  after: readonly unknown[] | undefined,
+  limit: number,
+): SelectQuery<DB, TB, O> {
   let page = (query as SelectQuery<any, any, O>).clearOrderBy();
 
-  for (const [index, name] of columns.entries()) {
-    // The key is unique and never NULL; the columns before it may be NULL — last, in either direction.
+  for (const [index, { name, direction, nulls }] of items.entries()) {
+    // The key is unique and never NULL, so it has no NULL place.
     page =
-      index === columns.length - 1
+      index === items.length - 1
         ? page.orderBy(name, direction)
-        : page.orderBy(name, (order) => (direction === 'asc' ? order.asc() : order.desc()).nullsLast());
+        : page.orderBy(name, (order) => {
+            const directed = direction === 'asc' ? order.asc() : order.desc();
+
+            return nulls === 'first' ? directed.nullsFirst() : directed.nullsLast();
+          });
   }
 
   page = page.limit(limit);
-  if (after) page = page.where((eb) => rowsAfter(eb, columns, after, direction));
+  if (after) page = page.where((eb) => rowsAfter(eb, items, after));
 
   return page as SelectQuery<DB, TB, O>;
 }
 
 /**
- * The rows after `values` in the order of `columns` (`NULLS LAST`): `c1 > v1 OR (c1 = v1 AND c2 > v2) OR …` — written out instead of
- * a row value `(c1, c2) > (v1, v2)`, which never matches a NULL. After a NULL come only the rows with the same NULL and a later
- * value in the next column; after a value come the greater ones and the NULLs.
+ * The rows after `values` in the order of `items`: `c1 > v1 OR (c1 = v1 AND c2 > v2) OR …` — written out instead of a row value
+ * `(c1, c2) > (v1, v2)`, which never matches a NULL. After a value come the greater (or, descending, smaller) ones, and the NULLs
+ * where they come last; after a NULL come the values where NULLs come first, and in any case the rows with the same NULL and a
+ * later value in the next column.
  */
 function rowsAfter(
   eb: ExpressionBuilder<any, any>,
-  columns: readonly string[],
+  items: readonly KeysetItem[],
   values: readonly unknown[],
-  direction: 'asc' | 'desc',
 ): Expression<SqlBool> {
-  const operator = direction === 'asc' ? '>' : '<';
   const terms: Expression<SqlBool>[] = [];
 
-  for (const [index, name] of columns.entries()) {
+  for (const [index, { name, direction, nulls }] of items.entries()) {
     const value = values[index];
-    const same = columns
+    const same = items
       .slice(0, index)
-      .map((before, at) => (values[at] === null ? eb(before, 'is', null) : eb(before, '=', values[at])));
-    const isKey = index === columns.length - 1;
+      .map((before, at) => (values[at] === null ? eb(before.name, 'is', null) : eb(before.name, '=', values[at])));
+    const isKey = index === items.length - 1;
+    const operator = direction === 'asc' ? '>' : '<';
+    let later: Expression<SqlBool>;
 
     if (value === null) {
       if (isKey) break;
-      continue; // nothing is after a NULL in this column (NULLs come last): only the next columns go on
+      if (nulls === 'last') continue; // nothing is after a NULL in this column: only the next columns go on
+      later = eb(name, 'is not', null);
+    } else {
+      later = isKey || nulls === 'first' ? eb(name, operator, value) : eb.or([eb(name, operator, value), eb(name, 'is', null)]);
     }
-
-    const later = isKey ? eb(name, operator, value) : eb.or([eb(name, operator, value), eb(name, 'is', null)]);
 
     terms.push(same.length === 0 ? later : eb.and([...same, later]));
   }

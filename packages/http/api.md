@@ -2270,7 +2270,7 @@ export declare function laterTarget(loading: Promise<PatchTarget>): PatchTarget;
 // layers
 export declare const layers: import("../feature.ts").Feature<LayerStack>;
 // linkQuery
-export declare function linkQuery(page: Pick<PageObject, 'url' | 'queryDefaults'>, url: string, query: Query): Query;
+export declare function linkQuery(page: UrlPage, url: string, query: Query): Query;
 // live
 export declare const live: import("../feature.ts").Feature<LiveFeature>;
 // liveValidation
@@ -2332,7 +2332,7 @@ export declare function progressBar(options?: ProgressOptions): ProgressIndicato
 // queryState
 export declare const queryState: import("../feature.ts").Feature<QueryStateFeature>;
 // queryUrl
-export declare function queryUrl(page: Pick<PageObject, 'url' | 'queryDefaults'>, values: Readonly<Record<string, unknown>>): string;
+export declare function queryUrl(page: UrlPage, values: Readonly<Record<string, unknown>>): string;
 // readAppOrigin
 export declare function readAppOrigin(doc?: Pick<Document, 'head'>): string | undefined;
 // readInitialPage
@@ -2555,6 +2555,10 @@ export interface Upload {
     cancel(): void;
     toJSON(): string;
 }
+// UrlPage
+type UrlPage = Pick<PageObject, 'url' | 'queryDefaults'> & {
+    readonly query?: unknown;
+};
 // ViewProps
 export type ViewProps = Record<string, unknown>;
 // WindowEvent
