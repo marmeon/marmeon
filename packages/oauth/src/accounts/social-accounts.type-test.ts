@@ -67,3 +67,6 @@ expectTypeOf<SocialAccountSummary['canConfirm']>().toEqualTypeOf<boolean>();
 expectTypeOf(accounts.confirm(social)).toEqualTypeOf<Promise<Result<void, SocialConfirmError>>>();
 expectTypeOf<SocialConfirmError['kind']>().toEqualTypeOf<'signed-out' | 'not-reauthenticated' | 'not-linked' | 'expired'>();
 expectTypeOf(accounts.accountId('idp')).toEqualTypeOf<Promise<string | undefined>>();
+expectTypeOf(accounts.hasUsablePasskey()).toEqualTypeOf<Promise<boolean>>();
+// @ts-expect-error it answers for the signed-in user only
+void accounts.hasUsablePasskey(1);

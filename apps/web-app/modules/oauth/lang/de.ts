@@ -52,7 +52,7 @@ export default {
     confirm_with: 'Mit {provider} bestätigen',
     confirm_with_password: 'Auf der Bestätigungsseite bestätigen',
     no_confirmation:
-      'Du hast kein Passwort, und keins deiner Konten kann bestätigen, dass du es bist. Melde dich ab und lege über „Passwort vergessen?“ auf der Anmeldeseite eines fest.',
+      'Du hast kein Passwort, und keins deiner Konten kann bestätigen, dass du es bist. Melde dich ab und lege über „Passwort vergessen?“ auf der Anmeldeseite eines fest. Hat dein Konto einen zweiten Faktor, halte vorher deine Authenticator-App oder einen Wiederherstellungscode bereit: Die nächste Anmeldung fragt danach.',
   },
   confirm: {
     title: 'Oder mit einem verbundenen Konto bestätigen',

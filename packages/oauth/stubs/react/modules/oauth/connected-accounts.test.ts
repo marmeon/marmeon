@@ -352,7 +352,7 @@ describe('the connected accounts', { timeout: 30_000 }, () => {
       });
   });
 
-  it('tells the panel about a passkey, and about no password', async () => {
+  it('tells the panel about a passkey only while it is not suspended, and about no password', async () => {
     fakeOAuth(app);
     const ada = await app.factory(UserFactory).create();
     await seed(ada, 'github', '42');
@@ -361,9 +361,14 @@ describe('the connected accounts', { timeout: 30_000 }, () => {
     // Through the store, which writes the table in either of its shapes (with or without `credential_id_hash`).
     const passkey = await app.make(PasskeyStore).create({ userId: ada.id, userHandle: 'handle', credentialId: 'credential-1', publicKey: 'key', algorithm: -7, signCount: 0, transports: [], aaguid: '00000000-0000-0000-0000-000000000000', backupEligible: false, backedUp: false, name: 'Laptop' });
     expect(passkey.ok).toBe(true);
-    await app.actingAs(ada).islanding().get('/oauth/accounts').assertIsland<ShowConnectedAccountsController>('oauth/ConnectedAccounts', (props) => {
-      expect(props).toMatchObject({ hasPassword: false, hasPasskey: true });
-    });
+    const panel = (hasPasskey: boolean) =>
+      app.actingAs(ada).islanding().get('/oauth/accounts').assertIsland<ShowConnectedAccountsController>('oauth/ConnectedAccounts', (props) => {
+        expect(props).toMatchObject({ hasPassword: false, hasPasskey });
+      });
+    await panel(true);
+    // Through the column: `PasskeyStore.suspend()` is internal, not part of the public API.
+    await db.updateTable('passkeys').set({ suspended_at: new Date().toISOString() }).where('user_id', '=', ada.id).execute();
+    await panel(false);
   });
 
   it('the panel offers confirmation with linked OIDC providers only', async () => {

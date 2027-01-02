@@ -68,6 +68,8 @@ interface Options {
   readonly passkeys?: boolean;
   readonly state?: (store: PasskeyStore) => TwoFactorState;
   readonly passwordHash?: string;
+  /** Nobody is signed in. */
+  readonly guest?: boolean;
 }
 
 describe.each(drivers)('SocialAccounts.unlink() and passkeys on %s', (driver) => {
@@ -100,9 +102,9 @@ describe.each(drivers)('SocialAccounts.unlink() and passkeys on %s', (driver) =>
     new SocialAccountsServiceProvider().register(container);
     if (options.passkeys !== false) new PasskeyServiceProvider().register(container);
 
-    const user = { id: 1 };
+    const user = options.guest ? undefined : { id: 1 };
     const instances = new Map<unknown, unknown>([
-      [Auth, { user: async () => user, id: async () => user.id, passwordRecentlyConfirmed: () => true }],
+      [Auth, { user: async () => user, id: async () => user?.id, passwordRecentlyConfirmed: () => true }],
       [UserProvider, { findById: async () => ({ user, passwordHash: options.passwordHash ?? null, sessionKey: null }) }],
       [SocialAccountStore, social],
       [PasskeyStore, passkeys],
@@ -118,7 +120,11 @@ describe.each(drivers)('SocialAccounts.unlink() and passkeys on %s', (driver) =>
     for (const [key, value] of instances) container.bind(key as never, () => value);
     container.bind(TwoFactorState, (c) => (options.state ?? ((store) => combineFactors(store)))(c.make(PasskeyStore)));
 
-    return { container, unlink: () => container.createScope().make(SocialAccounts).unlink('github') };
+    return {
+      container,
+      unlink: () => container.createScope().make(SocialAccounts).unlink('github'),
+      usable: () => container.createScope().make(SocialAccounts).hasUsablePasskey(),
+    };
   }
 
   async function passkey(userId = 1, credentialId = 'cred-1') {
@@ -212,6 +218,84 @@ describe.each(drivers)('SocialAccounts.unlink() and passkeys on %s', (driver) =>
   it('refuses when the state reports no passkey, whatever the store holds', async () => {
     await passkey();
     await expectRefused(app({ state: () => new Reports([]) }).unlink);
+  });
+
+  interface Row {
+    readonly name: string;
+    readonly stored: () => Promise<unknown>;
+    readonly options: Options;
+    readonly expected: boolean;
+  }
+
+  const rows: Row[] = [
+    { name: 'only a suspended passkey', stored: () => suspended(), options: {}, expected: false },
+    {
+      name: 'a suspended passkey next to a usable one',
+      stored: async () => {
+        await suspended();
+        await passkey(1, 'cred-2');
+      },
+      options: {},
+      expected: true,
+    },
+    {
+      name: "another user's usable passkey",
+      stored: async () => {
+        await suspended();
+        await passkey(2, 'cred-2');
+      },
+      options: {},
+      expected: false,
+    },
+    {
+      name: "an app's own state without PasskeyServiceProvider",
+      stored: async () => {},
+      options: { passkeys: false, state: () => new Reports(['passkey']) },
+      expected: true,
+    },
+    {
+      name: "an app's own state with PasskeyServiceProvider and an empty store",
+      stored: async () => {},
+      options: { state: () => new Reports(['passkey']) },
+      expected: false,
+    },
+    {
+      name: 'a silent state and a stored passkey',
+      stored: () => passkey(),
+      options: { state: () => new Reports([]) },
+      expected: false,
+    },
+  ];
+
+  it.each(rows)('answers hasUsablePasskey() as unlink() decides: $name', async ({ stored, options, expected }) => {
+    await stored();
+    const { usable, unlink } = app(options);
+
+    expect(await usable()).toBe(expected);
+    await (expected ? expectUnlinked(unlink) : expectRefused(unlink));
+  });
+
+  it('does not count a password', async () => {
+    await suspended();
+    const { usable, unlink } = app({ passwordHash: 'hash' });
+
+    expect(await usable()).toBe(false);
+    await expectUnlinked(unlink);
+  });
+
+  it('answers false for a guest and asks nobody', async () => {
+    class Unasked extends Reports {
+      override async factors(): Promise<readonly SecondFactor[]> {
+        throw new Error('the state was asked');
+      }
+    }
+
+    const { container, usable } = app({ guest: true, state: () => new Unasked([]) });
+
+    container.bind(APP_PASSKEY_STORE, () => {
+      throw new Error('the passkey store was asked');
+    });
+    expect(await usable()).toBe(false);
   });
 
   it('never asks the passkey store while a password remains', async () => {

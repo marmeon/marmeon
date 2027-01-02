@@ -1,4 +1,4 @@
-import { Auth, TwoFactorState, UserProvider, type Authenticated } from '@marmeon/auth';
+import { Auth, UserProvider, type Authenticated } from '@marmeon/auth';
 import { Controller, type HttpContext } from '@marmeon/http';
 import { OAuth } from '@marmeon/oauth';
 import { SocialAccounts } from '@marmeon/oauth/accounts';
@@ -12,15 +12,13 @@ export class ShowConnectedAccountsController extends Controller {
   readonly #accounts: SocialAccounts;
   readonly #auth: Auth;
   readonly #users: UserProvider;
-  readonly #factors: TwoFactorState;
 
-  constructor(oauth: OAuth, accounts: SocialAccounts, auth: Auth, users: UserProvider, factors: TwoFactorState) {
+  constructor(oauth: OAuth, accounts: SocialAccounts, auth: Auth, users: UserProvider) {
     super();
     this.#oauth = oauth;
     this.#accounts = accounts;
     this.#auth = auth;
     this.#users = users;
-    this.#factors = factors;
   }
 
   async handle(ctx: HttpContext<Authenticated>) {
@@ -40,7 +38,7 @@ export class ShowConnectedAccountsController extends Controller {
       providers: this.#oauth.providers().map(({ name, label }) => ({ name, label })),
       confirmed: this.#auth.passwordRecentlyConfirmed(),
       hasPassword: credentials !== undefined && credentials.passwordHash !== null,
-      hasPasskey: (await this.#factors.factors(ctx.user.id)).includes('passkey'),
+      hasPasskey: await this.#accounts.hasUsablePasskey(),
     });
   }
 }

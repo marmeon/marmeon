@@ -618,9 +618,9 @@ The other kinds of refusal:
 ### Linking and unlinking
 
 `link(social)` adds a provider account to the signed-in user, `unlink(provider)` removes one, and `list()` answers the user's accounts with
-the provider's label. Both changes need a recent confirmation of the user (`auth.passwordRecentlyConfirmed()`), which a password or a provider
+the provider's label. Both changes need a recent confirmation of the user (`auth.passwordRecentlyConfirmed()`), which a password, a passkey or a provider
 [opens](#opening-the-confirmation-window). The check is made inside
-`SocialAccounts`, not only by a middleware, and the answer `confirmation-required` tells the page to ask for the confirmation first: with a password, or with a provider that
+`SocialAccounts`, not only by a middleware, and the answer `confirmation-required` tells the page to ask for the confirmation first: with a password, a passkey, or a provider that
 [opens the window](#opening-the-confirmation-window).
 `link()` throws a `TypeError` for the result of a flow that another user began: for `link()` that is a programming error. `confirm()` answers
 `not-linked` instead, because a returning tab shows it there too.
@@ -658,10 +658,17 @@ does not. Without the provider, every passkey that the bound `TwoFactorState`
 reports counts, whether or not it still signs in: one of your own state, and one of a `PasskeyStore` you left in `combineFactors()`. A stored
 passkey whose [key the sign-in no longer accepts](passkeys.md#managing-passkeys) counts as well, since nothing marks it as suspended.
 
+`SocialAccounts.hasUsablePasskey()` answers this question for the signed-in user, and `false` for a guest. Use it on a settings page to
+decide whether to offer a confirmation with a passkey. It does not look at the password or the linked accounts. It does not check that
+your confirmation page takes a passkey. The exceptions above apply to it as well.
+
 The summary of each account carries `canConfirm`: `true` for an active [`oidc()`](#openid-connect-providers) provider, the only kind that can be
 offered for a [confirmation](#opening-the-confirmation-window); a provider that sends no `auth_time` still fails it. An account without a password
-confirms through a linked provider that can; an account that has only a
-GitHub or Discord login cannot confirm at all, and can link or unlink nothing until it has a password, which a reset link to its address gives it.
+confirms with a passkey that is not suspended, or through a linked provider that can. An account with neither, such as one with only a
+GitHub or Discord login, cannot confirm at all, also when it has a suspended passkey. It can link or unlink nothing until it has a
+password, which a reset link to its address gives it. When the account has a second factor, the reset keeps
+it, unless the address was [never confirmed](passwords.md#resetting-the-password). A suspended passkey still counts as one. The next sign-in then asks for an authenticator code or a
+recovery code. Without either, the person cannot sign in until an operator [resets the second factor](two-factor-authentication.md#operator-reset).
 
 `SocialAccountLinked` (user, provider, address, nickname) and `SocialAccountUnlinked` (user, provider) are dispatched after the change is
 stored, never for a refusal. Register a listener in a module, as [Registering listeners](events.md#registering-listeners) shows:
@@ -1081,7 +1088,7 @@ and no styles, so the look is your app's. To change the markup of a button, edit
 ### The connected accounts
 
 `oauth.accounts` lists the accounts the person has connected, with a button to remove each, a button for every provider that is not connected yet, and what confirms it is them:
-a button for each connected provider that [can confirm](#confirming-with-a-provider), and, for an account with a password or a passkey, a button that leads to the confirmation page of your app (`confirm` in `targets.ts`), where the password or the passkey confirms, and back to the page that holds the panel. When the browser names no page of your app in its `Referer`, a page remembered earlier is dropped and the confirmation ends where [your confirmation controller sends it](authentication.md#back-to-a-forms-page). An account that has none of the three is told how to get a password: sign out and use "Forgot your password?" on the sign-in page. Place it on a settings page of your own. The island is for signed-in people, so a page that a guest can open shows nothing there.
+a button for each connected provider that [can confirm](#confirming-with-a-provider), and, for an account with a password or a passkey that is not [suspended](passkeys.md#counter-and-cloned-keys), a button that leads to the confirmation page of your app (`confirm` in `targets.ts`), where the password or the passkey confirms, and back to the page that holds the panel. When the browser names no page of your app in its `Referer`, a page remembered earlier is dropped and the confirmation ends where [your confirmation controller sends it](authentication.md#back-to-a-forms-page). An account that has none of the three is told how to get a password: sign out and use "Forgot your password?" on the sign-in page. Place it on a settings page of your own. The island is for signed-in people, so a page that a guest can open shows nothing there.
 
 ```tsx title="modules/settings/views/Settings.tsx"
 import { Island } from '@marmeon/react';
