@@ -49,6 +49,7 @@ export type { PrefetchTrigger } from '@marmeon/http/client';
 interface LinkOptions {
   replace?: boolean;
   preserveScroll?: boolean;
+  /** Keep component state (default for a method other than GET) — without it the view mounts anew, also after a partial reload. */
   preserveState?: boolean;
   /** Keep the URL of the page on screen ("load more" — see `VisitOptions.preserveUrl`). */
   preserveUrl?: boolean;

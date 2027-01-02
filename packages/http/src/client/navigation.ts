@@ -128,13 +128,15 @@ export interface VisitOptions extends VisitCallbacks {
   /**
    * Keep component state (form input, open panels) when the same page component
    * comes back. Default: true for non-GET visits — a form that failed validation
-   * keeps what was typed — false for GET visits.
+   * keeps what was typed — false for GET visits. Without it, the view mounts anew
+   * and the navigation guard asks first. See docs/navigation.md#leaving-with-unsaved-changes.
    */
   preserveState?: boolean;
   headers?: Record<string, string>;
   /**
    * A partial reload: the server sends (and computes) only these props of the current page, merged into the props the page
-   * has. Applies when the response is the same page component; `always()` props come anyway. An answer that is another page of
+   * has. Applies when the response is the same page component; `always()` props come anyway. Keeps component state only with
+   * `preserveState`. An answer that is another page of
    * the app (a redirect elsewhere), leaves the app or is no page asks the navigation guard first, as any visit does, unless `ignoreGuards` passes it; in the
    * background it is dropped instead (see `async`). See docs/navigation.md#leaving-with-unsaved-changes.
    */
@@ -146,7 +148,8 @@ export interface VisitOptions extends VisitCallbacks {
   /**
    * In the background (a poll, "load more" as you scroll): no progress bar, it does not cancel the visit under way
    * and a newer visit does not cancel it. It lands only on the page it started from — moved on meanwhile, the
-   * answer is dropped, and so is any answer that would close a dialog with a guard or replace a guarded page (a page, a dialog in place, a dialog over a dialog, a `closeLayer()`, another document).
+   * answer is dropped, and so is any answer that would close a dialog with a guard, replace a guarded page (a page, a dialog in
+   * place, a dialog over a dialog, a `closeLayer()`, another document) or mount a guarded view anew (no `preserveState`).
    */
   async?: boolean;
   /**
@@ -176,7 +179,7 @@ export interface VisitOptions extends VisitCallbacks {
   ignoreGuards?: true | readonly IgnoredGuard[];
   /**
    * Keep the URL of the page on screen, though the request went elsewhere — "load more" with `data: { cursor }`: a reload
-   * starts the list over instead of showing one later page alone.
+   * starts the list over instead of showing one later page alone. Keeps component state only with `preserveState`.
    */
   preserveUrl?: boolean;
   /**
@@ -818,11 +821,23 @@ export class Navigator {
     const current = from ? from.layer.page : core.page;
     // A partial reload names the page (or layer) it reloads: the server sends only some props when it renders that one.
     const partial = options.only !== undefined || (options.except?.length ?? 0) > 0 ? current.component : undefined;
-    // The levels it takes off the screen: the page and every layer — or, opening a layer, those over where it opens. A visit that
-    // keeps what is on screen (in the background, a partial reload, "load more", a reload of the same page) takes none.
     const level = from ? from.layer.depth : 0;
-    const keeps =
-      background || preserveUrl || partial !== undefined || (preserveState && target.pathname + target.search === current.url);
+    const sameUrl = target.pathname + target.search === current.url;
+    const inPlace = partial !== undefined || replace || preserveUrl;
+    // No page change: in the background, a partial reload, "load more", a reload of the same page.
+    const keeps = background || preserveUrl || partial !== undefined || (preserveState && sameUrl);
+    // A dialog keeps its state only when the answer lands in place: any other GET is a step of its own, a new layer.
+    const keepsState = preserveState && (from === undefined || inPlace || method !== 'get');
+    // Whether it expects to take the state of level `at`, so it asks about it before it goes. A visit that keeps the page and its
+    // state takes none; one in the background asks nobody, its answer is dropped instead.
+    const leaving = (at: number): boolean => {
+      if (background || (keeps && keepsState)) return false;
+      if (options.layer === true) return at > level;
+      // The page reloading in place: the dialogs over it stay.
+      if (from === undefined && (partial !== undefined || preserveUrl || (replace && sameUrl))) return at === 0;
+
+      return at >= level;
+    };
     const pending: PendingVisit = {
       options,
       method,
@@ -830,7 +845,8 @@ export class Navigator {
       from,
       layer: from !== undefined || options.layer === true,
       keeps,
-      leaving: (at) => (options.layer === true ? at > level : at >= level),
+      leaving,
+      ignored: options.ignoreGuards ?? [],
       url: '',
       partial: partial !== undefined,
       takes: false,
@@ -847,31 +863,35 @@ export class Navigator {
       if (go === false) return undefined;
     }
 
+    // What the guard asked about is not asked again, whatever the answer takes — one that holds only later is asked, only in a
+    // visit that is no page change.
+    const { ignored } = pending;
+
     // A view transition: its code before the visit starts — the first time (a chunk of its own; one that cannot load: none).
     if (options.viewTransition ?? core.options.viewTransition) await this.load(loadViewTransitions).catch(() => undefined);
-    if (target.origin !== core.window.location.origin) {
-      // Another site: the browser goes there. Visits only ever read answers of this one.
+    // A full load takes every level: to another site (visits only ever read answers of this one), or to a new build that was
+    // postponed — on the user's next visit then (a GET — a form is never thrown away). Guards not passed yet ask first; in the
+    // background the visit is dropped.
+    const elsewhere = target.origin !== core.window.location.origin;
+
+    if (elsewhere || (core.documentChange.newVersion !== undefined && !background && method === 'get')) {
+      const may = this.#mayTake(() => true, ignored, background);
+
+      if (may !== true && !(await may)) return undefined;
+      // The document was left while the question was open.
+      if (core.left) return undefined;
       this.#all('unload');
       this.#away(target.href);
 
       return undefined;
     }
 
-    // A new build was postponed: the user's next visit (a GET — a form is never thrown away) loads its page fully. One
-    // that would have kept the page (a partial reload) asks first when unsaved changes are on screen.
-    if (core.documentChange.newVersion !== undefined && !background && method === 'get') {
-      if (keeps && options.ignoreGuards !== true && !(await core.mayLeave(() => true, options.ignoreGuards))) return undefined;
-      this.#all('unload');
-      this.#away(target.href);
-
-      return undefined;
-    }
-
-    // What a full load the server asks for (a new build) would lose that this visit was allowed to leave already.
-    const consented =
-      options.ignoreGuards === true || (!keeps && level === 0 && options.layer !== true) ? true : options.ignoreGuards;
-    // The levels its guards were asked about before it went: none for a visit that keeps the page, a dialog's own for a dialog's.
+    // A visit that is no page change (`keeps`) passed guards only.
     const asked = keeps ? () => false : pending.leaving;
+    // What a full load the server asks for (a new build) passes: every guard after a plain page change, which asked about every
+    // level — else those passed before the request.
+    const consented =
+      ignored === true || (!keeps && level === 0 && options.layer !== true && !(replace && sameUrl)) ? true : ignored;
 
     // A write changes what pages fetched ahead show: none of them is used after it.
     if (method !== 'get') this.#all('write');
@@ -945,7 +965,7 @@ export class Navigator {
           const closed = () => from?.layer.closed === true;
           const leave = async () =>
             !closed() &&
-            (await this.#mayTake((at) => !asked(at), options, background)) &&
+            (await this.#mayTake((at) => !asked(at), ignored, background)) &&
             !signal.aborted &&
             !core.left &&
             !closed();
@@ -963,8 +983,8 @@ export class Navigator {
           (background && (core.left || core.key !== fromKey || core.transitioning)) || from?.layer.closed === true;
 
         if (gone()) return undefined;
-        // The answer may take more off the screen than the visit asked about before it went: a partial reload, a reload of the same
-        // page and a background request asked nobody, a dialog's request only about the dialog. A redirect elsewhere (`back()`
+        // The answer may take more off the screen than the visit asked about before it went: a reload that keeps the page and its
+        // state and a background request asked nobody, a dialog's request only about the dialog. A redirect elsewhere (`back()`
         // without a Referer lands on `/`) asks now, before anything of it lands; in the background it is dropped instead.
         const takes = takenBy(
           page,
@@ -973,13 +993,14 @@ export class Navigator {
             from,
             level,
             partial: partial !== undefined,
-            inPlace: partial !== undefined || replace || preserveUrl,
+            inPlace,
+            keepsState,
             layers: core.layers.length,
             url: request.url,
           },
           core.window.location.href,
         );
-        let may = this.#mayTake((at) => takes(at) && !asked(at), options, background);
+        let may = this.#mayTake((at) => takes(at) && !asked(at), ignored, background);
 
         if (may !== true) {
           if (may instanceof Promise) may = await may;
@@ -1461,14 +1482,18 @@ export class Navigator {
 
   /**
    * Whether a visit's answer may take the levels `unasked` off the screen: at once (no promise) when no guard on them holds or the
-   * visit passes them all. Otherwise a request in the background is dropped, never asked; a visit asks the guard.
+   * visit passes them all (`ignored`). Otherwise a request in the background is dropped, never asked; a visit asks the guard.
    */
-  #mayTake(unasked: (level: number) => boolean, options: VisitOptions, background: boolean): boolean | Promise<boolean> {
+  #mayTake(
+    unasked: (level: number) => boolean,
+    ignored: PendingVisit['ignored'],
+    background: boolean,
+  ): boolean | Promise<boolean> {
     const core = this.#core;
 
-    if (options.ignoreGuards === true || core.blocking(unasked, options.ignoreGuards).length === 0) return true;
+    if (ignored === true || core.blocking(unasked, ignored).length === 0) return true;
 
-    return background ? false : core.mayLeave(unasked, options.ignoreGuards);
+    return background ? false : core.mayLeave(unasked, ignored);
   }
 
   /**
@@ -1831,7 +1856,7 @@ function addressOf(url: string, base: string): string {
 
 /**
  * The levels (0: the page, 1…: a layer's depth) an answer takes off the screen when it lands for a visit sent from `from` — none
- * when it is the view the visit kept. Mirrors where `LayersFeature.place` puts an answer: a page replaces the page and the layers
+ * when it is the view the visit kept with its state. Mirrors where `LayersFeature.place` puts an answer: a page replaces the page and the layers
  * (unless it is the page under open layers reloading in place: then only the page, or nothing when it is the kept view), a layer
  * answering its own layer lands in place and dismisses what is over it (its own level too, unless it is the kept view), another
  * layer opens over `level` and dismisses what is above it, and one too deep is shown as a page.
@@ -1845,6 +1870,8 @@ function takenBy(
     readonly partial: boolean;
     /** The page reloads where it is (a partial reload, `replace`, `preserveUrl`): open layers stay over it. */
     readonly inPlace: boolean;
+    /** The visit keeps component state — without it, even the same view mounts anew. */
+    readonly keepsState: boolean;
     /** The layers on screen when the answer came. */
     readonly layers: number;
     readonly url: string;
@@ -1854,7 +1881,9 @@ function takenBy(
   const { current, from, level, partial } = visit;
   const sameComponent = page.component === current.component;
   const sameView =
-    sameComponent && [current.url, visit.url].some((address) => addressOf(address, base) === addressOf(page.url, base));
+    visit.keepsState &&
+    sameComponent &&
+    [current.url, visit.url].some((address) => addressOf(address, base) === addressOf(page.url, base));
 
   if (!page.layer) {
     if (from) return () => true;

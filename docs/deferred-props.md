@@ -107,6 +107,9 @@ it. A prop wrapped in `always()` comes with every partial reload, as the validat
 called only when the answer includes it, so a partial reload of other props never runs it. `<Link only>` and `useRouter()`'s
 `visit()` take the same options, and the prop names are checked against the controller.
 
+`router.reload()` keeps component state. `<Link only>` and `visit()` keep it only with `preserveState`, which is the default for
+a method other than `GET`. Without it, the page mounts anew, and the [navigation guard](navigation.md#leaving-with-unsaved-changes) asks first.
+
 ### Polling
 
 `usePoll()` reloads the page in the background at an interval:

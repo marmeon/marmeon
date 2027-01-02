@@ -11,7 +11,7 @@
 import type { PageObject } from '../protocol.ts';
 import type { FeatureHandle } from './handle.ts';
 import type { Visit } from './events.ts';
-import type { NavigationGuard } from './features/guard.ts';
+import type { IgnoredGuard, NavigationGuard } from './features/guard.ts';
 import type { HistoryState, NavigateEvent } from './history.ts';
 import type { RenderOptions, VisitMethod, VisitOptions } from './navigation.ts';
 import type { FeatureHost, PlaceOptions } from './core.ts';
@@ -127,10 +127,21 @@ export interface PendingVisit {
   readonly from: LayerControl | undefined;
   /** A layer's request: sent from one, or opening one (`layer: true`). */
   readonly layer: boolean;
-  /** It keeps what is on screen (in the background, a partial reload, "load more", a reload of the same page). */
+  /**
+   * No page change (in the background, a partial reload, "load more", a reload of the same page that keeps its state). True does
+   * not mean the state is kept.
+   */
   readonly keeps: boolean;
-  /** Whether it takes level `at` off the screen (0: the page, 1…: the layers' depths). */
+  /**
+   * Whether the visit expects to take the state of level `at` (0: the page, 1…: the layers' depths), so it asks about it before
+   * it goes. Never for a visit that keeps the page and its state, or runs in the background.
+   */
   leaving(at: number): boolean;
+  /**
+   * The guards not asked about again: those the visit passes itself (`ignoreGuards`) and those it was asked about before it
+   * went.
+   */
+  ignored: true | readonly IgnoredGuard[];
   /** Its request's URL (a GET's `data` in the query) — set before `start`. */
   url: string;
   /** A partial reload. */

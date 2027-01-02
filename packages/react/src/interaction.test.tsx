@@ -11,7 +11,7 @@ import { ConfirmDialog } from './confirm.tsx';
 import { useFlash } from './flash.ts';
 import { Link } from './link.tsx';
 import { resolveModulePages, type PageComponent } from './pages.ts';
-import { usePending } from './state.ts';
+import { useBlocker, usePending } from './state.ts';
 import { useAction } from './use-action.ts';
 import { useForm } from './use-form.ts';
 import { loadHistoryFallback } from '@marmeon/http/client/adapter';
@@ -343,7 +343,45 @@ function List() {
 
 List.layout = Layout;
 
-const pages: Record<string, PageComponent> = { Edit, Secret, Clearing, Publish, People, List };
+// A filter over a list with a form above it: the link reloads some props of the page it is on.
+function Filter({ users }: { users: string }) {
+  const form = useForm('profile.update', { name: 'Ada' }, { guard: 'Unsaved changes.' });
+
+  return (
+    <main>
+      <input data-testid="name" value={String(form.data.name)} onChange={(event) => form.set('name', event.target.value)} />
+      <p data-testid="users">{users}</p>
+      <Link href="/users/1/edit?q=x" only={['users']} data-testid="filter">
+        Filter
+      </Link>
+      <Link href="/users/1/edit?q=x" only={['users']} preserveState data-testid="filter-keeping">
+        Filter, keeping the input
+      </Link>
+    </main>
+  );
+}
+
+// The guard sits in the layout, which stays when the page under it mounts anew.
+function GuardedLayout({ children }: { children: React.ReactNode }) {
+  useBlocker({ when: true, message: 'In the layout.' });
+
+  return <>{children}</>;
+}
+
+function Filtered({ users }: { users: string }) {
+  return (
+    <main>
+      <p data-testid="users">{users}</p>
+      <Link href="/users/1/edit?q=x" only={['users']} data-testid="filter">
+        Filter
+      </Link>
+    </main>
+  );
+}
+
+Filtered.layout = GuardedLayout;
+
+const pages: Record<string, PageComponent> = { Edit, Secret, Clearing, Publish, People, List, Filter, Filtered };
 const resolve = resolveModulePages(
   Object.fromEntries(
     Object.entries(pages).map(([name, page]) => [`/modules/app/views/${name}.tsx`, async () => ({ default: page })]),
@@ -842,6 +880,45 @@ describe('the navigation guard', () => {
     await click('nav-people-exact');
     await answer('confirm');
     await until(() => expect($('people')).not.toBeNull());
+  });
+
+  const filtered = () => json(page('Filter', '/users/1/edit?q=x', { users: 'Grace' }));
+
+  it('a partial reload that mounts the page anew asks first — Stay sends nothing and keeps the input, Leave reloads', async () => {
+    server = filtered;
+    await mount(page('Filter', '/users/1/edit', { users: 'Ada' }));
+    await type($('name') as HTMLInputElement, 'Ada King');
+    await click('filter');
+    expect(dialog()?.getAttribute('data-kind')).toBe('leave');
+    await answer('cancel');
+    expect(requests).toEqual([]);
+    expect(($('name') as HTMLInputElement).value).toBe('Ada King');
+    await click('filter');
+    await answer('confirm');
+    await until(() => expect($('users').textContent).toBe('Grace'));
+    expect(requests).toEqual(['GET /users/1/edit?q=x']);
+    expect(dialog()).toBeNull();
+    expect(($('name') as HTMLInputElement).value).toBe('Ada');
+  });
+
+  it('a partial reload with preserveState asks nothing and keeps the input', async () => {
+    server = filtered;
+    await mount(page('Filter', '/users/1/edit', { users: 'Ada' }));
+    await type($('name') as HTMLInputElement, 'Ada King');
+    await click('filter-keeping');
+    await until(() => expect($('users').textContent).toBe('Grace'));
+    expect(dialog()).toBeNull();
+    expect(($('name') as HTMLInputElement).value).toBe('Ada King');
+  });
+
+  it('a guard in a layout that stays is asked about a partial reload too', async () => {
+    server = () => json(page('Filtered', '/users/1/edit?q=x', { users: 'Grace' }));
+    await mount(page('Filtered', '/users/1/edit', { users: 'Ada' }));
+    await click('filter');
+    expect(dialog()?.getAttribute('data-kind')).toBe('leave');
+    expect(dialog()!.textContent).toContain('In the layout.');
+    await answer('cancel');
+    expect(requests).toEqual([]);
   });
 });
 

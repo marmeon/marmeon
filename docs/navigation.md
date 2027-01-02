@@ -136,10 +136,10 @@ when they show one record in different views; then `<Link route="notes.show" par
 | --- | --- |
 | `replace` | Replaces the current history entry instead of adding one. |
 | `preserveScroll` | Keeps the scroll position. By default a new page starts at the top. |
-| `preserveState` | Keeps the page's component state when the same page comes back. |
-| `preserveUrl` | Keeps the address bar's URL, for "load more". |
-| `async` | Runs in the background: no progress bar, and it cancels no other visit. |
-| `only`, `except`, `reset` | A partial reload of the page on screen. See [deferred props](deferred-props.md#partial-reloads). |
+| `preserveState` | Keeps the page's component state when the same page comes back. A method other than `GET` does so by default. Without it, the page mounts anew, also after a partial reload. |
+| `preserveUrl` | Keeps the address bar's URL, for "load more". Add `preserveState` to keep what the user typed. |
+| `async` | Runs in the background: no progress bar, and it cancels no other visit. Its answer is dropped when it would take a guarded page or dialog off the screen, or mount it anew. |
+| `only`, `except`, `reset` | A partial reload of the page on screen. Keeps component state only with `preserveState`, which is the default for a method other than `GET`. See [deferred props](deferred-props.md#partial-reloads). |
 | `prefetch`, `cacheForMs` | Fetches the page ahead. See [prefetching](#prefetching). |
 | `preload` | Loads the target's code ahead, without asking the server. See [loading the code only](#loading-the-code-only). |
 | `instant` | Shows the target's placeholder at once. See [instant visits](#instant-visits). |
@@ -447,21 +447,33 @@ While the guard holds, a visit elsewhere, Back, Forward and closing the dialog i
 dialog. Closing the tab and reloading get the browser's own question, whose words a page cannot choose. The form's own submit
 passes its guard.
 
-A partial reload, "load more" and a reload of the page keep the page, so they ask nothing. The exception is an answer that is
-a page of the app but not the one they kept, such as `back()` without a `Referer`, which lands on `/`, or the same page under
-another address, or an answer that closes a dialog over the one it kept. Then the guard asks before that page is shown. Stay keeps the page, its props and its address, but the request
-has already run on the server, so an uploaded file is stored, and its flash messages show. A dialog's request that the server
-answers with a page asks about the page and the dialogs beneath it.
+A reload of what is on screen that keeps component state asks nothing before it goes: `router.reload()`, and a partial
+reload or "load more" with `preserveState`. Without it, the page or dialog mounts anew, so the guard asks before the
+request. To keep the input, add `preserveState`, as in `<Link href="/notes/1/edit" only={['notes']} preserveState>`. A full
+visit to another address asks even with `preserveState`, because the answer may be another page. A guard that starts to hold
+while a partial reload or "load more" is out is asked about when the answer would take its page or dialog. A guard the user
+already chose to leave is not asked about again.
+
+The guard does not know where in the page it stands. A guard in a layout that stays is asked about too, though its state
+would survive. A dialog visited again at its own address keeps its state with `preserveState` plus `replace`, `only`,
+`except` or `preserveUrl`, or with `layer.reload()`.
+
+The exception to asking nothing is an answer that is a page of the app but not the one the visit kept, such as `back()`
+without a `Referer`, which lands on `/`, or the same page under another address, or an answer that closes a dialog over the
+one it kept. Then the guard asks before that page is shown. Stay keeps the page, its props and its address, but the request
+has already run on the server, so an uploaded file is stored, and its flash messages show. A dialog's request that the
+server answers with a page asks about the page and the dialogs beneath it.
 
 The server's answer that closes dialogs (`closeLayer()`) asks the same way. It asks about every dialog it closes that the request
-did not ask about before it went: the dialogs beneath with `closeLayer({ layers: 2 })`, and the dialog itself when a partial
-reload kept it. Stay keeps them open, and the close's flash messages show.
+did not ask about before it went: the dialogs beneath with `closeLayer({ layers: 2 })`, and the dialog itself when the visit
+kept its state. Stay keeps them open, and the close's flash messages show.
 
 The same holds for an answer that leaves the app or is no page, such as a redirect to another site, a download or a JSON `401`.
 The browser would load it as a new document, so the guard asks first. Stay keeps the page and loads nothing.
 
-Background requests never ask. An answer that would close a dialog with a guard, replace a guarded page or leave the app is
-dropped instead: a page, a dialog in place, a dialog over a dialog, a close and another document. A sign-in or sign-out never
+Background requests never ask. An answer that would close a dialog with a guard, replace a guarded page, mount a guarded page or
+dialog anew or leave the app is dropped instead: a page, a dialog in place, a dialog over a dialog, a close and another document.
+Polls and `<WhenVisible>` keep the state, so they land. A sign-in or sign-out never
 asks either, because it always loads the page anew.
 
 What a page may stop is limited on purpose, so that no page can trap its user:
@@ -660,8 +672,8 @@ These page changes run without a transition:
 - The user prefers reduced motion. No transition starts at all, because a transition freezes the page until the swap.
 - The tab is hidden.
 - The browser has no view transitions with types: Chrome before 125, Safari before 18.2.
-- A partial reload, "load more", a background request and a form that comes back with its errors. The page stays, so nothing
-  changes pages.
+- A partial reload, "load more", a background request and a form that comes back with its errors. They show the same page
+  again, which is no page change.
 - A dialog opening or closing. Its frame can animate itself in CSS.
 
 The navigation guard asks before the visit starts, so a page change it stops starts no transition. A new visit ends an animation
