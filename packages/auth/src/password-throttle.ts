@@ -54,21 +54,30 @@ export type PasswordCheckError = { readonly kind: 'invalid-password' } | Passwor
  * (`attempt()`), the hourly and daily count of password checks start over with a completed password reset, and the daily cap of
  * an app's own secret only by waiting: it is counted apart and a reset leaves it.
  * For a password, `Auth.checkPassword()` is the way: it counts, checks and clears. This is for the app's own secrets of a signed-in user.
+ * It counts under the app guard's names, whichever guard the scope comes from: use it for users of the app guard.
  */
 export async function takePasswordCheck(
   limiter: RateLimiter,
   scope: PasswordCheckScope,
   userId: number | string,
 ): Promise<PasswordThrottled | undefined> {
+  const key = ownSecretDayKey(userId, APP_GUARD_NAMES);
+  const heldByTheDay = async (): Promise<PasswordThrottled> => ({
+    kind: 'throttled',
+    retryAfterSeconds: Math.max(1, await limiter.availableInSeconds(key)),
+    account: true,
+  });
+
+  // A check this day refuses anyway must not use up the counts of the password checks, which `checkPassword()` shares.
+  if (await limiter.tooManyAttempts(key, ACCOUNT_DAY_WINDOW.attempts)) return heldByTheDay();
   const held = await takeGuardPasswordCheck(limiter, scope, userId, APP_GUARD_NAMES);
 
   if (held !== undefined) return held;
-  const key = ownSecretDayKey(userId, APP_GUARD_NAMES);
-
+  // The gate: the read above alone would let parallel checks slip past the cap.
   if (await limiter.attempt(key, { maxAttempts: ACCOUNT_DAY_WINDOW.attempts, decay: ACCOUNT_DAY_WINDOW.seconds }))
     return undefined;
 
-  return { kind: 'throttled', retryAfterSeconds: Math.max(1, await limiter.availableInSeconds(key)), account: true };
+  return heldByTheDay();
 }
 
 /** {@link takePasswordCheck} for the guard of `names`: its counters carry the guard's name. @internal */

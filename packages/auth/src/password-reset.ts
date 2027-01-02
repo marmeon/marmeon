@@ -385,8 +385,9 @@ export class PasswordBroker {
     const { revoked, failure } = stored;
 
     // The owner is back in: the account takes passwords again, if guesses had shut it (best effort: the reset already stands).
-    // The password checks counted so far were guesses at the password this reset replaced, and every session that made them ended.
-    // Only once the new password is committed: a transaction of the caller that rolls back keeps the old one, and its counts.
+    // The password checks counted so far were guesses at the replaced password, from sessions this reset ended (a request already
+    // running can still finish one). Cleared at the commit, so a rollback on the same connection keeps the old password and its
+    // counts; one on another connection keeps the counts beside the new password, the safe side.
     await afterCommit(async () => {
       await this.#guard.signInThrottle.clearAccount(idOf(found.user));
       await this.#guard.signInThrottle.clearPasswordChecks(idOf(found.user));

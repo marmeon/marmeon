@@ -59,6 +59,7 @@ class CheckController extends Controller {
   }
 
   async handle(ctx: HttpContext) {
+    if (!(await this.#auth.check())) return { checked: 'guest' };
     const { password } = (await ctx.input()) as { password: string };
     const checked = await this.#auth.checkPassword(password);
 
@@ -66,10 +67,24 @@ class CheckController extends Controller {
   }
 }
 
+/** Checks a password without asking first whether somebody is signed in. */
+class UnguardedCheckController extends Controller {
+  readonly #auth: Auth;
+  constructor(auth: Auth) {
+    super();
+    this.#auth = auth;
+  }
+
+  async handle() {
+    return { checked: (await this.#auth.checkPassword('secret')).ok };
+  }
+}
+
 const routes = openRoutes((Route) => {
   Route.post('/login', LoginController);
   Route.post('/attempt', AttemptController);
   Route.post('/check', CheckController);
+  Route.post('/check-unguarded', UnguardedCheckController);
 });
 
 async function boot(clock?: TestClock) {
@@ -298,25 +313,30 @@ describe('Auth.checkPassword()', () => {
     await resetPassword(broker());
     const hashed = [...verified];
 
-    expect((await thief.send('/check', { password: 'a new password' })).status, 'a guest').toBe(500);
+    const refused = await thief.send('/check', { password: 'a new password' });
+
+    expect(refused.status).toBe(200);
+    expect(await refused.json()).toEqual({ checked: 'guest' });
     expect(verified, 'nothing was hashed for it').toEqual(hashed);
     expect(await limiter().attempts('password-check-day:account:1')).toBe(0);
   });
 
   it("a reset gives no fresh tries at an app's own secret", async () => {
-    const { browser, broker, limiter } = await boot();
+    const clock = new TestClock();
+    const { browser, broker, limiter } = await boot(clock);
+    const take = (session: string, userId = 1) => takePasswordCheck(limiter(), { session, typed: true }, userId);
 
-    for (let i = 0; i < 100; i++)
-      expect(await takePasswordCheck(limiter(), { session: `s${i}`, typed: true }, 1)).toBeUndefined();
+    for (let i = 0; i < 100; i++) expect(await take(`s${i}`)).toBeUndefined();
     await resetPassword(broker());
-    expect(await takePasswordCheck(limiter(), { session: 'after', typed: true }, 1)).toMatchObject({
-      kind: 'throttled',
-      account: true,
-    });
+    expect(await take('after')).toEqual({ kind: 'throttled', retryAfterSeconds: 86_400, account: true });
+    expect(await limiter().attempts('password-check-day:account:1'), 'a refused take counts no password check').toBe(0);
+    expect(await take('other', 2), 'the cap is the account’s own').toBeUndefined();
     const fresh = await browser(false);
 
     await fresh.send('/attempt', { password: 'a new password' });
     expect(await fresh.check('a new password'), 'the password checks are open').toMatchObject({ checked: 'ok' });
+    clock.travel({ seconds: 3601 });
+    expect(await take('an hour later'), 'the window is a day').toMatchObject({ kind: 'throttled', account: true });
   });
 
   it('a reset leaves the two-factor and passkey counts', async () => {
@@ -344,7 +364,7 @@ describe('Auth.checkPassword()', () => {
     const { browser } = await boot();
     const { send } = await browser(false);
 
-    expect((await send('/check', { password: 'secret' })).status).toBe(500);
+    expect((await send('/check-unguarded')).status).toBe(500);
   });
 });
 

@@ -20,6 +20,7 @@ function counting() {
       return used <= maxAttempts;
     },
     availableInSeconds: async () => 30,
+    tooManyAttempts: async (key: string, maxAttempts: number) => (counts.get(key) ?? 0) >= maxAttempts,
     clear: async (key: string) => void counts.delete(key),
   } as unknown as RateLimiter;
 

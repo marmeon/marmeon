@@ -232,7 +232,7 @@ export class SignInThrottle {
     try {
       for (const key of keys) await this.#limiter.clear(key);
     } catch (error) {
-      logQuietly(this.#logger, 'error', 'A count of password attempts could not be cleared; it stays where it is.', { error });
+      logQuietly(this.#logger, 'error', 'A count of attempts could not be cleared; it stays where it is.', { error });
     }
   }
 
