@@ -3196,6 +3196,8 @@ export type RegionKind = 'island' | 'layer';
 export type RegionObject = Omit<PageObject, 'locale' | 'fallbackLocale' | 'timeZone' | 'urlLocales' | 'alternates' | 'streamedProps' | 'layer' | 'layers' | 'flash'>;
 // RegionOutcomeStatus
 export type RegionOutcomeStatus = 'unauthorized' | 'forbidden' | 'exception';
+// TURNED_AWAY_HEADER
+export declare const TURNED_AWAY_HEADER = "x-marmeon-turned-away";
 // UPLOAD_HEADER
 export declare const UPLOAD_HEADER = "x-marmeon-upload";
 // VALIDATED_HEADER

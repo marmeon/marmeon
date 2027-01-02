@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { DevDocument, withDevBody } from './dev-document.ts';
 import { createHttpKernel } from './kernel.ts';
 import { ServerServiceProvider } from './provider.ts';
-import { PAGE_HEADER, PROTOCOL_VERSION } from '@marmeon/http/protocol';
+import { PAGE_HEADER, PROTOCOL_VERSION, TURNED_AWAY_HEADER } from '@marmeon/http/protocol';
 
 /** The app of the current test — the controller reports a query for it. */
 let current: Application | undefined;
@@ -47,6 +47,10 @@ const routes = openRoutes((Route) => {
   Route.get(
     '/reload',
     () => new Response(null, { status: 409, headers: { 'x-marmeon-location': '/users/me', 'x-marmeon-reload': 'history' } }),
+  );
+  Route.post(
+    '/turned-away',
+    () => new Response(null, { status: 303, headers: { location: '/users/7', [TURNED_AWAY_HEADER]: '1' } }),
   );
 });
 
@@ -136,6 +140,24 @@ describe('the http.request channel', () => {
     expect(ended[0]!.reload).toBeUndefined();
     expect(ended[1]).toMatchObject({ status: 409, location: '/users/me', reload: 'history' });
     expect(ended[2]!.location).toBeUndefined();
+  });
+
+  it('says where a turned-away write was sent', async () => {
+    const { application, kernel } = await boot();
+    const ended: HttpRequestMessage[] = [];
+    const off = channels.subscribe(application, 'http.request', { end: (message) => void ended.push(message) });
+
+    try {
+      await kernel.request('/turned-away', {
+        method: 'POST',
+        headers: { [PAGE_HEADER]: PROTOCOL_VERSION, [TURNED_AWAY_HEADER]: '1' },
+      });
+    } finally {
+      off();
+    }
+
+    expect(ended[0]).toMatchObject({ status: 204, location: '/users/7', locationRoutePath: '/users/:user' });
+    await application.shutdown();
   });
 
   it('builds no message while nobody listens — not one, for any channel', async () => {

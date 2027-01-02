@@ -296,7 +296,10 @@ export function protocolHeaders(): Record<string, string> {
  */
 export const ACTION_HEADER = 'x-marmeon-action';
 
-/** With an action's `204`: where its controller redirected to — the client says so (`{ kind: 'redirect' }`), it does not go there. */
+/**
+ * With an action's `204`: where its controller redirected to — the client says so (`{ kind: 'redirect' }`), it does not go there.
+ * With the `204` of a turned-away write ({@link TURNED_AWAY_HEADER}): the address the client asks for itself.
+ */
 export const ACTION_REDIRECT_HEADER = 'x-marmeon-redirect';
 
 /** Whether `request` is an action's (`x-marmeon-action`) — by the header being there, as for a validation and an upload. */
@@ -346,6 +349,13 @@ export const CONFLICT_HEADER = 'x-marmeon-conflict';
  * a status, nor on the error page of the GET a redirect led to (307 and 308 keep the method, and are marked).
  */
 export const ERROR_HEADER = 'x-marmeon-error';
+
+/**
+ * `1` on the request of a visit's write: the client reads the answer below. `1` on the redirect of a middleware: the handler
+ * did not run. The server answers such a write with `204`, this header as `1` and the address in
+ * {@link ACTION_REDIRECT_HEADER}.
+ */
+export const TURNED_AWAY_HEADER = 'x-marmeon-turned-away';
 
 /**
  * With a 409: where the client loads fully — after a deployment (asset version)

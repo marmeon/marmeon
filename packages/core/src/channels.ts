@@ -69,8 +69,9 @@ export interface HttpRequestMessage extends MessageBase, Ended {
   /** The response's status. */
   status?: number;
   /**
-   * Where the response sends the browser — a redirect's `Location`, or with a 409 the protocol's `x-marmeon-location` (a full
-   * reload: a new build, or crossing the sign-in boundary) — raw: redact before recording.
+   * Where the response sends the browser — a redirect's `Location`, with a 409 the protocol's `x-marmeon-location` (a full
+   * reload: a new build, or crossing the sign-in boundary), or with the 204 of a write a middleware turned away its
+   * `x-marmeon-redirect` — raw: redact before recording.
    */
   location?: string;
   /** The route pattern of `location`, when it is a URL of this app that a route matches — as {@link refererRoutePath}. */
