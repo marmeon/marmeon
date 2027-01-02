@@ -268,6 +268,15 @@ export function mayAggregate(node: ExpressionNode | ParamNode | null | undefined
   return holdsAggregate(node) || codeHas(node, AGGREGATES) || below(node).some(mayAggregate);
 }
 
+/** Whether a column of `own` stands in the part, outside any query and any `sql`: it is then a value that the builder writes. */
+function holdsOwn(node: ExpressionNode | ParamNode | null | undefined, own: ReadonlySet<Source>): boolean {
+  if (!node || node.kind === 'param' || node.kind === 'sql') return false;
+  if (node.kind === 'column') return own.has(node.source);
+  if (node.kind === 'revealed') return holdsOwn(node.of, own);
+
+  return below(node).some((part) => holdsOwn(part, own));
+}
+
 /** Whether the text of `sql` is one call of an aggregate, over the rows of the select that has `own` as its sources. */
 function isCall({ texts, parts }: SqlNode, own: ReadonlySet<Source>): boolean {
   // `_` stands for each part, so that one behind the call is seen.
@@ -284,20 +293,23 @@ function isCall({ texts, parts }: SqlNode, own: ReadonlySet<Source>): boolean {
   const inner = code.slice(call[0].length, end - 1);
 
   if (code.slice(end).trim() || /\b(?:select|with|values|over)\b/i.test(inner)) return false;
-  // Only `count` takes `*`.
-  if (inner.trim() === '*') return true;
+  // `*`, which only `count` takes, or a whole number alone: the aggregate names no column, so it is of this select.
+  if (/^\s*(?:\*|\d+)\s*$/.test(inner)) return true;
 
-  return parts.some((part) => part?.kind === 'column' && own.has(part.source));
+  return parts.some((part) => holdsOwn(part, own));
 }
 
 /**
- * Whether the part makes the select that has `own` as its sources aggregate, by proof: `sql` that is as a whole one call of an
- * aggregate, without `over`, that is `count(*)` or has a column of `own` as a value. Whatever else `sql` holds proves nothing,
+ * Whether the part makes the select that has `own` as its sources aggregate, by proof. An aggregate of `fn` does where it
+ * counts rows, reads a column of `own` as a value, or reads a `constant()`. `sql` does where it is as a whole one call of an
+ * aggregate, without `over`, over `*`, a whole number or a column of `own` as a value. Whatever else it holds proves nothing,
  * the parts inside it neither: they may stand in a query or a window of its text. Unlike {@link mayAggregate}, no guess.
  */
 export function surelyAggregates(node: ExpressionNode | ParamNode | null | undefined, own: ReadonlySet<Source>): boolean {
   if (!node || node.kind === 'param') return false;
   if (node.kind === 'sql') return isCall(node, own);
+  // A column that `sql` or a query names may be one of the query outside, which the aggregate is then of.
+  if (node.kind === 'aggregate') return !node.of || node.of.kind === 'constant' || holdsOwn(node.of, own);
 
   return below(node).some((part) => surelyAggregates(part, own));
 }
