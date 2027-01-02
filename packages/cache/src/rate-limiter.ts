@@ -358,7 +358,7 @@ export class RateLimiter {
 
   /**
    * Whether `key` used up `maxAttempts` — a read, for showing a state. To let an attempt through, use `attempt()`:
-   * checking here and counting afterwards is a race. A `maxAttempts` that is no number, such as `NaN`, rejects with a `TypeError`.
+   * checking here and counting afterwards is a race. A `maxAttempts` that does not convert to a number, such as `NaN`, rejects with a `TypeError`.
    */
   async tooManyAttempts(key: string, maxAttempts: number): Promise<boolean> {
     // No count is ever `>= NaN`: such a limit would never be reached.

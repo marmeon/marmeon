@@ -99,7 +99,7 @@ function assertSeconds(value: unknown, call: 'create' | 'consume' | 'prune', nam
   if (isNoNumber(value)) throw new TypeError(`DatabasePasswordResetTokens.${call}() needs ${name} to be a number of seconds.`);
 }
 
-/** The default {@link PasswordResetTokenStore}, on the app's `password_reset_tokens` table (or the one named by `table`). `create()`, `consume()` and `prune()` reject with a `TypeError` for seconds that are no number, such as `NaN`. On MySQL an address that is not a string throws a `TypeError`: see `docs/authentication.md#mysql`. */
+/** The default {@link PasswordResetTokenStore}, on the app's `password_reset_tokens` table (or the one named by `table`). `create()`, `consume()` and `prune()` reject with a `TypeError` for seconds that do not convert to a number, such as `NaN`. On MySQL an address that is not a string throws a `TypeError`: see `docs/authentication.md#mysql`. */
 export class DatabasePasswordResetTokens extends PasswordResetTokenStore {
   readonly #connections: Connections;
   readonly #clock: Clock;
