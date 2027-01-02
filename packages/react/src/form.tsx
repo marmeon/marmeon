@@ -521,6 +521,8 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
 
     return { controls, card };
   }, []);
+  // The fields the last write found enabled: the elements, as a page can move a row to another name.
+  const written = useRef<readonly Element[]>([]);
   const keep = useCallback(
     (nextErrors: Partial<Record<string, string>>) => {
       const form = element.current;
@@ -539,7 +541,11 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
           !((noted.card.has(name) || card.has(name)) && !remember.include.includes(fieldPath(name))) &&
           !isSensitiveRememberField(fieldPath(name), remember.include);
         const entries = formEntries(form).filter(([name]) => allowed(name));
-        const names = [...new Set(controls.map((control) => control.name).filter((name) => name && allowed(name)))];
+        // A disabled field is not in the form's data: its name is left out with its value, or it would be restored empty.
+        const enabled = controls.filter((control) => !control.matches(':disabled'));
+        const names = [...new Set(enabled.map((control) => control.name).filter((name) => name && allowed(name)))];
+
+        written.current = enabled;
         const unchanged = !unsavedNames(form).some(allowed);
 
         // Nothing typed and nothing to show: nothing to keep.
@@ -557,8 +563,8 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
     [remember?.key, remember?.include.join(','), store, rememberKey, unsavedNames, noteSensitive],
   );
 
-  // The `keep` that had an entry (another one once the store or the key changes). The app may disable an edited field for a
-  // while: the entry goes then, and comes back when the field does.
+  // The `keep` that had an entry (another one once the store or the key changes). An input event while an edited field is
+  // disabled writes without it, and may drop the entry: it comes back when the field does.
   const hadEntry = useRef<typeof keep | undefined>(undefined);
 
   // A field that a render of the form brings is noted before a toggle can show it as text, with or without an entry.
@@ -567,15 +573,24 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
     // Before this commit's writes, which may delete the entry.
     if (store?.has(rememberKey)) hadEntry.current = keep;
   });
-  // Not while a request runs: fields the app disables then are not in the form's data. Its end writes what is unsaved. This
-  // holds for commits only: an input event during a request still writes, and the end of the request repairs that.
+  // A write on a commit would lose what the entry holds of a field the app has disabled since, for the form's request or for
+  // anything else.
+  const disablesKept = () =>
+    store?.has(rememberKey) === true && written.current.some((control) => control.isConnected && control.matches(':disabled'));
+  // Errors that changed are written anyway: the entry would show the old ones. `processing` is a dependency for the end of a
+  // request: a first write still waiting when the request disabled the fields kept nothing.
+  const writtenErrors = useRef(JSON.stringify(errors));
+
   useEffect(() => {
-    if (!processing) keep(errors);
+    const next = JSON.stringify(errors);
+
+    if (next !== writtenErrors.current || !disablesKept()) keep(errors);
+    writtenErrors.current = next;
   }, [keep, errors, processing]);
   // A page can move a list's rows without any input, so an entry follows every commit. None is made where none was: a page
   // that only changes values left nothing to keep.
   useEffect(() => {
-    if (!processing && (store?.has(rememberKey) || hadEntry.current === keep)) keep(errors);
+    if ((store?.has(rememberKey) || hadEntry.current === keep) && !disablesKept()) keep(errors);
   });
 
   // Saved: the form starts over at what it shows once the request is over (fields disabled meanwhile are back), values the answer's
@@ -890,7 +905,6 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
       setRefilled(false);
       resetFields();
       baseline.current = undefined;
-      hadEntry.current = undefined;
       edited.current.clear();
       setErrors(errorRecord());
       setConflict(undefined);

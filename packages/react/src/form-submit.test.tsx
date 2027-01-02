@@ -911,6 +911,36 @@ function Locked({ ask }: { ask?: true }) {
   );
 }
 
+/** The app disables a whole group of fields by a state beside the form; one field is always disabled. */
+function Grouped({ version, stamp }: { version: string; stamp?: number }) {
+  const [busy, setBusy] = useState(false);
+  const router = useRouter();
+
+  return (
+    <>
+      <button type="button" data-testid="busy" onClick={() => setBusy(!busy)} />
+      <Form route="profile.update" remember data-testid="form" {...callbacks}>
+        {(form) => (
+          <>
+            <fieldset disabled={busy}>
+              <input name="note" defaultValue="n" data-testid="note" />
+              <input type="checkbox" name="news" defaultChecked data-testid="news" />
+            </fieldset>
+            <input name="fixed" defaultValue="x" disabled />
+            <input name="open" defaultValue="" data-testid="open" />
+            <input type="hidden" name="version" value={version} />
+            <EntryProbe />
+            <p data-testid="stamp">{stamp}</p>
+            <button type="button" data-testid="poll" onClick={() => void router.reload({ async: true })} />
+            <button type="button" data-testid="clear" onClick={() => form.clearErrors()} />
+          </>
+        )}
+      </Form>
+      <Aside />
+    </>
+  );
+}
+
 /** A password field that takes another position by a state of its own: the form does not render with it. */
 function Shifts() {
   const [position, setPosition] = useState(0);
@@ -1016,7 +1046,7 @@ function Picked() {
 }
 
 /**
- * Remembered rows, named by position and keyed by their id, which each sends in a hidden field (`ids`: in a visible one, in
+ * Remembered rows (the box of `locked` is always disabled), named by position and keyed by their id, which each sends in a hidden field (`ids`: in a visible one, in
  * none, in one outside the form element, or in one that only a saved row, with an id, has).
  */
 function KeptRows({
@@ -1050,7 +1080,7 @@ function KeptRows({
       {rows.map((id, index) => (
         <p key={id}>
           {(ids === 'hidden' || ids === 'visible' || (ids === 'saved' && id !== '')) && idField(id, index)}
-          <input type="checkbox" name={`rows[${index}][done]`} data-testid={`row-${id}`} />
+          <input type="checkbox" name={`rows[${index}][done]`} disabled={id === 'locked'} data-testid={`row-${id}`} />
           <input name={`rows[${index}][links][0][url]`} defaultValue="" data-testid={`url-${id}`} />
           <Word id={id} name={`rows[${index}][word]`} />
         </p>
@@ -1451,6 +1481,7 @@ const pages: Record<string, PageComponent> = {
   PortalRows,
   PolledRows,
   KeptRows,
+  Grouped,
   Locked,
   Opens,
   Tokens,
@@ -2579,6 +2610,26 @@ const stubSelectEntries = () =>
       }
     },
   );
+
+/** As a browser does: a control in a disabled fieldset is disabled, and the form leaves it out. happy-dom does neither. */
+const stubDisabledFieldsets = () => {
+  const inDisabled = (control: Element) => control.closest('fieldset[disabled]') !== null;
+  const matches = Element.prototype.matches;
+
+  vi.spyOn(Element.prototype, 'matches').mockImplementation(function (this: Element, selector: string) {
+    return (selector === ':disabled' && inDisabled(this)) || matches.call(this, selector);
+  });
+  vi.stubGlobal(
+    'FormData',
+    class extends FormData {
+      constructor(form?: HTMLFormElement, submitter?: HTMLElement | null) {
+        super(form, submitter);
+        for (const control of form?.querySelectorAll<HTMLInputElement>('[name]') ?? [])
+          if (inDisabled(control)) this.delete(control.name);
+      }
+    },
+  );
+};
 
 describe('a page that moves the rows of a saved <Form>', () => {
   const A = { id: 'a', on: true };
@@ -4197,6 +4248,124 @@ describe('the rows of a <Form remember>', () => {
     await written();
     await click('busy');
     await click('busy');
+    await leaveAndReturn();
+    expect(value('note')).toBe('q');
+  });
+
+  it('keeps the input of a field that is still disabled when the page is left', async () => {
+    await mount(page('Locked'));
+    await type('note', 'q');
+    await written();
+    await click('busy');
+    await leaveAndReturn();
+    expect(value('note')).toBe('q');
+  });
+
+  it('keeps the input of a group of fields that is still disabled when the page is left', async () => {
+    stubDisabledFieldsets();
+
+    try {
+      await mount(page('Grouped', { version: '1' }));
+      await type('note', 'q');
+      await written();
+      await click('busy');
+      await leaveAndReturn();
+      expect([value('note'), checked('news')]).toEqual(['q', true]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('keeps an unchecked box of a group of fields that is still disabled when the page is left', async () => {
+    stubDisabledFieldsets();
+
+    try {
+      await mount(page('Grouped', { version: '1' }));
+      await click('news');
+      await written();
+      await click('busy');
+      await leaveAndReturn();
+      expect(checked('news')).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('leaves a disabled field as the page shows it when another one was edited before the page is left', async () => {
+    stubDisabledFieldsets();
+
+    try {
+      await mount(page('Grouped', { version: '1' }));
+      await click('busy');
+      await type('open', 'x');
+      await written();
+      await leaveAndReturn();
+      expect([value('open'), checked('news')]).toEqual(['x', true]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('follows an edited row although a row that is always disabled takes its place', async () => {
+    await mount(rowsPage(['b', 'locked']));
+    await click('row-b');
+    await written();
+    await poll(['locked', 'b']);
+    await leaveAndReturn();
+    expect([checked('row-locked'), checked('row-b')]).toEqual([false, true]);
+  });
+
+  it('keeps the input of a disabled field when another one is edited and taken back meanwhile', async () => {
+    await mount(page('Locked'));
+    await type('note', 'q');
+    await written();
+    await click('busy');
+    await type('open', 'x');
+    await type('open', '');
+    await click('busy');
+    await leaveAndReturn();
+    expect(value('note')).toBe('q');
+  });
+
+  it('writes a page’s newer value beside a field that is always disabled', async () => {
+    await mount(page('Grouped', { version: '1' }));
+    await type('note', 'q');
+    await written();
+    const stamp = ++stamps;
+
+    await click('poll');
+    await until(() => expect(server).toHaveLength(1));
+    await act(async () => server[0]!.answer(json(page('Grouped', { version: '2', stamp }))));
+    await until(() => expect($('stamp').textContent).toBe(String(stamp)));
+    expect(entry()).toContain('["version","2"]');
+  });
+
+  it('keeps the errors as they are now while a field is disabled', async () => {
+    stubDisabledFieldsets();
+
+    try {
+      await mount(page('Grouped', { version: '1', errors: { note: ['Taken.'] } }));
+      await type('note', 'q');
+      await written();
+      await click('busy');
+      await click('clear');
+      expect((entries!.get('form:profile.update') as { errors: object }).errors).toEqual({});
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('writes input at the end of a request that began before its first write could run', async () => {
+    await mount(page('Locked'));
+    const write = holdWrites();
+
+    await type('note', 'q');
+    await submit();
+    // The held write runs now, with the field disabled: it keeps nothing.
+    await write('last');
+    await answer(refused(500));
+    await until(() => expect(failureDialog()).not.toBeNull());
+    await closeFailure();
     await leaveAndReturn();
     expect(value('note')).toBe('q');
   });
