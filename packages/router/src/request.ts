@@ -1,5 +1,6 @@
 import { CookieJar, type CookieDefaults } from './cookies.ts';
 import { HttpError } from './errors.ts';
+import { formBodyFields } from './form-body.ts';
 import { buildFields, fieldSegments } from './form-data.ts';
 import { RequestNonce } from './nonce.ts';
 
@@ -234,7 +235,7 @@ async function parseInput(request: Request): Promise<Input> {
   }
 
   if (type === 'application/x-www-form-urlencoded') {
-    const form = new URLSearchParams(new TextDecoder().decode(await requestBytes(request)));
+    const form = formBodyFields(new TextDecoder().decode(await requestBytes(request)));
 
     return build(form);
   }
