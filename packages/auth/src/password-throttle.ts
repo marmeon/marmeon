@@ -24,6 +24,26 @@ const ACCOUNT_DAY_WINDOW = { attempts: 100, seconds: 86_400 } as const;
 
 type Names = Pick<GuardNames, 'limiterKey'>;
 
+/**
+ * The guard a scope comes from. An enumerable symbol and not a WeakMap: `{ ...scope, typed: false }` must keep its guard, or the check
+ * would count against the app's user with the same id. `Symbol.for`, so that a second installed copy of the package reads it too.
+ */
+const SCOPE_GUARD: unique symbol = Symbol.for('marmeon.auth.passwordCheckGuard');
+
+interface GuardScope extends PasswordCheckScope {
+  readonly [SCOPE_GUARD]?: Names;
+}
+
+/** `scope` as the guard of `names` hands it out; the app guard's stays as it is, since a scope without a guard is the app's. @internal */
+export function guardPasswordCheckScope(scope: PasswordCheckScope, names: Names): PasswordCheckScope {
+  if (names === APP_GUARD_NAMES) return scope;
+  const bound: GuardScope = { ...scope, [SCOPE_GUARD]: names };
+
+  return bound;
+}
+
+const namesOf = (scope: GuardScope): Names => scope[SCOPE_GUARD] ?? APP_GUARD_NAMES;
+
 const sessionKey = (window: string, scope: PasswordCheckScope, names: Names) =>
   names.limiterKey(`password-check-${window}:session:${scope.session}`);
 const accountKey = (userId: number | string, names: Names) => names.limiterKey(`password-check-hour:account:${userId}`);
@@ -54,14 +74,17 @@ export type PasswordCheckError = { readonly kind: 'invalid-password' } | Passwor
  * (`attempt()`), the hourly and daily count of password checks start over with a completed password reset, and the daily cap of
  * an app's own secret only by waiting: it is counted apart and a reset leaves it.
  * For a password, `Auth.checkPassword()` is the way: it counts, checks and clears. This is for the app's own secrets of a signed-in user.
- * It counts under the app guard's names, whichever guard the scope comes from: use it for users of the app guard.
+ * It counts under the names of the guard whose `passwordCheckScope()` gave the scope, also for a copy by spread or `Object.assign()`.
+ * Every other scope counts as the app guard's: one you build yourself, a `structuredClone()`, one read back from JSON. Take the scope
+ * and `userId` from the same guard.
  */
 export async function takePasswordCheck(
   limiter: RateLimiter,
   scope: PasswordCheckScope,
   userId: number | string,
 ): Promise<PasswordThrottled | undefined> {
-  const key = ownSecretDayKey(userId, APP_GUARD_NAMES);
+  const names = namesOf(scope);
+  const key = ownSecretDayKey(userId, names);
   const heldByTheDay = async (): Promise<PasswordThrottled> => ({
     kind: 'throttled',
     retryAfterSeconds: Math.max(1, await limiter.availableInSeconds(key)),
@@ -70,7 +93,7 @@ export async function takePasswordCheck(
 
   // A check this day refuses anyway must not use up the counts of the password checks, which `checkPassword()` shares.
   if (await limiter.tooManyAttempts(key, ACCOUNT_DAY_WINDOW.attempts)) return heldByTheDay();
-  const held = await takeGuardPasswordCheck(limiter, scope, userId, APP_GUARD_NAMES);
+  const held = await takeGuardPasswordCheck(limiter, scope, userId, names);
 
   if (held !== undefined) return held;
   // The gate: the read above alone would let parallel checks slip past the cap.
@@ -121,9 +144,12 @@ export async function takeGuardPasswordCheck(
   return { kind: 'throttled', retryAfterSeconds: Math.max(1, ...waits), ...(account ? { account: true as const } : {}) };
 }
 
-/** A right password clears the sign-in's minute (the hours stay: a slow guesser is still counted). */
+/**
+ * A right password clears the sign-in's minute (the hours stay: a slow guesser is still counted). It clears the minute of the guard
+ * the scope comes from, chosen as in {@link takePasswordCheck}.
+ */
 export function clearPasswordCheck(limiter: RateLimiter, scope: PasswordCheckScope): Promise<void> {
-  return clearGuardPasswordCheck(limiter, scope, APP_GUARD_NAMES);
+  return clearGuardPasswordCheck(limiter, scope, namesOf(scope));
 }
 
 /** {@link clearPasswordCheck} for the guard of `names`. @internal */

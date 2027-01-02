@@ -146,7 +146,7 @@ export class SignInThrottle {
       key,
       `${key}|notice`,
       ...accountCheckKeys(userId, this.#names),
-      ownSecretDayKey(userId, this.#names), // only the app guard's is ever counted, see `takePasswordCheck()`
+      ownSecretDayKey(userId, this.#names),
       ...twoFactorCounterKeys(userId, this.#names),
       confirmKey(userId, this.#names),
     ]);

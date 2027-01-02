@@ -56,6 +56,7 @@ import type { DeviceCookie } from './sign-in-throttle.ts';
 import { AccountClaimLost } from './new-password.ts';
 import {
   clearGuardPasswordCheck,
+  guardPasswordCheckScope,
   takeGuardPasswordCheck,
   type PasswordCheckError,
   type PasswordCheckScope,
@@ -705,6 +706,7 @@ export class Auth {
   /**
    * Whose password checks these are, for `takePasswordCheck()`: this sign-in's own key, and whether it began with a typed password.
    * A session without a key gets one now; on a read-only request it is counted under a hash of the session id, with the account's cap.
+   * The scope keeps its guard: `takePasswordCheck()` counts under that guard's names.
    * Throws without a started session: a password check needs a signed-in user.
    */
   passwordCheckScope(): PasswordCheckScope {
@@ -715,12 +717,13 @@ export class Auth {
 
     if (typeof stored === 'string') key = stored;
     else {
-      if (this.#session.readOnly) return { session: sessionScope(this.#session.id), typed: false };
+      if (this.#session.readOnly)
+        return guardPasswordCheckScope({ session: sessionScope(this.#session.id), typed: false }, this.#guard.names);
       key = randomBytes(16).toString('base64url');
       this.#write('throttleKey', key);
     }
 
-    return { session: key, typed: this.#read('typedPassword') === true };
+    return guardPasswordCheckScope({ session: key, typed: this.#read('typedPassword') === true }, this.#guard.names);
   }
 
   /** Whether a password was typed, a passkey proven (`passkeys.confirm()`, a passwordless sign-in) or a linked provider confirmed (see `docs/oauth.md#confirming-with-a-provider`) within `within`, a {@link Duration} (a number is seconds; default `AUTH_PASSWORD_TIMEOUT_SECONDS`). An invalid `within` throws; a missing or implausible confirmation time is `false`. */

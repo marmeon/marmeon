@@ -1,9 +1,16 @@
 import { accountScope } from '@marmeon/session/internal';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { rememberCookieName } from './config.ts';
 import { SessionFingerprints } from './fingerprint.ts';
 import { APP_GUARD_NAMES, guardNames, isGuardName } from './guard-names.ts';
-import { clearGuardPasswordCheck, clearPasswordCheck, takeGuardPasswordCheck, takePasswordCheck } from './password-throttle.ts';
+import {
+  clearGuardPasswordCheck,
+  clearPasswordCheck,
+  guardPasswordCheckScope,
+  takeGuardPasswordCheck,
+  takePasswordCheck,
+  type PasswordCheckScope,
+} from './password-throttle.ts';
 import { AUTH_SESSION_KEYS, readAuth, writeAuth } from './session-keys.ts';
 import type { Session } from '@marmeon/session';
 import type { RateLimiter } from '@marmeon/cache';
@@ -229,6 +236,20 @@ describe('what a guard keeps apart', () => {
     expect(await takePasswordCheck(limiter, typed, 1)).toBeUndefined();
   });
 
+  it('keeps the guard of a scope for a second installed copy of the package', async () => {
+    const { counts, limiter } = counting();
+    const scope = guardPasswordCheckScope({ session: 'sign-in', typed: true }, guardNames('office'));
+
+    vi.resetModules();
+    const second = await import('./password-throttle.ts');
+
+    expect(second.takePasswordCheck, 'really another copy').not.toBe(takePasswordCheck);
+    await second.takePasswordCheck(limiter, scope, 1);
+
+    expect(counts.size).toBeGreaterThan(0);
+    for (const key of counts.keys()) expect(key).toMatch(/^guard:office\|/);
+  });
+
   it('clears the minute of one guard’s sign-in only: the same sign-in scope in the app and in a guard are two counters', async () => {
     const { counts, limiter } = counting();
     const office = guardNames('office');
@@ -248,6 +269,39 @@ describe('what a guard keeps apart', () => {
     await clearGuardPasswordCheck(limiter, scope, office);
     expect(counts.has(officeMinute), 'the guard’s counter is gone').toBe(false);
     expect(counts.has(appMinute), 'the app’s counter stays').toBe(true);
+  });
+});
+
+describe('the guard a password check scope keeps', () => {
+  const hand = { session: 'sign-in', typed: true };
+  const officeScope = () => guardPasswordCheckScope(hand, guardNames('office'));
+
+  it.each<[string, (scope: PasswordCheckScope) => PasswordCheckScope]>([
+    ['the scope itself', (scope) => scope],
+    ['a spread copy with another `typed`', (scope) => ({ ...scope, typed: false })],
+    ['an Object.assign copy', (scope) => Object.assign({}, scope)],
+  ])('counts under the guard’s names for %s', async (_, copy) => {
+    const { counts, limiter } = counting();
+
+    await takePasswordCheck(limiter, copy(officeScope()), 1);
+
+    expect(counts.size).toBeGreaterThan(0);
+    for (const key of counts.keys()) expect(key).toMatch(/^guard:office\|/);
+  });
+
+  it('counts a scope built by hand, cloned or read back from JSON as the app’s', async () => {
+    for (const scope of [hand, structuredClone(officeScope()), JSON.parse(JSON.stringify(officeScope())) as PasswordCheckScope]) {
+      const { counts, limiter } = counting();
+
+      await takePasswordCheck(limiter, scope, 1);
+
+      expect([...counts.keys()].filter((key) => key.startsWith('guard:'))).toEqual([]);
+      expect(counts.get('own-secret-check-day:account:1')).toBe(1);
+    }
+  });
+
+  it('leaves the app guard’s scope a plain object', () => {
+    expect(guardPasswordCheckScope(hand, APP_GUARD_NAMES)).toBe(hand);
   });
 });
 
