@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   ACTION_HEADER,
+  ACTION_REDIRECT_HEADER,
   LOCATION_HEADER,
   PAGE_HEADER,
   REGION_HEADER,
   RELOAD_HEADER,
+  TURNED_AWAY_HEADER,
   VALIDATE_HEADER,
   type PageObject,
   PROTOCOL_VERSION,
@@ -54,6 +56,11 @@ function server(win: FakeWindow) {
       return new Response(JSON.stringify({ errors: { email: ['taken'] } }), {
         status: 422,
         headers: { 'content-type': 'application/json' },
+      });
+    if (pathname === '/guarded' && init.method !== 'GET')
+      return new Response(null, {
+        status: 204,
+        headers: { [TURNED_AWAY_HEADER]: '1', [ACTION_REDIRECT_HEADER]: '/login' },
       });
     if (pathname === '/logout')
       return new Response(null, { status: 409, headers: { [LOCATION_HEADER]: '/login', [RELOAD_HEADER]: 'history' } });
@@ -176,6 +183,89 @@ describe('the devtools data feature — every request of the client core, by kin
     await win.fetch('/api/anything');
     expect(api.timeline.length).toBe(before);
     expect(win.requests.some((request) => request.headers[ACTION_HEADER] === 'true')).toBe(true);
+  });
+
+  it('a turned-away write: its 204, then the request for its page as the same kind of visit', async () => {
+    const { api, navigator, layers } = tab();
+
+    await navigator.visit('/guarded', { method: 'put', name: 'save' });
+    expect(kinds(api)).toEqual(['visit PUT /guarded 204 redirect', 'visit GET /login 200 ok']);
+    expect(last(api)).toMatchObject({ component: 'users/Show', name: 'save' });
+    await navigator.visit('/guarded', { method: 'put', only: ['secret'] });
+    expect(kinds(api).slice(2)).toEqual(['partial PUT /guarded 204 redirect', 'partial GET /login 200 ok']);
+    await navigator.visit('/users/1/edit', { layer: true });
+    await layers()[0]!.visit('/guarded', { method: 'put' });
+    expect(kinds(api).slice(-2)).toEqual(['layer PUT /guarded 204 redirect', 'layer GET /login 200 ok']);
+  });
+
+  it('a request for that address that is none of a visit stays a restore, also after an aborted turned-away write', async () => {
+    const { api, navigator, win } = tab();
+    const handler = win.handler;
+    let other: Promise<unknown> | undefined;
+
+    win.handler = (url, init) => {
+      if (init.method === 'PUT') other = navigator.visit('/users/2');
+
+      return handler(url, init);
+    };
+
+    await navigator.visit('/guarded', { method: 'put' });
+    await other;
+    await win.fetch('/login', { headers: { [PAGE_HEADER]: PROTOCOL_VERSION } });
+    await settle();
+    expect(last(api)).toMatchObject({ kind: 'restore', url: '/login' });
+  });
+
+  it('an action answered like a turned-away write leaves a later request of that address what it is', async () => {
+    const { api, navigator, win } = tab();
+
+    await withActions(navigator).action('/guarded', { method: 'put' });
+    await settle();
+    await win.fetch('/login', { headers: { [PAGE_HEADER]: PROTOCOL_VERSION } });
+    await settle();
+    expect(last(api)).toMatchObject({ kind: 'restore', url: '/login' });
+  });
+
+  it('a turned-away upload over XHR: the request for its page has the visit’s kind and name', async () => {
+    const { api, navigator, win } = tab();
+
+    win.XMLHttpRequest = class extends EventTarget {
+      readonly upload = new EventTarget();
+      readonly status = 204;
+      readonly statusText = '';
+      readonly responseText = '';
+      responseURL = '';
+      open(_method: string, url: string) {
+        this.responseURL = url;
+      }
+
+      setRequestHeader() {}
+      getAllResponseHeaders() {
+        return `${TURNED_AWAY_HEADER}: 1\r\n${ACTION_REDIRECT_HEADER}: /login\r\n`;
+      }
+
+      abort() {}
+      send() {
+        this.dispatchEvent(new Event('load'));
+      }
+    } as never;
+    const data = new FormData();
+
+    data.append('avatar', new Blob(['x']), 'x.png');
+    await navigator.visit('/guarded', { method: 'post', data, name: 'avatar', onProgress: () => {} });
+    await settle();
+    expect(last(api)).toMatchObject({ kind: 'visit', method: 'GET', url: '/login', name: 'avatar', outcome: 'ok' });
+  });
+
+  it('two turned-away writes to one address keep their own names', async () => {
+    const { api, navigator } = tab();
+
+    await Promise.all(['first', 'second'].map((name) => navigator.visit('/guarded', { method: 'put', async: true, name })));
+    await settle();
+    expect(api.timeline.filter((entry) => entry.method === 'GET').map((entry) => [entry.kind, entry.name])).toEqual([
+      ['background', 'first'],
+      ['background', 'second'],
+    ]);
   });
 
   it('a postponed new build (409 version, kept): its request shows the reload and why — the document stays', async () => {

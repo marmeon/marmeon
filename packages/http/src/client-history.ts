@@ -8,6 +8,7 @@ import {
   LOCATION_HEADER,
   PAGE_HEADER,
   RELOAD_HEADER,
+  TURNED_AWAY_HEADER,
 } from './protocol.ts';
 import { isVisit } from './protocol-request.ts';
 
@@ -49,7 +50,16 @@ export class ClientHistory {
 export type SiteData = 'cache' | 'storage';
 
 /** Headers of a page, redirect or conflict that make no sense on the bodiless 409 that replaces it: the client leaves before it reads flash messages, and a big header there would stop a proxy from passing the cookies. */
-const DROPPED = ['location', 'content-type', 'content-length', PAGE_HEADER, CONFLICT_HEADER, ERROR_HEADER, FLASH_HEADER];
+const DROPPED = [
+  'location',
+  'content-type',
+  'content-length',
+  PAGE_HEADER,
+  CONFLICT_HEADER,
+  ERROR_HEADER,
+  FLASH_HEADER,
+  TURNED_AWAY_HEADER,
+];
 
 /**
  * Applies {@link ClientHistory} to the response — in the `web` group, outside the session, so the session sees the response

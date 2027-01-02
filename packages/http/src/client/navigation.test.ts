@@ -1,13 +1,19 @@
 import {
+  ACTION_REDIRECT_HEADER,
   CONFLICT_HEADER,
   ERROR_HEADER,
   LOCATION_HEADER,
   PAGE_HEADER,
+  PARTIAL_COMPONENT_HEADER,
+  PARTIAL_DATA_HEADER,
+  PARTIAL_EXCEPT_HEADER,
   RELOAD_HEADER,
+  SUBMIT_HEADER,
+  TURNED_AWAY_HEADER,
   type PageObject,
   PROTOCOL_VERSION,
 } from '../protocol.ts';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isHistoryState, mergePage, Navigator, type VisitError } from './navigation.ts';
 import type { PatchTarget } from './optimistic.ts';
 import { boot, FakeEntry, FakeWindow, historyFeatures, ORIGIN, page, pageResponse, PATHS, settle } from './test-window.ts';
@@ -2622,5 +2628,340 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
 
       expect((mergePage(mergePage(current, unmatched), unmatched).props.list as { data: unknown[] }).data).toHaveLength(6);
     });
+  });
+});
+
+describe('Navigator — a write a middleware turned away', () => {
+  afterEach(() => void vi.unstubAllGlobals());
+
+  const turnedAway = (to: string) =>
+    new Response(null, { status: 204, headers: { [TURNED_AWAY_HEADER]: '1', [ACTION_REDIRECT_HEADER]: to } });
+  const login = () => pageResponse(page('/login', {}, 'auth/Login'));
+  /** Answers every write with the mark, every GET with the login page. */
+  const signedOut = (win: FakeWindow) =>
+    void (win.handler = (_url, init) => (init.method === 'GET' ? login() : turnedAway('/login')));
+
+  function setup(url = '/users/1') {
+    const win = new FakeWindow(`${ORIGIN}${url}`);
+    const app = boot(win, page(url));
+    const log: string[] = [];
+
+    for (const event of ['start', 'success', 'error', 'exception', 'cancel', 'finish'] as const)
+      app.navigator.on(event, () => void log.push(event));
+
+    return { win, log, ...app };
+  }
+
+  it.each(['post', 'put', 'patch', 'delete'] as const)(
+    'shows the page a turned-away %s was sent to and fires only start and finish',
+    async (method) => {
+      const { win, log, navigator, visible } = setup();
+      const calls: string[] = [];
+
+      signedOut(win);
+      const shown = await navigator.visit('/users/1', {
+        method,
+        data: { name: 'Ada' },
+        onSuccess: () => calls.push('success'),
+        onError: () => calls.push('error'),
+      });
+
+      expect(shown?.component).toBe('auth/Login');
+      expect(visible().component).toBe('auth/Login');
+      expect(win.current.url).toBe(`${ORIGIN}/login`);
+      expect(win.entries.map((entry) => entry.url)).toEqual([`${ORIGIN}/users/1`, `${ORIGIN}/login`]);
+      expect(win.requests.map((request) => [request.method, request.url])).toEqual([
+        [method.toUpperCase(), `${ORIGIN}/users/1`],
+        ['GET', `${ORIGIN}/login`],
+      ]);
+      expect(calls).toEqual([]);
+      expect(log).toEqual(['start', 'finish']);
+    },
+  );
+
+  it('asks for that page without the body, the content type and the CSRF token, and with the caller’s headers', async () => {
+    vi.stubGlobal('document', { cookie: 'XSRF-TOKEN=from-the-cookie' });
+    const { win, navigator } = setup();
+    const bodies: unknown[] = [];
+
+    win.handler = (_url, init) => {
+      bodies.push(init.body);
+
+      return init.method === 'GET' ? login() : turnedAway('/login');
+    };
+
+    await navigator.visit('/users/1', { method: 'put', data: { name: 'Ada' }, headers: { [SUBMIT_HEADER]: 'id-1' } });
+    const [write, read] = win.requests;
+
+    expect(write!.headers).toMatchObject({
+      'x-xsrf-token': 'from-the-cookie',
+      'content-type': 'application/json',
+      [TURNED_AWAY_HEADER]: '1',
+      [SUBMIT_HEADER]: 'id-1',
+    });
+    expect(read!.headers).toMatchObject({ [SUBMIT_HEADER]: 'id-1', [PAGE_HEADER]: PROTOCOL_VERSION });
+    for (const name of ['x-xsrf-token', 'content-type', TURNED_AWAY_HEADER]) expect(read!.headers).not.toHaveProperty(name);
+    expect(bodies).toEqual([JSON.stringify({ name: 'Ada' }), undefined]);
+  });
+
+  it.each(['//evil.example/login', '/\\evil.example/login'])('asks this site for the address %s', async (address) => {
+    const { win, navigator } = setup();
+
+    win.handler = (_url, init) => (init.method === 'GET' ? login() : turnedAway(address));
+    await navigator.visit('/users/1', { method: 'post' });
+
+    expect(win.requests).toHaveLength(2);
+    expect(new URL(win.requests[1]!.url).origin).toBe(ORIGIN);
+  });
+
+  it.each([
+    [{ only: ['name'] }, PARTIAL_DATA_HEADER],
+    [{ except: ['name'] }, PARTIAL_EXCEPT_HEADER],
+  ])('keeps the partial reload of a turned-away write (%o) on the request for the page', async (partial, header) => {
+    const { win, navigator } = setup();
+
+    signedOut(win);
+    await navigator.visit('/users/1', { method: 'put', ...partial });
+    const [, read] = win.requests;
+
+    expect(read!.method).toBe('GET');
+    expect(read!.headers).toMatchObject({ [PARTIAL_COMPONENT_HEADER]: 'pages/Show', [header]: 'name' });
+  });
+
+  it('follows a second redirect of the landing page, and still reports no success', async () => {
+    const { win, log, navigator, visible } = setup();
+
+    win.handler = (_url, init) => {
+      if (init.method !== 'GET') return turnedAway('/login');
+      const response = pageResponse(page('/home', {}, 'Home'));
+
+      Object.defineProperty(response, 'redirected', { value: true });
+      Object.defineProperty(response, 'url', { value: `${ORIGIN}/home` });
+
+      return response;
+    };
+
+    await navigator.visit('/users/1', { method: 'post' });
+
+    expect(visible().component).toBe('Home');
+    expect(log).toEqual(['start', 'finish']);
+  });
+
+  it('a write that succeeds right after a turned-away one fires success', async () => {
+    const { win, log, navigator } = setup();
+
+    signedOut(win);
+    await navigator.visit('/users/1', { method: 'put' });
+    expect(log).toEqual(['start', 'finish']);
+    win.handler = () => pageResponse(page('/users/1'));
+    log.length = 0;
+    await navigator.visit('/users/1', { method: 'put' });
+
+    expect(log).toEqual(['start', 'success', 'finish']);
+  });
+
+  it('two writes sent with async: only the turned-away one is silent', async () => {
+    const { win, navigator } = setup();
+    const answers: ((response: Response) => void)[] = [];
+
+    win.handler = (_url, init) => {
+      if (init.method === 'GET') return pageResponse(page('/users/1', { told: 'sign in' }));
+
+      return new Promise<Response>((resolve) => answers.push(resolve));
+    };
+
+    const calls: string[] = [];
+    const write = (name: string) =>
+      navigator.visit('/users/1', { method: 'put', async: true, onSuccess: () => calls.push(name) });
+    const first = write('first');
+    const second = write('second');
+
+    await settle();
+    answers[1]!(pageResponse(page('/users/1')));
+    await second;
+    answers[0]!(turnedAway('/users/1'));
+    await first;
+
+    expect(calls).toEqual(['second']);
+    expect(win.requests.map((request) => request.method)).toEqual(['PUT', 'PUT', 'GET']);
+  });
+
+  it('a visit aborted between the 204 and the page is cancelled and lands nothing', async () => {
+    const { win, log, navigator, shown } = setup();
+    let open!: (response: Response) => void;
+
+    win.handler = (url, init) => {
+      if (url.endsWith('/other')) return pageResponse(page('/other'));
+      if (init.method !== 'GET') return turnedAway('/login');
+
+      return new Promise<Response>((resolve) => (open = resolve));
+    };
+
+    const first = navigator.visit('/users/1', { method: 'post' });
+
+    await settle();
+    await navigator.visit('/other');
+    open(login());
+
+    expect(await first).toBeUndefined();
+    expect(shown.map((next) => next.url)).toEqual(['/other']);
+    // The second visit's success alone; the first is cancelled.
+    expect(log.filter((event) => event !== 'start' && event !== 'finish')).toEqual(['success', 'cancel']);
+  });
+
+  it('a visit aborted before it read the 204 asks for no page', async () => {
+    const { win, navigator, shown } = setup();
+    let other: Promise<unknown> | undefined;
+
+    win.handler = (url, init) => {
+      if (url.endsWith('/other')) return pageResponse(page('/other'));
+      if (init.method === 'GET') return login();
+      other = navigator.visit('/other');
+
+      return turnedAway('/login');
+    };
+
+    expect(await navigator.visit('/users/1', { method: 'post' })).toBeUndefined();
+    await other;
+
+    expect(win.requests.map((request) => request.url)).toEqual([`${ORIGIN}/users/1`, `${ORIGIN}/other`]);
+    expect(shown.map((next) => next.url)).toEqual(['/other']);
+  });
+
+  it.each([
+    ['a network error', () => Promise.reject(new TypeError('offline'))],
+    ['a 5xx', () => new Response('<h1>down</h1>', { status: 503, headers: { 'content-type': 'text/html' } })],
+  ])('a landing page that fails with %s is an exception', async (_name, answer) => {
+    const { win, log, navigator, shown } = setup();
+
+    win.handler = (_url, init) => (init.method === 'GET' ? answer() : turnedAway('/login'));
+
+    expect(await navigator.visit('/users/1', { method: 'post' })).toBeUndefined();
+    expect(shown).toEqual([]);
+    expect(log).toEqual(['start', 'exception', 'finish']);
+  });
+
+  it.each(['/login', '/users/1'])('loads %s fully when it is no page, also at the write’s own URL', async (to) => {
+    const { win, log, navigator } = setup();
+
+    win.handler = (_url, init) => {
+      if (init.method !== 'GET') return turnedAway(to);
+      const response = new Response('<h1>file</h1>', { headers: { 'content-type': 'text/html' } });
+
+      Object.defineProperty(response, 'url', { value: `${ORIGIN}${to}` });
+
+      return response;
+    };
+
+    await navigator.visit('/users/1', { method: 'put' });
+
+    expect(win.loads).toEqual([`assign ${ORIGIN}${to}`]);
+    // The browser takes over: the visit ends as one that is cancelled.
+    expect(log).toEqual(['start', 'cancel', 'finish']);
+  });
+
+  it.each([undefined, 'https://evil.example/login', 'javascript:alert(1)'])(
+    'never follows a mark without a path of this site (%s)',
+    async (address) => {
+      const { win, log, navigator, shown } = setup();
+
+      win.handler = () =>
+        new Response(null, {
+          status: 204,
+          headers: { [TURNED_AWAY_HEADER]: '1', ...(address ? { [ACTION_REDIRECT_HEADER]: address } : {}) },
+        });
+
+      expect(await navigator.visit('/users/1', { method: 'post' })).toBeUndefined();
+      expect(win.requests).toHaveLength(1);
+      expect(win.loads).toEqual([]);
+      expect(shown).toEqual([]);
+      expect(log).toEqual(['start', 'exception', 'finish']);
+    },
+  );
+
+  it('loads fully, without asking for the address, a marked answer from another origin', async () => {
+    const { win, log, navigator } = setup();
+
+    win.handler = () => {
+      const response = turnedAway('/login');
+
+      Object.defineProperty(response, 'url', { value: 'https://elsewhere.test/users/1' });
+
+      return response;
+    };
+
+    await navigator.visit('/users/1', { method: 'post' });
+
+    expect(win.requests).toHaveLength(1);
+    expect(win.loads).toEqual(['assign https://elsewhere.test/users/1']);
+    expect(log).toEqual(['start', 'cancel', 'finish']);
+  });
+
+  it('a plain redirect to the login page (older server) is a success as before', async () => {
+    const { win, log, navigator } = setup();
+
+    win.handler = () => {
+      const response = login();
+
+      Object.defineProperty(response, 'redirected', { value: true });
+
+      return response;
+    };
+
+    await navigator.visit('/users/1', { method: 'post' });
+
+    expect(log).toEqual(['start', 'success', 'finish']);
+  });
+
+  it('sends the header with writes only', async () => {
+    const { win, navigator } = setup();
+
+    win.handler = () => pageResponse(page('/users/1'));
+    await navigator.visit('/users/2');
+    await navigator.reload();
+    await navigator.use(prefetch).prefetch('/users/3');
+    await navigator.visit('/users/1', { method: 'post' });
+
+    expect(win.requests.map((request) => [request.method, request.headers[TURNED_AWAY_HEADER]])).toEqual([
+      ['GET', undefined],
+      ['GET', undefined],
+      ['GET', undefined],
+      ['POST', '1'],
+    ]);
+  });
+
+  it('drops its optimistic patches when the page lands', async () => {
+    const { win, navigator } = setup();
+    const calls: string[] = [];
+    const target: PatchTarget = {
+      add: () => (calls.push('add'), 1),
+      settle: (_ids, commit, options) => void calls.push(`${commit ? 'commit' : 'drop'}${options?.quiet ? ' quiet' : ''}`),
+      revalidate: async () => undefined,
+    };
+
+    signedOut(win);
+    await navigator.visit('/users/1', { method: 'put', optimistic: { target, patch: () => ({}) } });
+
+    expect(calls).toEqual(['add', 'drop quiet', 'drop']);
+  });
+
+  it('an errors prop without a message on the page it lands on fires no outcome', async () => {
+    const { win, log, navigator } = setup();
+
+    win.handler = (_url, init) =>
+      init.method === 'GET' ? pageResponse(page('/login', { errors: [{ id: 1 }] })) : turnedAway('/login');
+    await navigator.visit('/users/1', { method: 'post' });
+
+    expect(log).toEqual(['start', 'finish']);
+  });
+
+  it('errors on the page it lands on still fire error', async () => {
+    const { win, log, navigator } = setup();
+
+    win.handler = (_url, init) =>
+      init.method === 'GET' ? pageResponse(page('/login', { errors: { email: ['Required.'] } })) : turnedAway('/login');
+    await navigator.visit('/users/1', { method: 'post' });
+
+    expect(log).toEqual(['start', 'error', 'finish']);
   });
 });

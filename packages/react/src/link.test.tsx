@@ -1,7 +1,14 @@
 // @vitest-environment happy-dom
 // @vitest-environment-options { "url": "https://app.test/a" }
 import { loadHistoryFallback } from '@marmeon/http/client/adapter';
-import { ERROR_HEADER, PAGE_HEADER, type PageObject, PROTOCOL_VERSION } from '@marmeon/http/protocol';
+import {
+  ACTION_REDIRECT_HEADER,
+  ERROR_HEADER,
+  PAGE_HEADER,
+  type PageObject,
+  PROTOCOL_VERSION,
+  TURNED_AWAY_HEADER,
+} from '@marmeon/http/protocol';
 import { act, useEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -64,7 +71,8 @@ const successes: string[] = [];
 function Poster() {
   const router = useRouter();
 
-  useEffect(() => router.on('success', (page) => void successes.push(page.component)), [router]);
+  // Not removed when the page goes: what a visit reports after it left is recorded too.
+  useEffect(() => void router.on('success', (page) => void successes.push(page.component)), [router]);
 
   return (
     <Link href="/archive" method="post" data-testid="archive">
@@ -242,5 +250,38 @@ describe('<Link method>', () => {
     expect($('archive')).not.toBeNull();
     expect(location.pathname).toBe('/a');
     expect(successes).toEqual([]);
+  });
+});
+
+describe('<Link method> that a middleware turns away', () => {
+  /** Clicks the link of `Poster`; `write` answers its POST, a GET answers with the page `Empty`. */
+  async function send(write: () => Response) {
+    successes.length = 0;
+    vi.mocked(window.fetch).mockImplementation(async (input, init = {}) => {
+      const url = String(input).replace(window.location.origin, '');
+
+      requests.push({ url, headers: { ...(init.headers as Record<string, string>) } });
+
+      return init.method === 'POST' ? write() : respond(page('Empty', '/login'));
+    });
+    await mount(page('Poster', '/a'));
+    await act(async () => ($('archive') as HTMLAnchorElement).click());
+    await until(() => expect(container.querySelector('[data-page="empty"]')).not.toBeNull());
+    await wait(10);
+  }
+
+  it('shows the page it was sent to and reports no success', async () => {
+    await send(
+      () => new Response(null, { status: 204, headers: { [TURNED_AWAY_HEADER]: '1', [ACTION_REDIRECT_HEADER]: '/login' } }),
+    );
+
+    expect(requests.map((request) => request.url)).toEqual(['/archive', '/login']);
+    expect(successes).toEqual([]);
+  });
+
+  it('records the success of a saved answer, though the link’s page is gone', async () => {
+    await send(() => respond(page('Empty', '/login')));
+
+    expect(successes).toEqual(['app/Empty']);
   });
 });

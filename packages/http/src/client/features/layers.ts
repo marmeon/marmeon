@@ -275,7 +275,8 @@ export class LayerStack {
     await this.#close(from.layer, close, visitSignal);
     const shown = this.controls.at(-1)?.layer.page ?? this.#core.page;
 
-    this.#core.emit('success', callbacks.onSuccess, pageInfo(shown), visit);
+    // The close still happens for a write a middleware turned away: only the success is not reported.
+    if (!pending.turnedAway) this.#core.emit('success', callbacks.onSuccess, pageInfo(shown), visit);
 
     return shown;
   }

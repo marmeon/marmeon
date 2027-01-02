@@ -83,7 +83,7 @@ import {
   type FlashEntry,
   type PropOrigins,
 } from '@marmeon/http/internal';
-import { LAYER_CLOSE_HEADER, UPLOAD_HEADER } from '@marmeon/http/protocol';
+import { LAYER_CLOSE_HEADER, TURNED_AWAY_HEADER, UPLOAD_HEADER } from '@marmeon/http/protocol';
 import {
   addVary,
   CookieJar,
@@ -1399,24 +1399,54 @@ export async function leaveForeignRedirect(response: Response, request: Request)
   await response.body?.cancel();
   const headers = new Headers(response.headers);
 
-  for (const name of ['location', 'content-type', 'content-length', PAGE_HEADER]) headers.delete(name);
+  for (const name of ['location', 'content-type', 'content-length', PAGE_HEADER, TURNED_AWAY_HEADER]) headers.delete(name);
   headers.set(LOCATION_HEADER, target.href);
   // Leaving the app, not signing in or out: a visit that kept the page asks its navigation guard before it goes.
   headers.set(RELOAD_HEADER, 'foreign');
   // The answer depends on the request kind: a shared cache must not hand this 409 to a plain load.
   neverStore(headers);
-  const vary = new Set(
-    (headers.get('vary') ?? '')
-      .split(',')
-      .map((name) => name.trim())
-      .filter(Boolean),
-  );
-  const known = new Set([...vary].map((name) => name.toLowerCase()));
-
-  for (const name of [PAGE_HEADER, UPLOAD_HEADER]) if (!known.has(name)) vary.add(name);
-  headers.set('vary', [...vary].join(', '));
+  varyBy(headers, [PAGE_HEADER, UPLOAD_HEADER]);
 
   return ownResponse(new Response(null, { status: 409, headers }));
+}
+
+/** Adds `names` to the `Vary` of `headers`. */
+function varyBy(headers: Headers, names: readonly string[]): void {
+  const vary = headers.get('vary');
+
+  headers.set('vary', addVary(vary ? { vary } : undefined, names).vary);
+}
+
+/**
+ * The marked redirect (`x-marmeon-turned-away`) a middleware answered a visit's write with, for a client that asks, becomes
+ * `204` with the mark and the address in `x-marmeon-redirect`: the client asks for that page itself and reports no success.
+ * Only 301, 302 and 303 to this origin (307 and 308 repeat the method); path and query alone are sent, never a host.
+ */
+export async function reportTurnedAway(response: Response, request: Request): Promise<Response> {
+  if (request.method === 'GET' || request.method === 'HEAD') return response;
+  if (request.headers.get(TURNED_AWAY_HEADER) !== '1' || response.headers.get(TURNED_AWAY_HEADER) !== '1') return response;
+  const location = [301, 302, 303].includes(response.status) ? response.headers.get('location') : null;
+
+  if (location === null) return response;
+  let target: URL;
+
+  try {
+    target = new URL(location, request.url);
+  } catch {
+    return response;
+  }
+
+  if ((target.protocol !== 'http:' && target.protocol !== 'https:') || target.origin !== new URL(request.url).origin)
+    return response;
+  await response.body?.cancel();
+  const headers = new Headers(response.headers);
+
+  for (const name of ['location', 'content-type', 'content-length']) headers.delete(name);
+  headers.set(ACTION_REDIRECT_HEADER, localLocation(target.pathname, target.search));
+  neverStore(headers);
+  varyBy(headers, [PAGE_HEADER, TURNED_AWAY_HEADER]);
+
+  return ownResponse(new Response(null, { status: 204, headers }));
 }
 
 /**

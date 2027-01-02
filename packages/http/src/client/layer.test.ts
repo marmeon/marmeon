@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LAYER_BACKDROP } from '../page-support.ts';
 import {
+  ACTION_REDIRECT_HEADER,
   ERROR_HEADER,
   LAYER_CLOSE_HEADER,
   LOCATION_HEADER,
@@ -10,6 +11,7 @@ import {
   REGION_HEADER,
   type PageObject,
   PROTOCOL_VERSION,
+  TURNED_AWAY_HEADER,
 } from '../protocol.ts';
 import { isHistoryState } from './navigation.ts';
 import { boot, FakeWindow, ORIGIN, page, pageResponse, PATHS, settle } from './test-window.ts';
@@ -1059,5 +1061,70 @@ describe.each(PATHS)('layers on the %s path', (path) => {
       expect(second.win.loads).toEqual(['reload']);
       expect(second.app.navigator.cachedPages).toBe(0);
     });
+  });
+});
+
+describe('Layers — a write a middleware turned away', () => {
+  const turnedAway = (to: string) =>
+    new Response(null, { status: 204, headers: { [TURNED_AWAY_HEADER]: '1', [ACTION_REDIRECT_HEADER]: to } });
+
+  /** A layer open over `/users/1`; `landing` answers the GET of the address a write was turned away to. */
+  async function opened(landing: () => Response) {
+    const win = new FakeWindow(`${ORIGIN}/users/1`);
+    let save: () => Response = () => turnedAway('/login');
+
+    win.handler = (url, init) => {
+      if (init.method !== 'GET') return save();
+
+      return url.endsWith('/edit') ? pageResponse(layer('/users/1/edit')) : landing();
+    };
+
+    const app = profile(win);
+
+    await app.navigator.visit('/users/1/edit', { layer: true });
+    const calls: string[] = [];
+    const write = () => app.layers()[0]!.visit('/users/1', { method: 'put', data: {}, onSuccess: () => calls.push('success') });
+
+    return { win, app, calls, write, answer: (next: () => Response) => void (save = next) };
+  }
+
+  it('asks for the page as the layer', async () => {
+    const { win, write } = await opened(() => pageResponse(layer('/users/1/edit', { told: 'confirm' })));
+
+    await write();
+
+    expect(win.requests.slice(-2).map((request) => [request.method, request.headers[REGION_HEADER]])).toEqual([
+      ['PUT', 'layer'],
+      ['GET', 'layer'],
+    ]);
+  });
+
+  it('closes the layers for a page, and reports no success', async () => {
+    const { app, calls, write } = await opened(() => pageResponse(page('/login', {}, 'auth/Login')));
+
+    await write();
+
+    expect(app.layers()).toEqual([]);
+    expect(app.visible().component).toBe('auth/Login');
+    expect(calls).toEqual([]);
+  });
+
+  it('closes without success when closeLayer() answers, and the next write closeLayer() answers succeeds', async () => {
+    const { app, calls, write, answer } = await opened(() => closeResponse({ layers: 1 }));
+
+    await write();
+    await tick();
+    expect(app.layers()).toEqual([]);
+    expect(calls).toEqual([]);
+
+    const beneath = app.navigator.page;
+
+    answer(() => closeResponse({ layers: 1 }));
+    await app.navigator.visit('/users/1/edit', { layer: true });
+    await write();
+    await tick();
+
+    expect(app.navigator.page).toBe(beneath);
+    expect(calls).toEqual(['success']);
   });
 });

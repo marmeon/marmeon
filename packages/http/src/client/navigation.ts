@@ -9,6 +9,7 @@
  */
 import type { DeferredResult, FlashKey, FlashMessage, ValidationErrors } from '../page.ts';
 import {
+  ACTION_REDIRECT_HEADER,
   ENTRY_HEADER,
   ERROR_HEADER,
   LOCATION_HEADER,
@@ -17,6 +18,7 @@ import {
   REGION_HEADER,
   RELOAD_HEADER,
   speaksProtocol,
+  TURNED_AWAY_HEADER,
   VERSION_HEADER,
   type PageObject,
 } from '../protocol.ts';
@@ -61,7 +63,7 @@ import type { DevtoolsGlobal } from './features/devtools.ts';
 import type { LayerStack } from './features/layers.ts';
 import type { DeclaredRevalidation } from './features/revalidate-on-back.ts';
 import { FLASH, HELD, INBOX, takeFlash, type FlashListener } from './flash.ts';
-import { conflictOf } from './forms.ts';
+import { conflictOf, firstErrors } from './forms.ts';
 import {
   entry,
   HistoryWriter,
@@ -797,7 +799,8 @@ export class Navigator {
    * a newer visit replaced it (`onCancel`), or it failed (`onException`). It never rejects for a failed request.
    * A visit whose page or dialog was replaced while a question about it was open (`confirm`, the navigation guard) resolves
    * with undefined too; before its request, no event fires. A visit overtaken before it sent resolves with undefined without
-   * `onCancel`. A background visit (`async`) is still sent after a yes.
+   * `onCancel`. A background visit (`async`) is still sent after a yes. A page is no proof of a save: a rejected form
+   * and a write a middleware turned away end on one too — use `onSuccess`.
    */
   async visit(url: string, options: VisitOptions = {}): Promise<PageObject | undefined> {
     return this.#visit(undefined, url, options);
@@ -891,6 +894,7 @@ export class Navigator {
       url: '',
       partial: partial !== undefined,
       takes: false,
+      turnedAway: undefined,
     };
 
     // Its own confirmation first — the core asks, whatever features are attached: a no sends nothing.
@@ -991,21 +995,34 @@ export class Navigator {
 
         if (!page) {
           if (signal.aborted) return undefined;
-          const response = await this.#send(
+          // What the write and a page asked for after it send alike.
+          const shared = {
+            ...Object.assign({}, ...parts.map((part) => part.headers)),
+            ...(partial === undefined ? {} : partialReloadHeaders(partial, options.only, options.except)),
+            ...headers,
+          } as Record<string, string>;
+          let response = await this.#send(
             request.url,
             {
               method,
-              headers: {
-                ...request.headers,
-                ...Object.assign({}, ...parts.map((part) => part.headers)),
-                ...(partial === undefined ? {} : partialReloadHeaders(partial, options.only, options.except)),
-                ...headers,
-              },
+              headers: { ...request.headers, ...(method === 'get' ? {} : { [TURNED_AWAY_HEADER]: '1' }), ...shared },
               body: request.body,
               signal,
             },
             onProgress,
           );
+          // A middleware turned the write away: its answer names the page, which is asked for here, as `fetch` follows a redirect.
+          const address = method === 'get' ? undefined : turnedAwayTo(response, core.window);
+          const followed = address !== undefined && !signal.aborted;
+
+          if (followed) {
+            pending.turnedAway = address;
+            response = await this.#send(address, {
+              method: 'get',
+              headers: { ...shared, ...(pending.layer ? { [REGION_HEADER]: 'layer' } : {}) },
+              signal,
+            });
+          }
 
           // Left meanwhile (a 409 of a request in the background: signed out): the answer is not read — nothing of it is taken.
           if (signal.aborted) return undefined;
@@ -1020,7 +1037,7 @@ export class Navigator {
           const dropped = () => signal.aborted || core.left || from?.layer.closed === true;
           const leave = async () => !dropped() && (await this.#mayTake((at) => !asked(at), pending, dropped)) && !dropped();
 
-          page = await this.#read(response, { replace, failed: true, consented, leave }, visit, options);
+          page = await this.#read(response, { replace, failed: true, followed, consented, leave }, visit, options);
         }
 
         if (!page || signal.aborted) return undefined;
@@ -1097,8 +1114,10 @@ export class Navigator {
         if (shown) {
           const errors = validationErrors(shown);
 
-          if (errors) this.#events.emit('error', options.onError, errors, visit);
-          else this.#events.emit('success', options.onSuccess, pageInfo(shown), visit);
+          // A turned-away write lands on a page that is not its answer: its `errors` count only when they hold a message.
+          if (errors && (!pending.turnedAway || Object.keys(firstErrors(shown)).length > 0))
+            this.#events.emit('error', options.onError, errors, visit);
+          else if (!pending.turnedAway) this.#events.emit('success', options.onSuccess, pageInfo(shown), visit);
         }
 
         return shown;
@@ -1558,7 +1577,7 @@ export class Navigator {
    */
   async #read(
     response: Response,
-    { replace, failed, consented, leave }: ReadOptions,
+    { replace, failed, followed, consented, leave }: ReadOptions,
     visit: Visit,
     callbacks: VisitCallbacks,
   ): Promise<PageObject | undefined> {
@@ -1606,6 +1625,7 @@ export class Navigator {
 
     // The write's own answer, not a redirect's: a redirect names a GET target (a download, say) the server took the write for.
     const redirected =
+      followed === true ||
       response.redirected ||
       (response.url !== '' &&
         stripHash(response.url) !==
@@ -1995,6 +2015,19 @@ function validationErrors(page: PageObject): ValidationErrors | undefined {
   return typeof errors === 'object' && errors !== null && Object.keys(errors).length > 0
     ? (errors as ValidationErrors)
     : undefined;
+}
+
+/**
+ * The address a middleware turned the write away to: the server's `204` with the mark, from this site, and a path — undefined
+ * for anything else, which is read as the write's own answer. `#send` puts this site's origin in front of the path, so
+ * `//host/x` stays on this site.
+ */
+function turnedAwayTo(response: Response, window: NavigatorWindow): string | undefined {
+  if (response.status !== 204 || response.headers.get(TURNED_AWAY_HEADER) !== '1' || isForeign(response, window))
+    return undefined;
+  const address = response.headers.get(ACTION_REDIRECT_HEADER);
+
+  return address?.startsWith('/') ? address : undefined;
 }
 
 /** `url` without its fragment: a response's URL never has one. */

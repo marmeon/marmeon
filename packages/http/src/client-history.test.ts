@@ -1,7 +1,7 @@
 import type { HttpContext } from '@marmeon/router';
 import { describe, expect, it } from 'vitest';
 import { cacheControl, ClearClientHistory, ClientHistory } from './client-history.ts';
-import { CONFLICT_HEADER, LOCATION_HEADER, PAGE_HEADER, PROTOCOL_VERSION } from './protocol.ts';
+import { CONFLICT_HEADER, LOCATION_HEADER, PAGE_HEADER, PROTOCOL_VERSION, TURNED_AWAY_HEADER } from './protocol.ts';
 
 const ctx = (method: string, path: string, headers: Record<string, string> = {}) =>
   ({ request: new Request(`http://app.test${path}`, { method, headers }) }) as unknown as HttpContext;
@@ -210,5 +210,21 @@ describe('ClearClientHistory and a conflict', () => {
     expect(response.status).toBe(409);
     expect(response.headers.get(LOCATION_HEADER)).toBe('/notes');
     expect(response.headers.has(CONFLICT_HEADER)).toBe(false);
+  });
+});
+
+describe('ClearClientHistory and a turned-away write', () => {
+  it('drops the mark of a turned-away write when signing out turns it into a full load', async () => {
+    const history = new ClientHistory();
+
+    history.clear();
+    const response = await run(
+      history,
+      ctx('POST', '/notes', { ...visit, [TURNED_AWAY_HEADER]: '1' }),
+      new Response(null, { status: 303, headers: { location: '/login', [TURNED_AWAY_HEADER]: '1' } }),
+    );
+
+    expect([response.status, response.headers.get(LOCATION_HEADER)]).toEqual([409, '/login']);
+    expect(response.headers.has(TURNED_AWAY_HEADER)).toBe(false);
   });
 });

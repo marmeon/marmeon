@@ -143,8 +143,9 @@ export type SubmitAnswer =
  * Sends a form as a visit, with a submit id of its own (see {@link submitHeaders}), and says what the answer means. Its own `guard`
  * is not asked, and neither are those of `options.ignoreGuards`; the rest still ask. The order is fixed: a page with errors is
  * `invalid`, also beside a conflict; a conflict is never `saved`. Undefined when the visit ended on no page (cancelled, stopped by
- * a guard or a `confirm`, a 5xx, the server's error page for the write, an answer that is no page, or the browser took over):
- * nothing is known, the form stays as it is.
+ * a guard or a `confirm`, a 5xx, the server's error page for the write, an answer that is no page, or the browser took over), or
+ * on a page without errors or a conflict that the visit reported no outcome for (a middleware turned the write away): nothing is
+ * known, the form stays as it is.
  *
  * @internal The framework's.
  */
@@ -155,8 +156,17 @@ export async function submitForm(
   guard: IgnoredGuard,
 ): Promise<SubmitAnswer | undefined> {
   const { ignoreGuards } = options;
+  let reported = false;
+  const noted =
+    <A extends unknown[]>(callback: ((...args: A) => void) | undefined) =>
+    (...args: A): void => {
+      reported = true;
+      callback?.(...args);
+    };
   const page = await visit(url, {
     ...options,
+    onSuccess: noted(options.onSuccess),
+    onError: noted(options.onError),
     headers: submitHeaders(options.headers),
     ignoreGuards: ignoreGuards === true ? true : [...(ignoreGuards ?? []), guard],
   });
@@ -167,7 +177,9 @@ export async function submitForm(
   if (Object.keys(errors).length > 0) return { kind: 'invalid', errors };
   const conflict = conflictOf(page);
 
-  return conflict ? { kind: 'conflict', errors, conflict } : { kind: 'saved', errors };
+  if (conflict) return { kind: 'conflict', errors, conflict };
+
+  return reported ? { kind: 'saved', errors } : undefined;
 }
 
 /**

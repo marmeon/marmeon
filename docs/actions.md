@@ -132,7 +132,7 @@ if (result.ok && result.kind === 'data') console.log(result.data.pinned);
 | `kind` | `ok` | What happened |
 | --- | --- | --- |
 | `data` | `true` | The controller answered `this.json(…)`. `data` is that value as JSON made it. |
-| `redirect` | `true` | The controller redirected. `redirect` is the URL. |
+| `redirect` | `true` | The request was redirected. `redirect` is the URL. |
 | `invalid` | `false` | The request schema refused the input. `errors` has the first message per field. A nested or listed field is keyed by its path (`items.0.name`), and a message that belongs to no field by `_`, as [`useForm()`](forms.md#errors-at-nested-and-dynamic-fields) keys them. |
 | `conflict` | `false` | The controller answered `conflict(current)`: the save was stale. `current` is that value as JSON made it, `message` says so in the request's language. |
 | `exception` | `false` | Offline, or a status such as 403, 404 or 500. `exception` says which; see below. |
@@ -153,6 +153,11 @@ if (!result.ok && result.kind === 'exception') {
 
 A missing record that a user can run into is an expected answer, not a failure: answer `200` with a field such as `outcome` in
 `this.json(…)` and branch on `result.data.outcome`, so that the page does not parse an error.
+
+An action ends as `redirect`, although the controller did not run, behind `guest()` for a signed-in user, or behind a
+[middleware of your own](middleware.md#redirecting-a-form-away) that redirects.
+`authenticate()`, `verified()`, `confirmedPassword()` and the second-factor middleware answer an action with 401, 403 or 423,
+which ends as `exception`.
 
 `data` and `redirect` also carry the call's flash messages. `data`, `redirect` and `conflict` exist only when the controller can answer so. The action itself keeps the state of its last call for rendering:
 

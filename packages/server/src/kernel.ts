@@ -77,7 +77,7 @@ import {
   withDefaultPolicy,
   type PropOrigins,
 } from '@marmeon/http/internal';
-import { ERROR_HEADER, sitePath, UPLOAD_HEADER } from '@marmeon/http/protocol';
+import { ACTION_REDIRECT_HEADER, ERROR_HEADER, sitePath, TURNED_AWAY_HEADER, UPLOAD_HEADER } from '@marmeon/http/protocol';
 import {
   CookieJar,
   editableResponse,
@@ -134,6 +134,7 @@ import {
   createResponseFactory,
   leaveForeignRedirect,
   neverStoreFullLoad,
+  reportTurnedAway,
   toActionResponse,
   toLiveValidationResponse,
   toRegionResponse,
@@ -1273,13 +1274,16 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
       const answer = response();
 
       ended.status = answer.status;
-      // Where it sends the browser: a redirect, or the protocol's full reload (409 + x-marmeon-location) — not a failure.
+      // Where it sends the browser: a redirect, the protocol's full reload (409 + x-marmeon-location) — not a failure — or the
+      // 204 of a turned-away write.
       const location =
         answer.status === 409
           ? answer.headers.get(LOCATION_HEADER)
           : answer.status >= 300 && answer.status < 400
             ? answer.headers.get('location')
-            : null;
+            : answer.status === 204 && answer.headers.has(TURNED_AWAY_HEADER)
+              ? answer.headers.get(ACTION_REDIRECT_HEADER)
+              : null;
 
       if (location) {
         ended.location = location;
@@ -1447,7 +1451,9 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
     // An action's redirect is reported, not followed — and its answer is never cached.
     else if (isActionRequest(request)) response = await toActionResponse(response, request);
     // A page visit's and an upload target's `fetch` follow redirects and would carry its CSRF header to another origin: that one becomes a full load.
-    else if (isVisit(request.headers) || upload) response = await leaveForeignRedirect(response, request);
+    // After every middleware (session, clear history), which saw the redirect as it was: a marked one becomes a 204 with its address.
+    else if (isVisit(request.headers) || upload)
+      response = await reportTurnedAway(await leaveForeignRedirect(response, request), request);
     // After every middleware, which may have set a CDN's header on it.
     response = neverStoreFullLoad(response);
     // The answer lies under the URL of a page: a shared cache must never hand it (a 404, say) to that page's visitors.

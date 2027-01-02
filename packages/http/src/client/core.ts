@@ -40,6 +40,8 @@ export interface SendInit {
 export interface ReadOptions {
   readonly replace: boolean;
   readonly failed: boolean;
+  /** The response answers a `GET` the client sent after the write: it is a redirect's answer, not the write's. */
+  readonly followed?: boolean;
   readonly consented?: true | readonly NavigationGuard[] | undefined;
   /**
    * Asked before the answer makes the browser load another document — a redirect to another site (`409` with

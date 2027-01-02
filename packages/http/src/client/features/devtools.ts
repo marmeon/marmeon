@@ -10,6 +10,7 @@
 import type { ValidationErrors } from '../../page.ts';
 import {
   ACTION_HEADER,
+  ACTION_REDIRECT_HEADER,
   LOCATION_HEADER,
   PARTIAL_COMPONENT_HEADER,
   PARTIAL_DATA_HEADER,
@@ -25,6 +26,7 @@ import type { FeatureHost } from '../core.ts';
 import { defineFeature, slot, type PendingVisit } from '../feature.ts';
 import type { Navigator } from '../navigation.ts';
 import { notify } from '../notify.ts';
+import { atOrigin } from '../request.ts';
 
 /**
  * What kind of request a timeline entry is.
@@ -66,7 +68,10 @@ export type TimelineOutcome =
   | 'invalid'
   /** A 409: the browser loads `location` fully — a new build, signing in or out (no failure). */
   | 'reload'
-  /** A redirect an action reported (not followed). */
+  /**
+   * A `204` that names an address: an action's redirect (not followed), or a turned-away write, whose page the client asks for in
+   * an entry of its own.
+   */
   | 'redirect'
   /** 4xx/5xx, or the network failed. */
   | 'failed'
@@ -234,6 +239,8 @@ const SNAPSHOTS = list<PatchSnapshot>('devtools-snapshots');
 const HYDRATION = list<HydrationIssue>('devtools-hydration');
 /** Visits under way, by `METHOD url` — what their request is when it goes out (a visit may take a page fetched ahead instead). */
 const VISITS = slot('devtools-visits', () => new Map<string, TimelineEntry>());
+/** Visits from `start` to `end`: one whose write is turned away asks for its page in a request of its own. */
+const UNDER_WAY = slot('devtools-under-way', () => new Map<PendingVisit, TimelineEntry>());
 /** What the bar fetched (`DevtoolsFeature.cache`). */
 const CACHE = slot('devtools-cache', () => new Map<string, unknown>());
 
@@ -374,6 +381,20 @@ export const devtools = /* @__PURE__ */ defineFeature('devtools', (host: Feature
     return made;
   };
   const visits = () => host.document(VISITS);
+  const underWay = () => host.document(UNDER_WAY);
+  /** The visit whose turned-away write asks for `path` now — once: the core sends that `GET` as it names the address. */
+  const followUp = (path: string): TimelineEntry | undefined => {
+    for (const [visit, entry] of underWay()) {
+      const address = visit.turnedAway;
+
+      if (address === undefined || pathOf(atOrigin(address, host.window), host.window.location.href) !== path) continue;
+      underWay().delete(visit);
+
+      return entry;
+    }
+
+    return undefined;
+  };
 
   host.on('start', (visit) => {
     const entry = add({
@@ -387,6 +408,7 @@ export const devtools = /* @__PURE__ */ defineFeature('devtools', (host: Feature
     const key = `${entry.method} ${visit.url}`;
 
     visits().set(key, entry);
+    underWay().set(visit, entry);
 
     return {
       // Landed without a request of its own: it took a page fetched ahead.
@@ -398,6 +420,7 @@ export const devtools = /* @__PURE__ */ defineFeature('devtools', (host: Feature
       },
       end: () => {
         if (visits().get(key) === entry) visits().delete(key);
+        underWay().delete(visit);
         if (entry.end === undefined) {
           entry.outcome ??= 'cancelled';
           entry.end = Date.now();
@@ -418,10 +441,12 @@ export const devtools = /* @__PURE__ */ defineFeature('devtools', (host: Feature
     const headers = new Headers(init.headers);
     // The core fetches `origin + path`; a visit is keyed by its path.
     const path = pathOf(input, host.window.location.href);
-    const visit = visits().get(`${method} ${path}`);
+    // Before a visit of that address still waiting to send: this request is the turned-away one's.
+    const from = method === 'GET' ? followUp(path) : undefined;
+    const visit = from ? undefined : visits().get(`${method} ${path}`);
 
     if (visit) visits().delete(`${method} ${path}`);
-    const kind = visit ? undefined : requestKind(headers, path);
+    const kind = visit ? undefined : (from?.kind ?? requestKind(headers, path));
 
     if (!visit && !kind) return sent;
     const entry =
@@ -430,6 +455,7 @@ export const devtools = /* @__PURE__ */ defineFeature('devtools', (host: Feature
         kind: kind!,
         method,
         url: path,
+        ...(from?.name !== undefined ? { name: from.name } : {}),
         ...(headers.has(PARTIAL_DATA_HEADER) ? { only: names(headers.get(PARTIAL_DATA_HEADER))! } : {}),
         ...(headers.has(PARTIAL_EXCEPT_HEADER) ? { except: names(headers.get(PARTIAL_EXCEPT_HEADER))! } : {}),
       });
@@ -459,7 +485,7 @@ export const devtools = /* @__PURE__ */ defineFeature('devtools', (host: Feature
       entry.outcome = 'reload';
       entry.location = location;
       entry.reload = response.headers.get(RELOAD_HEADER) ?? 'history';
-    } else if (response.headers.has('x-marmeon-redirect')) {
+    } else if (response.headers.has(ACTION_REDIRECT_HEADER)) {
       entry.outcome = 'redirect';
     } else {
       entry.outcome = response.status === 422 ? 'invalid' : response.status >= 400 || response.status === 0 ? 'failed' : 'ok';
@@ -574,6 +600,7 @@ export const devtools = /* @__PURE__ */ defineFeature('devtools', (host: Feature
       listeners.clear();
       for (const items of [timeline(), snapshots(), host.document(HYDRATION)] as unknown[][]) items.length = 0;
       host.document(VISITS).clear();
+      underWay().clear();
       host.document(CACHE).clear();
     },
     record: {

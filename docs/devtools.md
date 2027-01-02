@@ -66,8 +66,8 @@ A `browser` entry comes from the dev server, which publishes what a page reports
 so a warning is kept apart from an error. What a page reports is text any script on its origin can write, so every field is masked like the rest (the page's path is masked by the pattern of the route that serves it, so `/invite/483920` is kept as `/invite/[redacted]`, and query values are replaced; a path that no route matches is kept only as `[unmatched page]`), and the pages and
 the terminal show it as text. A report that names the request that served the page joins that request's batch.
 
-A request records the size of each prop, never the values. A redirect shows its target, and the protocol's `409` after a sign-in
-or a new build shows as a full reload, not as an error. Work outside a request, job, scheduled run or command, such as a worker
+A request records the size of each prop, never the values. A redirect shows its target. A write that a middleware turned away shows as `204`
+with its target. The protocol's `409` after a sign-in or a new build shows as a full reload, not as an error. Work outside a request, job, scheduled run or command, such as a worker
 polling its queue or a health check, records no queries.
 
 Entries of one request share a batch: its queries, its log entries, the jobs it queued, its mails. A job that a worker runs later

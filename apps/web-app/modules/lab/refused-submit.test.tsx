@@ -1,3 +1,4 @@
+import { cookieNames, twoFactorCode } from '@marmeon/auth/testing';
 import { createApplication, defineModule } from '@marmeon/core';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { Controller, defineRoutes, everyone, HttpError, HttpServiceProvider } from '@marmeon/http';
@@ -7,7 +8,7 @@ import { createMarmeonApp, Form, resolveModulePages, useForm, type PageComponent
 import { createHttpKernel } from '@marmeon/server';
 import { createTestApp, type TestApp } from '@marmeon/testing';
 import { act, type ComponentType } from 'react';
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import application from '../../bootstrap/app.ts';
 import { UserFactory } from '../auth/index.ts';
 import { warmUpDatabase, WARM_UP_TIMEOUT } from '../auth/warm-up.ts';
@@ -57,7 +58,7 @@ function connect(server: Server) {
         continue;
       }
 
-      return new Response(answer.body, { status: answer.status, headers: sent });
+      return new Response(answer.status === 204 ? null : answer.body, { status: answer.status, headers: sent });
     }
 
     throw new Error('too many redirects');
@@ -109,6 +110,10 @@ const resolve = resolveModulePages({
   '/modules/app/views/ElementForm.tsx': view(ElementForm),
   '/modules/app/views/Own.tsx': view(() => <p data-own="" />),
   '/modules/system/views/errors/Error.tsx': view(ErrorView),
+  '/modules/auth/views/Login.tsx': view(() => <p data-view="login" />),
+  '/modules/auth/views/VerifyEmail.tsx': view(() => <p data-view="verify-email" />),
+  '/modules/auth/views/ConfirmPassword.tsx': view(() => <p data-view="confirm-password" />),
+  '/modules/auth/views/TwoFactorVerify.tsx': view(() => <p data-view="two-factor-verify" />),
 });
 
 const $ = <T extends Element = HTMLElement>(selector: string) => document.querySelector<T>(selector);
@@ -197,6 +202,61 @@ describe.each(['HookForm', 'ElementForm'] as const)('a submit of %s the web app 
     connect(server);
     await submit(form, '/login', version);
     await refused(429);
+  });
+});
+
+describe.each(['HookForm', 'ElementForm'] as const)('a submit of %s a middleware turns away', { timeout: 30_000 }, (form) => {
+  /** The form's write, sent by whoever `server` is: no success, and the view the middleware sends them to. */
+  const turnedAway = async (server: Server, target: string, shown: string) => {
+    const version = await versionOf(webApp(app!));
+
+    connect(server);
+    await submit(form, target, version);
+    await until(() => expect($(`[data-view="${shown}"]`)).not.toBeNull());
+    expect(calls).toEqual(['finish']);
+    expect($('dialog')).toBeNull();
+  };
+
+  beforeEach(async () => void (app = await createTestApp(application, { database: 'refresh' })));
+
+  it('by authenticate(), for a signed-out visitor', async () => {
+    await turnedAway(webApp(app!), '/members/import', 'login');
+  });
+
+  it('by verified(), for an unconfirmed address', async () => {
+    const user = await app!.factory(UserFactory).state('unverified').create();
+
+    await turnedAway(webApp(app!.actingAs(user)), '/members/import', 'verify-email');
+  });
+
+  it('by confirmedPassword(), without a recently confirmed password', async () => {
+    const user = await app!.factory(UserFactory).create();
+
+    await turnedAway(webApp(app!.actingAs(user)), '/users/me/export', 'confirm-password');
+  });
+
+  it('by confirmedSecondFactor(), without a recently proven factor', async () => {
+    const { session: name } = cookieNames(app!);
+    const user = await app!.factory(UserFactory).create();
+    const login = await app!.post('/login', { form: { email: user.email, password: 'password' } }).assertStatus(303);
+    let cookie = login.cookie(name)!;
+    const session = () => app!.withCookie(name, cookie);
+
+    await session().post('/settings/two-factor/setup');
+    const setup = await session().navigating().get('/settings/two-factor').assertPage('auth/TwoFactor');
+    const { secret } = setup.page()!.props.setup as { secret: string };
+    const confirmed = await session()
+      .layering()
+      .post('/settings/two-factor/confirm', { form: { code: twoFactorCode(secret), password: 'password' } })
+      .assertLayer('auth/RecoveryCodes');
+
+    cookie = confirmed.cookie(name) ?? cookie;
+    // The proof of the factor and of the password run out; the password alone is confirmed again.
+    app!.travel({ minutes: 20 });
+    const again = await session().post('/confirm-password', { form: { password: 'password' } });
+
+    cookie = again.cookie(name) ?? cookie;
+    await turnedAway(webApp(session()), '/settings/two-factor/recovery-codes', 'two-factor-verify');
   });
 });
 

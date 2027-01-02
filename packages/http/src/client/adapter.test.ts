@@ -26,6 +26,7 @@ import {
   REGION_STATUS_HEADER,
   RELOAD_HEADER,
   SUBMIT_HEADER,
+  TURNED_AWAY_HEADER,
   VALIDATE_HEADER,
   VALIDATED_HEADER,
   type PageObject,
@@ -1233,6 +1234,58 @@ describe('a UI adapter on the client core alone (no UI framework)', () => {
     answer = { status: 402, marked: false, props: {} };
     expect(await submit()).toEqual({ kind: 'saved', errors: {} });
     expect(dirty).toBe(false);
+    stop();
+  });
+
+  it('submits a plain form a middleware turned away: nothing known, and the next save is saved', async () => {
+    let turnAway = true;
+    const beneath = () => respond(page('users/Show', '/users/1/edit', {}));
+
+    window.fetch = (async (_input: string, init: RequestInit = {}) =>
+      turnAway && init.method !== 'GET'
+        ? new Response(null, {
+            status: 204,
+            headers: { [TURNED_AWAY_HEADER]: '1', [ACTION_REDIRECT_HEADER]: '/users/1/edit' },
+          })
+        : beneath()) as typeof fetch;
+    window.history.replaceState(null, '', '/users/1/edit');
+    serverRenderedDocument(page('users/Show', '/users/1/edit', {}));
+    const root = await rootElement('app');
+    const navigator = new Navigator({
+      features: [historyFallback],
+      initialPage: readInitialPage(),
+      render: async (next) => void (root.textContent = next.component),
+    });
+    const stop = navigator.start();
+    const called: string[] = [];
+    const own = { message: 'Own unsaved changes.', active: () => false };
+    const submit = () =>
+      submitForm(
+        (url, visit) => navigator.visit(url, visit),
+        '/users/1',
+        { method: 'put', data: {}, onSuccess: () => called.push('success'), onError: () => called.push('error') },
+        own,
+      );
+
+    expect(await submit()).toBeUndefined();
+    expect(called).toEqual([]);
+    // A page with an `errors` prop of its own that holds no message: still nothing known.
+    window.fetch = (async (_input: string, init: RequestInit = {}) =>
+      init.method === 'GET'
+        ? respond(page('users/Show', '/users/1/edit', { errors: [{ id: 1 }] }))
+        : new Response(null, {
+            status: 204,
+            headers: { [TURNED_AWAY_HEADER]: '1', [ACTION_REDIRECT_HEADER]: '/users/1/edit' },
+          })) as typeof fetch;
+    expect(await submit()).toBeUndefined();
+    expect(called).toEqual([]);
+    window.fetch = (async () => beneath()) as typeof fetch;
+    turnAway = false;
+    expect(await submit()).toEqual({ kind: 'saved', errors: {} });
+    expect(called).toEqual(['success']);
+    window.fetch = (async () => respond(page('users/Show', '/users/1/edit', { errors: { a: ['No.'] } }))) as typeof fetch;
+    expect(await submit()).toMatchObject({ kind: 'invalid' });
+    expect(called).toEqual(['success', 'error']);
     stop();
   });
 

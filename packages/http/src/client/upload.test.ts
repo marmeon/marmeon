@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ERROR_HEADER, PAGE_HEADER, PROTOCOL_VERSION } from '../protocol.ts';
+import { ACTION_REDIRECT_HEADER, ERROR_HEADER, PAGE_HEADER, PROTOCOL_VERSION, TURNED_AWAY_HEADER } from '../protocol.ts';
 import { boot, FakeWindow, ORIGIN, page, pageResponse } from './test-window.ts';
 
 /** An XHR that records what it sent and answers with a page. */
@@ -25,7 +25,7 @@ function fakeXhr(sent: string[], status = 200, headers = '') {
       sent.push(`xhr ${this.#url}`);
       Object.assign(this, {
         status,
-        responseText: JSON.stringify(page('/a', { uploaded: true })),
+        responseText: status === 204 ? '' : JSON.stringify(page('/a', { uploaded: true })),
         responseURL: `${ORIGIN}/a`,
       });
       this.dispatchEvent(new Event('load'));
@@ -78,6 +78,24 @@ describe('uploads with progress load their code on first use', () => {
     expect(await navigator.visit('/a', { method: 'post', data: upload(), onProgress: () => {} })).toBeUndefined();
     expect(statuses).toEqual([413]);
     expect(shown).toEqual([]);
+  });
+
+  it('an upload with progress that is turned away shows the page', async () => {
+    const win = new FakeWindow(`${ORIGIN}/a`);
+    const sent: string[] = [];
+
+    win.XMLHttpRequest = fakeXhr(sent, 204, `${TURNED_AWAY_HEADER}: 1\r\n${ACTION_REDIRECT_HEADER}: /login\r\n`);
+    win.handler = () => pageResponse(page('/login'));
+    const { navigator, visible } = boot(win, page('/a'));
+    const successes: unknown[] = [];
+
+    navigator.on('success', (next) => successes.push(next));
+    await navigator.visit('/a', { method: 'post', data: upload(), onProgress: () => {} });
+
+    expect(sent).toEqual(['xhr https://app.test/a']);
+    expect(win.requests.map((request) => [request.method, request.url])).toEqual([['GET', `${ORIGIN}/login`]]);
+    expect(visible().url).toBe('/login');
+    expect(successes).toEqual([]);
   });
 
   it('a chunk that cannot load sends the upload with fetch — without progress, never not at all', async () => {

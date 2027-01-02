@@ -1,3 +1,4 @@
+import { TURNED_AWAY_HEADER } from '@marmeon/http/protocol';
 import type { HttpContext } from '@marmeon/router';
 import { describe, expect, it } from 'vitest';
 import { APP_GUARD_NAMES } from './guard-names.ts';
@@ -71,16 +72,32 @@ const STATUSES = [
   ['DELETE', 303],
 ] as const;
 
-async function turnedAway({ middleware, args }: { middleware: unknown; args: readonly unknown[] }, method: string, json = false) {
+const ASKS = { [TURNED_AWAY_HEADER]: '1' };
+
+async function turnedAway(
+  { middleware, args }: { middleware: unknown; args: readonly unknown[] },
+  method: string,
+  json = false,
+  headers: Record<string, string> = {},
+) {
   const instance = new (middleware as new (...args: readonly unknown[]) => {
     handle(ctx: HttpContext, next: () => Promise<Response>): Promise<Response>;
   })(...args);
   const response = await instance.handle(
-    { request: new Request('http://localhost/form', { method }), user, expectsJson: () => json } as unknown as HttpContext,
+    {
+      request: new Request('http://localhost/form', { method, headers }),
+      user,
+      expectsJson: () => json,
+    } as unknown as HttpContext,
     async () => new Response('let through'),
   );
 
-  return { status: response.status, location: response.headers.get('location'), vary: response.headers.get('vary') };
+  return {
+    status: response.status,
+    location: response.headers.get('location'),
+    vary: response.headers.get('vary'),
+    mark: response.headers.get(TURNED_AWAY_HEADER),
+  };
 }
 
 describe.each([...MIDDLEWARE, GUEST])('a browser that $name turns away', (entry) => {
@@ -90,7 +107,22 @@ describe.each([...MIDDLEWARE, GUEST])('a browser that $name turns away', (entry)
       location: '/answer',
       // guest() chooses nothing by what the client accepts.
       vary: entry === GUEST ? null : 'Accept, X-Requested-With',
+      mark: null,
     });
+  });
+
+  const writes = STATUSES.filter(([, status]) => status === 303);
+
+  it.each(writes)('marks the redirect of a %s whose client asks', async (method, status) => {
+    expect(await turnedAway(entry, method, false, ASKS)).toMatchObject({ status, location: '/answer', mark: '1' });
+  });
+
+  it.each(['GET', 'HEAD'])('does not mark a %s, even when asked', async (method) => {
+    expect(await turnedAway(entry, method, false, ASKS)).toMatchObject({ status: 302, location: '/answer', mark: null });
+  });
+
+  it.each(writes)('does not mark the redirect of a %s whose client does not ask', async (method) => {
+    expect((await turnedAway(entry, method)).mark).toBeNull();
   });
 });
 
@@ -100,6 +132,11 @@ describe.each(MIDDLEWARE)('a JSON client that $name turns away', (entry) => {
       status: entry.json,
       location: null,
       vary: 'Accept, X-Requested-With',
+      mark: null,
     });
+  });
+
+  it.each(STATUSES)('gets no mark for a %s, even when asked', async (method) => {
+    expect(await turnedAway(entry, method, true, ASKS)).toMatchObject({ status: entry.json, location: null, mark: null });
   });
 });

@@ -2,7 +2,15 @@
 // @vitest-environment-options { "url": "https://app.test/users/1/edit" }
 import { loadHistoryFallback } from '@marmeon/http/client/adapter';
 import type { RouteManifest } from '@marmeon/http/page';
-import { ERROR_HEADER, PAGE_HEADER, type PageObject, PROTOCOL_VERSION, VALIDATE_HEADER } from '@marmeon/http/protocol';
+import {
+  ACTION_REDIRECT_HEADER,
+  ERROR_HEADER,
+  PAGE_HEADER,
+  type PageObject,
+  PROTOCOL_VERSION,
+  TURNED_AWAY_HEADER,
+  VALIDATE_HEADER,
+} from '@marmeon/http/protocol';
 import { act, createElement, useRef, useState } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
@@ -1290,6 +1298,52 @@ describe.each([
     expect(recent()).toBe('true');
     await answer(saved('Ada'));
     expect(recent()).toBe('true');
+  });
+
+  /** A middleware turns the write away to the view it came from: the form stays mounted. */
+  const turnAway = async () => {
+    const before = server.length;
+
+    await act(async () =>
+      server.at(-1)!.answer(
+        new Response(null, {
+          status: 204,
+          headers: { [TURNED_AWAY_HEADER]: '1', [ACTION_REDIRECT_HEADER]: '/users/1/edit' },
+        }),
+      ),
+    );
+    await until(() => expect(server).toHaveLength(before + 1));
+    await answer(saved('Ada'));
+  };
+
+  it('is not saved by a write a middleware turned away', async () => {
+    await save();
+    await type('name', 'Mine');
+    await submit();
+    await turnAway();
+
+    expect(log).toEqual(['finish']);
+    expect(value('name')).toBe('Mine');
+    expect(dirty()).toBe(true);
+    expect(recent()).toBe('false');
+    expect($('successful').textContent).toBe('false');
+    expect(unloadAsks()).toBe(true);
+    await click('leave');
+    expect(dialog()?.textContent).toContain('Own unsaved changes.');
+    await stay();
+  });
+
+  it('is saved by the submit after a turned-away one', async () => {
+    await open();
+    await type('name', 'Mine');
+    await submit();
+    await turnAway();
+    log.length = 0;
+    await submit();
+    await answer(saved('Mine'));
+
+    expect(log).toEqual(['success', 'finish']);
+    expect(dirty()).toBe(false);
   });
 });
 
