@@ -580,8 +580,8 @@ export function useForm(...args: unknown[]): unknown {
 
   // The success forgot what was touched: a field still unsaved counts as touched again. After the commit, not when the request
   // ends: a form that has left the page must send nothing, a changed route has its new `live`, and the errors are those after
-  // the success. Keyed by `defaults`, the render the success ends in. With another submit under way (sent from `onSuccess`),
-  // no check starts beside it.
+  // the success. Keyed by `defaults`, the render the success ends in. With another submit under way, the checks just scheduled
+  // are dropped.
   useEffect(() => {
     const fields = unsavedFields.current;
 
