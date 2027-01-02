@@ -1,4 +1,5 @@
-import { createApplication, defineModule, type Container } from '@marmeon/core';
+import { Clock, createApplication, defineModule, type Container } from '@marmeon/core';
+import { TestClock } from '@marmeon/core/testing';
 import { CacheServiceProvider, RateLimiter } from '@marmeon/cache';
 import { DatabaseServiceProvider, Migrator } from '@marmeon/database';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
@@ -6,7 +7,7 @@ import { Controller, HttpServiceProvider, type HttpContext } from '@marmeon/http
 import { createHttpKernel, ServerServiceProvider } from '@marmeon/server';
 import { CsrfProtection, SessionServiceProvider } from '@marmeon/session';
 import { describe, expect, it } from 'vitest';
-import { Auth, AuthServiceProvider, Hasher, UserProvider, type AuthUser, type PasswordHash } from './index.ts';
+import { Auth, AuthServiceProvider, Hasher, PasswordBroker, UserProvider, type AuthUser, type PasswordHash } from './index.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
 import { MemoryUsers } from './test-helpers/users.ts';
 import { workspaceTempDir } from '../../../scripts/test/temp-dir.js';
@@ -34,8 +35,10 @@ class AttemptController extends Controller {
     this.#auth = auth;
   }
 
-  async handle() {
-    return { ok: (await this.#auth.attempt('ada@example.com', 'secret')).ok }; // a typed password
+  async handle(ctx: HttpContext) {
+    const { password = 'secret' } = (await ctx.input()) as { password?: string };
+
+    return { ok: (await this.#auth.attempt('ada@example.com', password)).ok }; // a typed password
   }
 }
 
@@ -60,7 +63,7 @@ const routes = openRoutes((Route) => {
   Route.post('/check', CheckController);
 });
 
-async function boot() {
+async function boot(clock?: TestClock) {
   const users = new MemoryUsers<AuthUser>();
 
   users.add(ada);
@@ -99,6 +102,7 @@ async function boot() {
         CACHE_DRIVER: 'memory',
       },
       override: (container: Container) => {
+        if (clock) container.instance(Clock, clock);
         container.make(CsrfProtection).disable();
         container.instance(UserProvider, users as UserProvider);
         // Counts the hash checks: a held-up check must not make one.
@@ -152,7 +156,7 @@ async function boot() {
     return { check, send };
   };
 
-  return { browser, verified, limiter: () => application.container.make(RateLimiter) };
+  return { browser, verified, limiter: () => application.container.make(RateLimiter), broker: () => application.container.make(PasswordBroker) };
 }
 
 describe('Auth.checkPassword()', () => {
@@ -215,6 +219,38 @@ describe('Auth.checkPassword()', () => {
 
       expect(await check('secret')).toMatchObject({ checked: { kind: 'throttled', account: true } });
     }
+  });
+
+  it('proof: one sign-in uses up the day of the account, and a reset leaves it used up', async () => {
+    const clock = new TestClock();
+    const { browser, broker } = await boot(clock);
+    const thief = await browser('typed');
+    const owner = await browser('typed');
+    const seen: unknown[] = [];
+    let wrong = 0;
+
+    for (let hour = 0; hour < 5; hour++) {
+      for (let minute = 0; minute < 4; minute++) {
+        for (let i = 0; i < 5; i++)
+          if (((await thief.check('wrong')).checked as { kind?: string }).kind === 'invalid-password') wrong++;
+        clock.travel({ seconds: 61 });
+        await owner.send('/check', { password: '' }); // keeps the owner's session in use
+      }
+      clock.travel({ seconds: 3600 - 4 * 61 + 1 });
+    }
+    seen.push(['wrong checks by the thief', wrong]);
+    seen.push(['owner, other sign-in', (await owner.check('secret')).checked]);
+    seen.push(['owner, new sign-in', (await (await browser('typed')).check('secret')).checked]);
+    const token = await broker().createToken('ada@example.com');
+
+    if (!token.ok) throw new Error('no token');
+    seen.push(['reset', (await broker().reset('ada@example.com', token.value.token, 'a new password')).ok]);
+    seen.push(['thief after the reset', (await thief.send('/check', { password: 'x' })).status]);
+    const fresh = await browser(false);
+
+    seen.push(['sign-in with the new password', await (await fresh.send('/attempt', { password: 'a new password' })).json()]);
+    seen.push(['check with the new password', (await fresh.check('a new password')).checked]);
+    expect(seen).toEqual('proof');
   });
 
   it('counts an empty password as nothing', async () => {
