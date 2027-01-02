@@ -105,7 +105,7 @@ name with its module in front, as above, so it stays unique across modules. `.de
 
 The log, the schedule commands and their errors, traces and the devtools show the task's **display name**. It is the name with the secrets masked
 ([Running the scheduler](#running-the-scheduler) has the rules). Locks, events, `TaskResult`, `currentTask().task` and the `task`
-of a `schedule.task` report keep the name itself, and `currentTask().displayName` holds the display name. Two tasks that differ only in a secret have the same
+of every [report](observability.md#the-channels) keep the name itself, and `currentTask().displayName` holds the display name. Two tasks that differ only in a secret have the same
 display name: give each a name of its own with `.name()`. A name you set with `.name()` is masked as text, so
 `auth:nightly` shows as `auth:[redacted]`.
 

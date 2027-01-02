@@ -54,7 +54,9 @@ channel, the framework builds no report for it at all, so the channels cost noth
 | `browser.log` | A `console.error`, `console.warn`, uncaught error or unhandled rejection a page reports to the dev server (development only). | The kind, level, message, stack, source, the page, and how many reports the limit held back. |
 
 Every report names its app and carries the time it started and where it happened: the `requestId`, the `jobId` or the scheduled
-`task`. A report of an operation that ended also has `durationMs`, and `error` when it failed. The types name each report:
+`task`. That `task` is the name as you gave it, and it can hold a secret argument: show `currentTask()?.displayName` instead, and
+for a `schedule.task` report its own `displayName`, because the report starts before the task is the current one.
+A report of an operation that ended also has `durationMs`, and `error` when it failed. The types name each report:
 `ChannelMessage<'db.query'>` is the report of a query, and a misspelt channel or field is a compile error.
 
 ### Browser reports

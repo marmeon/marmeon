@@ -21,7 +21,10 @@ export interface MessageBase {
   readonly requestId?: string;
   /** The queued job it happened in (the job's id, stable over retries), if any. */
   readonly jobId?: string;
-  /** The scheduled task it happened in, if any. */
+  /**
+   * The scheduled task it happened in, if any: its real name. Show `currentTask()?.displayName` instead, and for a
+   * `schedule.task` report its own `displayName`. See docs/scheduling.md#names.
+   */
   readonly task?: string;
 }
 

@@ -86,7 +86,9 @@ shape of a text:
   in links;
 - an encrypted job payload as `[encrypted]` (the job's unique key stays readable), its error with a non-empty `issues` array by the
   names of the fields ([queues](queues.md#secrets-in-payloads)), and files and bytes by their size;
-- a scheduled task by its [display name](scheduling.md#names), in its entry and events, in the lock keys of recorded queries, on the schedule page and in the JSON API.
+- a scheduled task by its [display name](scheduling.md#names), in its entry, on the schedule page and in the JSON API. Events, log
+  entries and the lock keys of recorded queries mask that name as text once more, so `auth:prune-tokens` shows there as
+  `auth:[redacted]`.
   With `CACHE_DRIVER=database` on MySQL, a recorded query with a lock key of 768 characters or more shows the start of the name
   masked as text only;
 - every entry cut at 64 KB.
