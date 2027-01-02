@@ -1,3 +1,4 @@
+import { formBodyFields } from '@marmeon/router/internal';
 import { derivedFrom } from './derived-request.ts';
 
 /** The methods an HTML form can stand for with a `_method` field (it can only send GET and POST itself). */
@@ -95,15 +96,15 @@ function concat(chunks: readonly Uint8Array[], length: number): Uint8Array {
   return bytes;
 }
 
-/** `_method` among the complete `name=value` pairs of the start of a urlencoded body (`whole`: the body ends there). */
+/** `_method` among the complete fields at the start of a urlencoded body (`whole`: the body ends there). */
 function fromUrlEncoded(text: string, whole: boolean): string | undefined {
   const complete = whole ? text : text.slice(0, Math.max(0, text.lastIndexOf('&')));
 
-  try {
-    return new URLSearchParams(complete).get(METHOD_FIELD) ?? undefined;
-  } catch {
-    return undefined;
+  for (const [name, value] of formBodyFields(complete)) {
+    if (name === METHOD_FIELD) return value;
   }
+
+  return undefined;
 }
 
 /**

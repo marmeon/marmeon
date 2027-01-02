@@ -52,4 +52,45 @@ describe('the time of parsing a body', () => {
     expect((rejected as HttpError).status).toBe(400);
     expect(elapsed).toBeLessThan(400);
   });
+
+  // U+013D holds the byte of `=` (0x3D), and Node's search for `=` is slow over it. Characters such as `ä` or `€` do not show this.
+  const holdsEqualsByte = String.fromCharCode(0x13d);
+
+  it.each([
+    { name: 'only such fields', key: 'a', count: 131_072, end: '', expected: { a: '' } },
+    { name: 'one field with `=` at the end', key: 'a', count: 131_072, end: 'b=1', expected: { a: '', b: '1' } },
+    {
+      name: 'a name that holds the byte of `=`',
+      key: holdsEqualsByte,
+      count: 32_768,
+      end: '',
+      expected: { [holdsEqualsByte]: '' },
+    },
+  ])('reads fields without = in about the time of fields with one ($name)', async ({ key, count, end, expected }) => {
+    const time = async (field: string) => {
+      let shortest = Infinity;
+      let input: unknown;
+
+      for (let run = 0; run < 3; run++) {
+        const request = new Request('http://app.test/', {
+          method: 'POST',
+          body: field.repeat(count) + end,
+          headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        });
+        const started = performance.now();
+
+        input = await createRequestState(request).input();
+        shortest = Math.min(shortest, performance.now() - started);
+      }
+
+      return { shortest, input };
+    };
+    const reference = await time(`${key}=&`);
+    const slow = await time(`${key}&`);
+
+    expect(reference.input).toEqual(expected);
+    expect(slow.input).toEqual(expected);
+    // Handed to `URLSearchParams` in one text, fields without `=` take many times as long.
+    expect(slow.shortest / reference.shortest).toBeLessThan(8);
+  });
 });
