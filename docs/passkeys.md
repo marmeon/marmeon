@@ -238,7 +238,8 @@ away; put those routes behind `confirmedSecondFactor()` (see [Changing the facto
 
 `register()` checks the session against the account in the transaction that stores the passkey: when the session ended meanwhile (another
 device changed the password, `AccountSessions.end()` ran), nothing is stored and it returns `{ kind: 'signed-out' }`; send the user to the sign-in.
-When the stored session is already gone as the challenge is taken, the answer is `no-challenge` instead.
+When the account got a new session key before the password was checked (a new password, `AccountSessions.end()`), you get `invalid-password` instead.
+When the stored session is already gone as the challenge is taken, the answer is `no-challenge`.
 `register()` checks again after the commit (when the session ended by then, it takes out what it stored and returns `{ kind: 'signed-out' }`), and reads
 the account's factors: when either fails with an error, it takes out what it stored and you get that error. When taking it out fails as well, it can stay; you still get the error of the check, and an error is logged with the account's id.
 `register()` throws [inside a transaction of yours](authentication.md#inside-a-transaction-of-your-own).

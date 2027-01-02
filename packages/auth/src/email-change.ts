@@ -110,7 +110,8 @@ export class EmailChange {
    * With private registration (the default) the change is stored and `deliver` called in one transaction — the same two steps for a free
    * address and one another account has, which this method never asks about — and the answer is `{ pending: true }`. With
    * `AUTH_PRIVATE_REGISTRATION=false`, `apply` writes the address at once (unverified): `duplicate` is the `err`, a missing account throws.
-   * Throws when the session ended while the password was checked (a new password, `AccountSessions.end()`): nothing is stored then.
+   * Throws when the session ended after the password was checked (a new password, `AccountSessions.end()`): nothing is stored then.
+   * When the account got a new session key before the password was checked, the answer is `invalid-password` instead.
    * Throws inside a database transaction, before it does anything; see docs/authentication.md#inside-a-transaction-of-your-own.
    */
   async request<U>(

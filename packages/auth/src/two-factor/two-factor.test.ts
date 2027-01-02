@@ -1567,6 +1567,29 @@ describe('TwoFactor: turning off', () => {
     expect(await b.tf('status')).toMatchObject({ factors: ['totp'] });
   });
 
+  it('keeps the authenticator when the session ends while disable() checks the password', async () => {
+    const booted = await boot();
+    const { b } = await enable(booted);
+    const hasher = booted.application.container.make(Hasher);
+    const verify = hasher.verify.bind(hasher);
+    const spy = vi.spyOn(hasher, 'verify').mockImplementation(async (password, hash) => {
+      const right = await verify(password, hash);
+
+      booted.users.keys.set(1, 'ended-meanwhile');
+
+      return right;
+    });
+
+    try {
+      expect(await b.tf('disable-result', { password: 'secret' })).toEqual({ error: { kind: 'invalid-password' } });
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(await booted.store.factors(1)).toEqual(['totp']);
+    expect(await b.tf('who')).toEqual({ id: null });
+  });
+
   it('with the right password it removes an unfinished setup and answers ok', async () => {
     const booted = await boot();
     const b = booted.browser();

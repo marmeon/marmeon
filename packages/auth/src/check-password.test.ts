@@ -5,18 +5,21 @@ import { DatabaseServiceProvider, Migrator } from '@marmeon/database';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { Controller, HttpServiceProvider, type HttpContext } from '@marmeon/http';
 import { createHttpKernel, ServerServiceProvider } from '@marmeon/server';
-import { CsrfProtection, SessionServiceProvider } from '@marmeon/session';
-import { describe, expect, it } from 'vitest';
+import { CsrfProtection, Session, SessionServiceProvider } from '@marmeon/session';
+import { describe, expect, it, vi } from 'vitest';
 import {
   Auth,
   AuthServiceProvider,
   Hasher,
   PasswordBroker,
+  PasswordHasher,
   takePasswordCheck,
   UserProvider,
   type AuthUser,
   type PasswordHash,
 } from './index.ts';
+import { AUTH_SESSION_KEYS } from './auth.ts';
+import { SessionFingerprints } from './fingerprint.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
 import { MemoryUsers } from './test-helpers/users.ts';
 import { workspaceTempDir } from '../../../scripts/test/temp-dir.js';
@@ -45,9 +48,9 @@ class AttemptController extends Controller {
   }
 
   async handle(ctx: HttpContext) {
-    const { password = 'secret' } = (await ctx.input()) as { password?: string };
+    const { password = 'secret', remember = false } = (await ctx.input()) as { password?: string; remember?: boolean };
 
-    return { ok: (await this.#auth.attempt('ada@example.com', password)).ok }; // a typed password
+    return { ok: (await this.#auth.attempt('ada@example.com', password, { remember })).ok }; // a typed password
   }
 }
 
@@ -64,6 +67,99 @@ class CheckController extends Controller {
     const checked = await this.#auth.checkPassword(password);
 
     return { checked: checked.ok ? 'ok' : checked.error, confirmed: this.#auth.passwordRecentlyConfirmed({ minutes: 15 }) };
+  }
+}
+
+interface Gate {
+  readonly arrived: PromiseWithResolvers<void>;
+  readonly go: PromiseWithResolvers<void>;
+}
+
+const gate = (): Gate => ({ arrived: Promise.withResolvers(), go: Promise.withResolvers() });
+
+/** Where `/check-parked` waits after it knew its user: a request whose body comes slowly, for one. Set by the test that uses it. */
+let parked: Gate | undefined;
+/** Where the next `verify()` waits once it has its answer. Set by the test that uses it. */
+let afterVerify: Gate | undefined;
+
+class ParkedCheckController extends Controller {
+  readonly #auth: Auth;
+  constructor(auth: Auth) {
+    super();
+    this.#auth = auth;
+  }
+
+  async handle(ctx: HttpContext) {
+    const { password } = (await ctx.input()) as { password: string };
+
+    if (!(await this.#auth.check())) return { checked: 'guest' };
+    parked?.arrived.resolve();
+    await parked?.go.promise;
+    const checked = await this.#auth.checkPassword(password);
+
+    return { checked: checked.ok ? 'ok' : checked.error, confirmed: this.#auth.passwordRecentlyConfirmed({ minutes: 15 }) };
+  }
+}
+
+/** What another tab of the same browser does: it signs out the other devices, or changes the password. */
+class ChangeController extends Controller {
+  readonly #auth: Auth;
+  constructor(auth: Auth) {
+    super();
+    this.#auth = auth;
+  }
+
+  async handle(ctx: HttpContext) {
+    const { how } = (await ctx.input()) as { how: Change };
+
+    await change(this.#auth, how);
+
+    return { ok: true };
+  }
+}
+
+type Change = 'updateSessionKey()' | 'updatePassword()' | 'signIn()' | 'attempt() that rehashes';
+
+async function change(auth: Auth, how: Change): Promise<void> {
+  if (how === 'updateSessionKey()') expect(await auth.updateSessionKey()).toBe(true);
+  else if (how === 'updatePassword()') await auth.updatePassword('another password');
+  else if (how === 'signIn()') await auth.signIn(ada);
+  else expect((await auth.attempt('ada@example.com', 'secret')).ok).toBe(true);
+}
+
+/** Changes the account and checks its password in one request. */
+class ChangeThenCheckController extends Controller {
+  readonly #auth: Auth;
+  constructor(auth: Auth) {
+    super();
+    this.#auth = auth;
+  }
+
+  async handle(ctx: HttpContext) {
+    const { how, password } = (await ctx.input()) as { how: Change; password: string };
+
+    if (!(await this.#auth.check())) return { checked: 'guest' };
+    await change(this.#auth, how);
+    const checked = await this.#auth.checkPassword(password);
+
+    return { checked: checked.ok ? 'ok' : checked.error };
+  }
+}
+
+/** Gives the session the binding it was given before `APP_KEY` was replaced. */
+let underTheOldKey: string | undefined;
+
+class AgeSessionController extends Controller {
+  readonly #session: Session;
+  constructor(session: Session) {
+    super();
+    this.#session = session;
+  }
+
+  handle() {
+    this.#session.put(AUTH_SESSION_KEYS.password, underTheOldKey as never);
+
+    return { ok: true };
   }
 }
 
@@ -84,14 +180,20 @@ const routes = openRoutes((Route) => {
   Route.post('/login', LoginController);
   Route.post('/attempt', AttemptController);
   Route.post('/check', CheckController);
+  Route.post('/check-parked', ParkedCheckController);
   Route.post('/check-unguarded', UnguardedCheckController);
+  Route.post('/change', ChangeController);
+  Route.post('/change-then-check', ChangeThenCheckController);
+  Route.post('/age-session', AgeSessionController);
 });
 
-async function boot(clock?: TestClock) {
+async function boot(clock?: TestClock, env: Record<string, string> = {}) {
   const users = new MemoryUsers<AuthUser>();
 
   users.add(ada);
   const verified: string[] = [];
+  const hashes: PasswordHash[] = [];
+  const dummied: string[] = [];
   const application = await createApplication(
     {
       root: workspaceTempDir('marmeon-check-password-'),
@@ -124,6 +226,7 @@ async function boot(clock?: TestClock) {
         HASH_ARGON_MEMORY_KB: '1024',
         HASH_ARGON_TIME: '1',
         CACHE_DRIVER: 'memory',
+        ...env,
       },
       override: (container: Container) => {
         if (clock) container.instance(Clock, clock);
@@ -135,12 +238,23 @@ async function boot(clock?: TestClock) {
         container.instance(Hasher, {
           make: hasher.make.bind(hasher),
           needsRehash: hasher.needsRehash.bind(hasher),
-          dummyVerify: hasher.dummyVerify.bind(hasher),
-          failureFloorMs: hasher.failureFloorMs.bind(hasher),
-          verify: (password: string, hash: PasswordHash) => {
-            verified.push(password);
+          dummyVerify: (password: string) => {
+            dummied.push(password);
 
-            return hasher.verify(password, hash);
+            return hasher.dummyVerify(password);
+          },
+          failureFloorMs: hasher.failureFloorMs.bind(hasher),
+          verify: async (password: string, hash: PasswordHash) => {
+            verified.push(password);
+            hashes.push(hash);
+            const right = await hasher.verify(password, hash);
+            const held = afterVerify;
+
+            afterVerify = undefined;
+            held?.arrived.resolve();
+            await held?.go.promise;
+
+            return right;
           },
         } as Hasher);
       },
@@ -177,12 +291,16 @@ async function boot(clock?: TestClock) {
     const check = async (password: string) =>
       (await (await send('/check', { password })).json()) as { checked: unknown; confirmed: boolean };
 
-    return { check, send };
+    return { check, send, jar };
   };
 
   return {
+    application,
+    users,
     browser,
     verified,
+    hashes,
+    dummied,
     limiter: () => application.container.make(RateLimiter),
     broker: () => application.container.make(PasswordBroker),
   };
@@ -319,6 +437,231 @@ describe('Auth.checkPassword()', () => {
     expect(await refused.json()).toEqual({ checked: 'guest' });
     expect(verified, 'nothing was hashed for it').toEqual(hashed);
     expect(await limiter().attempts('password-check-day:account:1')).toBe(0);
+  });
+
+  /** Runs `meanwhile` while the request `send` starts waits at a gate, then lets it go on and answers with its body. */
+  async function whileHeld(where: 'parked' | 'afterVerify', send: () => Promise<Response>, meanwhile: () => Promise<unknown>) {
+    const held = gate();
+
+    if (where === 'parked') parked = held;
+    else afterVerify = held;
+
+    try {
+      const running = send();
+
+      await held.arrived.promise;
+      await meanwhile();
+      held.go.resolve();
+
+      return (await (await running).json()) as { checked: unknown; confirmed: boolean };
+    } finally {
+      held.go.resolve();
+      parked = undefined;
+      afterVerify = undefined;
+    }
+  }
+
+  const refusedUnconfirmed = { checked: { kind: 'invalid-password' }, confirmed: false };
+  const counted = (limiter: RateLimiter) => limiter.attempts('password-check-day:account:1');
+
+  it('a request that ran before the reset makes no check at the new password', async () => {
+    const { browser, broker, limiter, verified } = await boot();
+    const thief = await browser(true);
+    const hashed = [...verified];
+
+    const answer = await whileHeld(
+      'parked',
+      () => thief.send('/check-parked', { password: 'a new password' }),
+      () => resetPassword(broker()),
+    );
+
+    expect(answer).toEqual(refusedUnconfirmed);
+    expect(verified, 'nothing was hashed for it').toEqual(hashed);
+    expect(await limiter().attempts('password-check-hour:account:1'), 'nothing was counted for it').toBe(0);
+    expect(await counted(limiter()), 'nothing was counted for it').toBe(0);
+    expect(await thief.check('a new password')).toEqual({ checked: 'guest' });
+  });
+
+  it('a reset that lands during the check leaves no confirmation', async () => {
+    const { browser, broker } = await boot();
+    const thief = await browser(true);
+
+    const answer = await whileHeld(
+      'afterVerify',
+      () => thief.send('/check', { password: 'secret' }),
+      () => resetPassword(broker()),
+    );
+
+    expect(answer).toEqual(refusedUnconfirmed);
+    expect(await thief.check('a new password')).toEqual({ checked: 'guest' });
+  });
+
+  it('a reset that lands between the read and the count leaves a guess at the old password', async () => {
+    const { browser, broker, limiter, users, verified, hashes } = await boot();
+    const thief = await browser(true);
+    const oldHash = users.rows.get(1)!.hash;
+
+    const answer = await whileHeld(
+      'parked',
+      () => thief.send('/check-parked', { password: 'a new password' }),
+      async () => {
+        users.after = () => resetPassword(broker());
+      },
+    );
+
+    expect(users.rows.get(1)!.hash, 'the reset ran').not.toBe(oldHash);
+    expect(answer).toEqual(refusedUnconfirmed);
+    expect(verified).toEqual(['a new password']);
+    expect(hashes, 'the hash of the read that was compared').toEqual([oldHash]);
+    expect(await counted(limiter())).toBe(1);
+  });
+
+  it.each(['updateSessionKey()', 'updatePassword()'] as const)(
+    'a request that overlaps %s in another tab is refused and the browser stays signed in',
+    async (how) => {
+      const { browser, limiter } = await boot();
+      const tabs = await browser(false);
+
+      await tabs.send('/attempt', { remember: true });
+      const password = how === 'updatePassword()' ? 'another password' : 'secret';
+      const answer = await whileHeld(
+        'parked',
+        () => tabs.send('/check-parked', { password }),
+        async () => expect((await tabs.send('/change', { how })).status).toBe(200),
+      );
+
+      expect(answer).toMatchObject({ checked: { kind: 'invalid-password' } });
+      expect(await counted(limiter())).toBe(0);
+      expect(await tabs.check(password)).toMatchObject({ checked: 'ok' });
+
+      if (how === 'updatePassword()') return; // a new password drops the remember-me token
+
+      for (const name of tabs.jar.keys()) if (name !== 'marmeon_remember') tabs.jar.delete(name);
+      expect(await tabs.check(password), 'signed in by the remember-me cookie').toMatchObject({ checked: 'ok' });
+    },
+  );
+
+  it.each(['updateSessionKey()', 'updatePassword()'] as const)(
+    'a check that %s in another tab lands during is refused and the browser stays signed in',
+    async (how) => {
+      const { browser } = await boot();
+      const tabs = await browser('typed');
+
+      const answer = await whileHeld(
+        'afterVerify',
+        () => tabs.send('/check', { password: 'secret' }),
+        async () => expect((await tabs.send('/change', { how })).status).toBe(200),
+      );
+
+      // Only `checked`: signing in noted a confirmation.
+      expect(answer).toMatchObject({ checked: { kind: 'invalid-password' } });
+      expect(await tabs.check(how === 'updatePassword()' ? 'another password' : 'secret')).toMatchObject({ checked: 'ok' });
+    },
+  );
+
+  it('a reset that lands while the minute is cleared leaves no confirmation', async () => {
+    const { browser, application, users } = await boot();
+    const tab = await browser(true);
+    const limiter = application.container.make(RateLimiter);
+    const clear = limiter.clear.bind(limiter);
+    const spy = vi.spyOn(RateLimiter.prototype, 'clear').mockImplementationOnce(async (key) => {
+      await clear(key);
+      users.rows.get(1)!.key = 'replaced-meanwhile';
+    });
+
+    try {
+      expect(await tab.check('secret')).toEqual(refusedUnconfirmed);
+      expect(spy).toHaveBeenCalledTimes(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it.each(['updateSessionKey()', 'updatePassword()', 'signIn()', 'attempt() that rehashes'] as const)(
+    'accepts the password after %s in the same request',
+    async (how) => {
+      const { browser, users } = await boot();
+      const tab = await browser('typed');
+
+      if (how === 'attempt() that rehashes') {
+        users.rows.get(1)!.hash = await new PasswordHasher({
+          driver: 'scrypt',
+          argon2: { memory: 1024, time: 1, parallelism: 1 },
+          scrypt: { cost: 10, blockSize: 8, parallelism: 1 },
+        }).make('secret');
+      }
+
+      const before = users.rows.get(1)!.hash;
+      const password = how === 'updatePassword()' ? 'another password' : 'secret';
+      const answer = await (await tab.send('/change-then-check', { how, password })).json();
+
+      expect(answer).toEqual({ checked: 'ok' });
+      if (how === 'attempt() that rehashes') expect(users.rows.get(1)!.hash, 'rehashed').not.toBe(before);
+      expect(await tab.check(password), 'the next request').toMatchObject({ checked: 'ok' });
+    },
+  );
+
+  it('accepts the password when another sign-in rehashed it meanwhile', async () => {
+    const { browser, application, users } = await boot();
+    const tab = await browser(true);
+    const other = await application.container.make(Hasher).make('secret');
+
+    const answer = await whileHeld(
+      'parked',
+      () => tab.send('/check-parked', { password: 'secret' }),
+      async () => {
+        users.rows.get(1)!.hash = other;
+      },
+    );
+
+    expect(answer).toEqual({ checked: 'ok', confirmed: true });
+  });
+
+  it('accepts the password in a session from before a new APP_KEY', async () => {
+    const previous = generateKey();
+    const { browser, users } = await boot(undefined, { APP_PREVIOUS_KEYS: previous });
+    const tab = await browser(true);
+    const key = Uint8Array.fromBase64(previous.replace(/^base64:/, ''));
+
+    underTheOldKey = new SessionFingerprints({ key, previousKeys: [] }).of((await users.findById(1))!);
+    await tab.send('/age-session');
+
+    expect(await tab.check('secret')).toEqual({ checked: 'ok', confirmed: true });
+  });
+
+  it('accepts the password right after a remember-me sign-in', async () => {
+    const { browser } = await boot();
+    const tab = await browser(false);
+
+    await tab.send('/attempt', { remember: true });
+    for (const name of tab.jar.keys()) if (name !== 'marmeon_remember') tab.jar.delete(name);
+
+    expect(await tab.check('secret')).toEqual({ checked: 'ok', confirmed: true });
+  });
+
+  it('counts a check for an account without a password and answers invalid-password', async () => {
+    const { browser, limiter, users, dummied } = await boot();
+    const tab = await browser(true);
+
+    users.rows.get(1)!.hash = null;
+
+    expect(await tab.check('secret')).toEqual(refusedUnconfirmed);
+    expect(dummied, 'it takes as long as a check of a hash').toEqual(['secret']);
+    expect(await counted(limiter())).toBe(1);
+  });
+
+  it('an account deleted meanwhile is not counted', async () => {
+    const { browser, limiter, users } = await boot();
+    const tab = await browser(true);
+
+    const answer = await whileHeld(
+      'parked',
+      () => tab.send('/check-parked', { password: 'secret' }),
+      async () => users.rows.delete(1),
+    );
+
+    expect(answer).toEqual(refusedUnconfirmed);
+    expect(await counted(limiter())).toBe(0);
   });
 
   it("holds up an app's own secret with the limits of the password checks", async () => {
