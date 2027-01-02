@@ -556,7 +556,7 @@ rest, and none of it runs when nothing is left.
 
 "All matching" sends the table's state, `{ all: true, query }`, never a list of keys. The server parses it again, as strictly as
 the URL, and refuses more rows than the action's `max`, 1000 by default, with a 422. It never acts on a list that was cut short.
-Chosen keys are held to `max` as well. A chosen key with a NUL character or half of a surrogate pair refuses the whole request with a 422: it is neither left out nor counted as `missing`.
+Chosen keys are held to `max` as well. A `query` with more than 1,000 parameters is a 422 too. A chosen key with a NUL character or half of a surrogate pair refuses the whole request with a 422: it is neither left out nor counted as `missing`.
 
 **A table's actions belong to the module that defines it.** `defineTable()` closes the set of `actions` and `bulk`; another module
 cannot add one to a table it does not own. When a module above, one that imports `members`, should act on the rows of a table

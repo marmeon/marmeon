@@ -81,6 +81,7 @@ One form body may build 50,000 fields and groups by default. Every field counts,
 empty file field. In a multipart body, every part is a field. Every group that brackets make counts too: `rows[0][a]=1&rows[0][b]=2`
 is two fields and two groups, `rows` and `0`. So 900 rows of 50 columns fit, as 45,000 fields and 901 groups. Nothing is cut off: you
 get the whole input or a `413`. Set `SERVER_MAX_FORM_FIELDS` for a larger form. JSON bodies have no such limit.
+`rules` do stop checking lists after [1,000 problems](validation.md#available-rules).
 
 #### A smaller limit on one route
 

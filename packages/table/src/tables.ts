@@ -770,19 +770,41 @@ export function parseKey(type: KeyType, value: unknown): string | number | undef
   }
 }
 
+/** More keys in the query of "all matching" than a table's state ever has: refused before each of them is checked. */
+const MAX_QUERY_KEYS = 1000;
+
+const ChosenQuery = v.pipe(
+  v.unknown(),
+  // Refused, never cut: a shorter query would match more rows.
+  v.check(
+    (query) => typeof query !== 'object' || query === null || Object.keys(query).length <= MAX_QUERY_KEYS,
+    `At most ${MAX_QUERY_KEYS} query parameters.`,
+  ),
+  v.record(v.pipe(v.string(), v.maxLength(200)), v.pipe(v.string(), v.maxLength(2048))),
+);
+
+const All = v.union([v.literal(true), v.literal('1'), v.literal('true')]);
+
 function bulkBody(max: number) {
-  // "All matching" first: a form without JavaScript posts its checked keys along with `all=1` — all means all.
-  return v.union([
+  const matching = v.object({ all: All, query: v.optional(ChosenQuery), input: v.optional(v.unknown()) });
+  const either = v.union([
+    matching,
     v.object({
-      all: v.union([v.literal(true), v.literal('1'), v.literal('true')]),
-      query: v.optional(v.record(v.pipe(v.string(), v.maxLength(200)), v.pipe(v.string(), v.maxLength(2048)))),
-      input: v.optional(v.unknown()),
-    }),
-    v.object({
-      keys: v.pipe(v.array(RowKey), v.minLength(1), v.maxLength(max, `At most ${max} rows at once.`)),
+      keys: v.pipe(
+        v.unknown(),
+        // Only what can decide is checked key by key. A list that is cut still has max + 1 entries, so maxLength refuses it.
+        v.transform((keys) => (Array.isArray(keys) ? keys.slice(0, max + 1) : keys)),
+        v.array(RowKey),
+        v.minLength(1),
+        v.maxLength(max, `At most ${max} rows at once.`),
+      ),
       input: v.optional(v.unknown()),
     }),
   ]);
+
+  // A body that says "all matching" is never read as chosen keys, whatever else is wrong with it: it would act on other rows than
+  // asked. A form without JavaScript posts its checked keys along with `all=1` — all means all.
+  return v.lazy((input) => (v.is(All, (input as { all?: unknown } | null | undefined)?.all) ? matching : either));
 }
 
 async function parseBody<S extends v.GenericSchema>(schema: S, ctx: HttpContext): Promise<v.InferOutput<S>> {
