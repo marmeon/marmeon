@@ -206,11 +206,11 @@ you wrote it, so write these forms another way, above all where a condition deci
 | Server | Query | Write instead |
 | --- | --- | --- |
 | 9.7 | A `leftJoin()`, one row of the first table picked by a unique key, and an `or()` or `not()` that asks a column of the joined table | `eb.fn.coalesce(column, eb.val(null))` for the joined column. In an `or()` also `exists()` in its place |
-| 9.7 | A condition on a derived table, a common table expression or a view that holds a `leftJoin()` and a `distinct()`, `groupBy()`, `union()` or `unionAll()` | `eb.fn.coalesce(column, eb.val(null))`, or the condition inside that query. Inside, the first row of this table applies |
+| 9.7 | A condition on a derived table, a common table expression or a view that holds a `leftJoin()` and a `distinct()`, `groupBy()`, `union()` or `unionAll()` | `eb.fn.coalesce(column, eb.val(null))`, or the condition inside that query. For an `or()` or `not()` there, see the first line of this table |
 | 9.7 | A `leftJoin()` whose `on` can never hold, such as `1 = 0`, and an `or()` that asks the joined table | The query without that join |
 | 8.4, 9.7 | A common table expression with `distinct()`, `limit()`, `groupBy()`, `union()` or `unionAll()` that is read twice: one reader compares a column, another sorts by it with a `limit()`, groups by it or takes its distinct values | One common table expression for each reader |
-| 8.4 | A subquery in `from` inside a select list, such as Kysely's `jsonArrayFrom()`, that holds a window function, selects a column of the row around it and reads that column again in a query of its own | `coalesce(column)` for the selected column (only MySQL takes it with one argument), or a [relation](#relations-on-mysql) |
-| 8.4, 9.7 | A `groupBy()` without an aggregate and with a relation or a subquery in the select list that reads the row, beside a window function, or over a join inside a subquery such as `jsonArrayFrom()` | The same query with `count(*)` in its select list |
+| 8.4 | A subquery in `from` inside a select list, such as Kysely's `jsonArrayFrom()`, that holds a window function, selects a column of the row around it and reads that column again in a query of its own | `coalesce(column)` for the selected column (SQLite refuses it with one argument), or a [relation](#relations-on-mysql) |
+| 8.4, 9.7 | A `groupBy()` without an aggregate and with a relation or a subquery in the select list that reads the row, and either a window function or a join inside a subquery such as `jsonArrayFrom()` | The same query with `count(*)` in its select list |
 
 The first form is easy to write in an access check. This one asks whether a user owns a post or the post it answers, with `exists()`
 instead of the joined `parent.user_id`:
