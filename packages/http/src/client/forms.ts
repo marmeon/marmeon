@@ -317,7 +317,7 @@ export function formEntries(form: HTMLFormElement): [string, string][] {
   );
 }
 
-/** The same entries? (Order counts within a name, not between names.) */
+/** The same entries, in any order? Compare the values of a name one by one where their order counts, such as the texts of `tags[]`. */
 export function sameEntries(a: readonly (readonly [string, string])[], b: readonly (readonly [string, string])[]): boolean {
   const key = (entries: readonly (readonly [string, string])[]) =>
     JSON.stringify([...entries].map(([name, value]) => `${name}=${value}`).sort());

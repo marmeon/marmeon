@@ -11,9 +11,10 @@ import {
   TURNED_AWAY_HEADER,
   VALIDATE_HEADER,
 } from '@marmeon/http/protocol';
-import { act, createElement, useRef, useState } from 'react';
+import { act, createElement, StrictMode, useRef, useState, type ReactNode } from 'react';
 import { createPortal, flushSync } from 'react-dom';
-import { createRoot, type Root } from 'react-dom/client';
+import { createRoot, hydrateRoot, type Root } from 'react-dom/client';
+import { renderToString } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MarmeonApp, usePage, useRouter } from './app.tsx';
 import { ConfirmDialog } from './confirm.tsx';
@@ -946,6 +947,153 @@ const TagsLayout = ({ children }: LayoutProps) => (
   </>
 );
 
+/** One field of a kind, controlled unless the kind says otherwise, beside an uncontrolled `note`. */
+function Kinds({
+  kind,
+  start = 'b',
+  strict,
+  remember,
+  resets,
+  version,
+}: {
+  kind: string;
+  start?: string;
+  strict?: boolean;
+  remember?: true;
+  resets?: boolean;
+  version?: string;
+}) {
+  const router = useRouter();
+  const [text, setText] = useState(start);
+  const [two, setTwo] = useState('y');
+  const [on, setOn] = useState(false);
+  const [there, setThere] = useState(true);
+  const [mount, setMount] = useState(0);
+  const set = (event: { target: { value: string } }) => setText(event.target.value);
+  const flush = (event: { target: unknown }) => flushSync(() => setText((event.target as HTMLInputElement).value));
+  const options = ['a', 'b', 'c'].map((option) => (
+    <option key={option} value={option}>
+      {option}
+    </option>
+  ));
+  const fields: Record<string, ReactNode> = {
+    text: <input key={mount} name="field" value={text} onChange={set} data-testid="field" />,
+    'flush-input': <input name="field" value={text} onInput={flush} onChange={() => {}} data-testid="field" />,
+    'flush-change': <input name="field" value={text} onChange={flush} data-testid="field" />,
+    number: <input type="number" name="field" value={text} onChange={set} data-testid="field" />,
+    textarea: <textarea name="field" value={text} onChange={set} data-testid="field" />,
+    uncontrolled: <input name="field" defaultValue={start} data-testid="field" />,
+    select: (
+      <select name="field" value={text} onChange={set} data-testid="field">
+        {options}
+      </select>
+    ),
+    'uncontrolled-select': (
+      <select name="field" data-testid="field">
+        {options}
+      </select>
+    ),
+    multiple: (
+      <select multiple name="picks[]" data-testid="field">
+        {options}
+      </select>
+    ),
+    checkbox: <input type="checkbox" name="field" checked={on} onChange={() => setOn(!on)} data-testid="field" />,
+    radio: ['a', 'b'].map((option) => (
+      <input
+        key={option}
+        type="radio"
+        name="field"
+        value={option}
+        checked={text === option}
+        onChange={set}
+        data-testid={`field-${option}`}
+      />
+    )),
+    tags: (
+      <>
+        <input name="tags[]" value={text} onChange={set} data-testid="field" />
+        <input name="tags[]" value={two} onChange={(event) => setTwo(event.target.value)} data-testid="two" />
+      </>
+    ),
+    'uncontrolled-tags': (
+      <>
+        <input name="tags[]" defaultValue="x" data-testid="field" />
+        <input name="tags[]" defaultValue="y" data-testid="two" />
+      </>
+    ),
+    'mixed-tags': (
+      <>
+        <input type="checkbox" name="tags[]" value="b1" data-testid="box" />
+        <input name="tags[]" defaultValue="x" data-testid="field" />
+        <input type="checkbox" name="tags[]" value="b2" defaultChecked />
+        <input name="tags[]" defaultValue="y" data-testid="two" />
+      </>
+    ),
+  };
+  const form = (
+    <Form route="profile.update" guard remember={remember} resetOnSuccess={resets} data-testid="form" {...callbacks}>
+      {(form) => (
+        <>
+          <input name="note" defaultValue="n" data-testid="note" />
+          {version !== undefined && <input type="hidden" name="version" value={version} data-testid="version" />}
+          {there && fields[kind]}
+          <button type="button" data-testid="toggle" onClick={() => setThere(!there)} />
+          <button type="button" data-testid="remount" onClick={() => setMount(mount + 1)} />
+          <button type="button" data-testid="reset" onClick={() => form.reset()} />
+          {[start, 'c'].map((value, index) => (
+            <button
+              key={index}
+              type="button"
+              data-testid={index === 0 ? 'reset-to-start' : 'reset-to-other'}
+              onClick={() => {
+                form.reset();
+                setText(value);
+              }}
+            />
+          ))}
+          <button type="button" data-testid="poll" onClick={() => void router.reload({ async: true })} />
+          <button type="submit" data-testid="save" />
+        </>
+      )}
+    </Form>
+  );
+
+  return (
+    <>
+      {strict ? <StrictMode>{form}</StrictMode> : form}
+      <Aside />
+    </>
+  );
+}
+
+/** A controlled select its own state shows: the form does not render with it. */
+function LateSelect() {
+  const [there, setThere] = useState(false);
+  const [text, setText] = useState('b');
+
+  return (
+    <>
+      <button type="button" data-testid="show" onClick={() => setThere(true)} />
+      {there && (
+        <select name="field" value={text} onChange={(event) => setText(event.target.value)} data-testid="field">
+          <option value="a">a</option>
+          <option value="b">b</option>
+        </select>
+      )}
+    </>
+  );
+}
+
+function Late() {
+  return (
+    <Form route="profile.update" guard data-testid="form" {...callbacks}>
+      <input name="note" defaultValue="n" data-testid="note" />
+      <LateSelect />
+    </Form>
+  );
+}
+
 const People = () => <h1 data-testid="people">People</h1>;
 
 const pages: Record<string, PageComponent> = {
@@ -966,6 +1114,8 @@ const pages: Record<string, PageComponent> = {
   Rows,
   PortalRows,
   PolledRows,
+  Kinds,
+  Late,
   Remounts,
   Freezes,
   Plans,
@@ -2070,6 +2220,21 @@ describe('what a successful submit of <Form> saves', () => {
   });
 });
 
+/** happy-dom's FormData gives one option of a multiple select; a browser gives each selected one. */
+const stubMultipleSelects = () =>
+  vi.stubGlobal(
+    'FormData',
+    class extends FormData {
+      constructor(form?: HTMLFormElement, submitter?: HTMLElement | null) {
+        super(form, submitter);
+        for (const select of form?.querySelectorAll<HTMLSelectElement>('select[multiple]') ?? []) {
+          this.delete(select.name);
+          for (const option of Array.from(select.options)) if (option.selected) this.append(select.name, option.value);
+        }
+      }
+    },
+  );
+
 describe('a page that moves the rows of a saved <Form>', () => {
   const A = { id: 'a', on: true };
   const B = { id: 'b' };
@@ -2384,12 +2549,12 @@ describe('a page that moves the rows of a saved <Form>', () => {
     expectUnsaved();
   });
 
-  it('is clean when a form that was never saved shows what was typed', async () => {
+  it('keeps an edit unsaved although a poll brings the same text as the default', async () => {
     await open([{ id: 'a', text: 'x' }], 'text');
     await type('row-a', 'z');
     await poll([{ id: 'a', text: 'z' }]);
     await measureAgain();
-    expectClean();
+    expectUnsaved();
   });
 
   it('is clean when a radio choice is taken back after an option came above it', async () => {
@@ -2459,19 +2624,7 @@ describe('a page that moves the rows of a saved <Form>', () => {
   });
 
   it('is clean when a choice of a multiple select is taken back after its options changed their order', async () => {
-    // happy-dom's FormData gives one option of a multiple select; a browser gives each selected one.
-    vi.stubGlobal(
-      'FormData',
-      class extends FormData {
-        constructor(form?: HTMLFormElement, submitter?: HTMLElement | null) {
-          super(form, submitter);
-          for (const select of form?.querySelectorAll<HTMLSelectElement>('select[multiple]') ?? []) {
-            this.delete(select.name);
-            for (const option of Array.from(select.options)) if (option.selected) this.append(select.name, option.value);
-          }
-        }
-      },
-    );
+    stubMultipleSelects();
 
     try {
       const on = { id: 'b', on: true };
@@ -2560,6 +2713,366 @@ describe('a page that moves the rows of a saved <Form>', () => {
       expectClean();
     },
   );
+});
+
+describe('a <Form> before its first save', () => {
+  const open = (kind: string, props: Record<string, unknown> = {}) => mount(page('Kinds', { kind, ...props }));
+  /** An event of a field that stays as it is: the form compares again. */
+  const measureAgain = () => act(async () => $('note').dispatchEvent(new Event('input', { bubbles: true })));
+  /** What a user's change does: the value through the element's own setter, then `input`, or `change` for a select. */
+  const edit = (id: string, next: string) =>
+    act(async () => {
+      const element = $(id);
+
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element) as object, 'value')!.set!.call(element, next);
+      element.dispatchEvent(new Event(element.matches('select') ? 'change' : 'input', { bubbles: true }));
+    });
+  const choose = (option: number, selected: boolean) =>
+    act(async () => {
+      ($('field') as HTMLSelectElement).options[option]!.selected = selected;
+      $('field').dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  const expectUnsaved = () => {
+    expect(dirty()).toBe(true);
+    expect(unloadAsks()).toBe(true);
+  };
+  const expectClean = () => {
+    expect(dirty()).toBe(false);
+    expect(unloadAsks()).toBe(false);
+  };
+  /** Saves what the form holds; the answer brings the same page. */
+  const save = async (kind: string, props: Record<string, unknown> = {}) => {
+    await submit();
+    await answer(json(page('Kinds', { kind, ...props })));
+  };
+
+  it.each([
+    ['text input', 'text', 'b', 'a'],
+    ['number input', 'number', '1', '2'],
+    ['textarea', 'textarea', 'b', 'a'],
+    ['input that renders at once from onInput', 'flush-input', 'b', 'a'],
+    ['input that renders at once from onChange', 'flush-change', 'b', 'a'],
+  ])(
+    "keeps an edit of a controlled %s unsaved after another field's event; taken back it is clean",
+    async (_field, kind, start, next) => {
+      await open(kind, { start });
+      await edit('field', next);
+      expectUnsaved();
+      await measureAgain();
+      expectUnsaved();
+      await edit('field', start);
+      expectClean();
+    },
+  );
+
+  it('keeps an edit of a controlled field unsaved in StrictMode', async () => {
+    await open('text', { strict: true });
+    await edit('field', 'a');
+    await measureAgain();
+    expectUnsaved();
+    await edit('field', 'b');
+    expectClean();
+  });
+
+  it('keeps an edit of a controlled field that appeared later unsaved', async () => {
+    await open('text');
+    await click('toggle');
+    await click('toggle');
+    await edit('field', 'a');
+    await measureAgain();
+    expectUnsaved();
+  });
+
+  it('is clean once two controlled fields of one name are taken back in another order', async () => {
+    await open('tags');
+    await edit('field', 'x2');
+    await edit('two', 'y2');
+    await edit('field', 'b');
+    await measureAgain();
+    expectUnsaved();
+    await edit('two', 'y');
+    expectClean();
+  });
+
+  it.each([
+    ['checkbox', 'field', 'field'],
+    ['radio', 'field-a', 'field-b'],
+  ])('is clean when an edit of a controlled %s is taken back, and keeps it unsaved until then', async (kind, change, back) => {
+    await open(kind);
+    await click(change);
+    await measureAgain();
+    expectUnsaved();
+    await click(back);
+    expectClean();
+  });
+
+  it.each(['text', 'number', 'textarea', 'flush-input', 'flush-change', 'checkbox', 'radio', 'tags', 'uncontrolled'])(
+    "is clean after another field's event when nothing else was edited (%s)",
+    async (kind) => {
+      await open(kind, kind === 'number' ? { start: '1' } : {});
+      await measureAgain();
+      expectClean();
+    },
+  );
+
+  it('is clean when a poll raises a hidden field', async () => {
+    await open('text', { version: '1' });
+    await click('poll');
+    await until(() => expect(server).toHaveLength(1));
+    await act(async () => server[0]!.answer(json(page('Kinds', { kind: 'text', version: '2' }))));
+    await until(() => expect(value('version')).toBe('2'));
+    await measureAgain();
+    expectClean();
+  });
+
+  it('is clean when an edit of an uncontrolled field is taken back', async () => {
+    await open('uncontrolled');
+    await edit('field', 'a');
+    expectUnsaved();
+    await edit('field', 'b');
+    expectClean();
+  });
+
+  it('keeps the first option picked in a controlled select unsaved; taken back it is clean', async () => {
+    await open('select');
+    await edit('field', 'a');
+    await measureAgain();
+    expectUnsaved();
+    await edit('field', 'b');
+    expectClean();
+  });
+
+  it("is clean after another field's event when a controlled select starts on another option", async () => {
+    await open('select');
+    await measureAgain();
+    expectClean();
+  });
+
+  it('is clean when the choice in a select without a default is taken back', async () => {
+    await open('uncontrolled-select');
+    await edit('field', 'b');
+    expectUnsaved();
+    await edit('field', 'a');
+    expectClean();
+  });
+
+  it('keeps the first option unsaved in a select that appeared without a render of the form', async () => {
+    await mount(page('Late'));
+    await click('show');
+    await edit('field', 'a');
+    await measureAgain();
+    expect(value('field')).toBe('a');
+    expectUnsaved();
+  });
+
+  it("keeps an edit unsaved after reset() while the app's state still shows it", async () => {
+    await open('text');
+    await edit('field', 'a');
+    await click('reset');
+    expect(value('field')).toBe('a');
+    expectUnsaved();
+    await measureAgain();
+    expectUnsaved();
+  });
+
+  it.each([
+    ['the initial value', 'reset-to-start', 'b'],
+    ['another value', 'reset-to-other', 'c'],
+  ])('is clean after reset() once the app reset its state to %s; an edit after that is unsaved', async (_to, button, shown) => {
+    await open('text');
+    await edit('field', 'a');
+    await click(button);
+    expect(value('field')).toBe(shown);
+    await measureAgain();
+    expectClean();
+    await edit('field', 'z');
+    await measureAgain();
+    expectUnsaved();
+  });
+
+  it("is clean after a save and a reset() with the page's value", async () => {
+    await open('text');
+    await edit('field', 'a');
+    await save('text');
+    await edit('field', 'z');
+    await click('reset-to-other');
+    await measureAgain();
+    expectClean();
+  });
+
+  it('with resetOnSuccess, is clean while state still shows what was sent, and the next edit is unsaved', async () => {
+    await open('text', { resets: true });
+    await edit('field', 'a');
+    await save('text', { resets: true });
+    expect(value('field')).toBe('a');
+    expectClean();
+    await measureAgain();
+    expectClean();
+    await edit('field', 'z');
+    await measureAgain();
+    expectUnsaved();
+  });
+
+  it('with resetOnSuccess, keeps what was typed during the request unsaved while state still shows it', async () => {
+    await open('text', { resets: true });
+    await edit('field', 'a');
+    await submit();
+    await edit('field', 'later');
+    await answer(json(page('Kinds', { kind: 'text', resets: true })));
+    expect(value('field')).toBe('later');
+    await measureAgain();
+    expectUnsaved();
+  });
+
+  it('keeps an edit unsaved when its controlled field is mounted anew', async () => {
+    await open('text');
+    await edit('field', 'a');
+    await click('remount');
+    await measureAgain();
+    expect(value('field')).toBe('a');
+    expectUnsaved();
+  });
+
+  it('keeps an edit unsaved when its controlled field is hidden and shown again', async () => {
+    await open('text');
+    await edit('field', 'a');
+    await click('toggle');
+    await measureAgain();
+    await click('toggle');
+    await measureAgain();
+    expect(value('field')).toBe('a');
+    expectUnsaved();
+  });
+
+  it('is clean after reset() once the app reset the state of a controlled select', async () => {
+    await open('select');
+    await edit('field', 'c');
+    await click('reset-to-start');
+    expect(value('field')).toBe('b');
+    await measureAgain();
+    expectClean();
+  });
+
+  // The DOM reset puts a select without a default on its first option; the state does not render it again.
+  it('keeps a controlled select unsaved after reset() without a state reset, while it shows another option', async () => {
+    await open('select');
+    await edit('field', 'c');
+    await click('reset');
+    expect(value('field')).toBe('a');
+    expectUnsaved();
+    await measureAgain();
+    expectUnsaved();
+  });
+
+  it.each([
+    ['uncontrolled', 'uncontrolled-tags'],
+    ['controlled', 'tags'],
+    ['mixed with checkboxes of the same name', 'mixed-tags'],
+  ])('keeps two swapped tags[] texts unsaved; swapped back they are clean (%s)', async (_fields, kind) => {
+    await open(kind, { start: 'x' });
+    await edit('field', 'y');
+    await edit('two', 'x');
+    await measureAgain();
+    expectUnsaved();
+    await edit('field', 'x');
+    await edit('two', 'y');
+    expectClean();
+  });
+
+  it('keeps swapped tags[] texts unsaved after Back restored them', async () => {
+    await open('uncontrolled-tags', { remember: true });
+    await edit('field', 'y');
+    await edit('two', 'x');
+    // The first write waits for the chunk with the rules for sensitive names.
+    await act(async () => void (await new Promise((resolve) => setTimeout(resolve, 20))));
+    await click('leave');
+    if (dialog()) await act(async () => (dialog()!.querySelector('[data-confirm]') as HTMLElement).click());
+    await until(() => expect(server).toHaveLength(1));
+    await act(async () => server[0]!.answer(json({ ...page('People'), url: '/people' })));
+    await until(() => expect($('people')).not.toBeNull());
+    await act(async () => history.back());
+    await until(() => expect($('field')).not.toBeNull());
+    expect([value('field'), value('two'), dirty()]).toEqual(['y', 'x', true]);
+  });
+
+  it('is clean when a checkbox beside tags[] texts of the same name is checked and unchecked', async () => {
+    await open('mixed-tags', { start: 'x' });
+    await click('box');
+    expectUnsaved();
+    await click('box');
+    expectClean();
+  });
+
+  it('is clean when a choice of a multiple select is taken back', async () => {
+    stubMultipleSelects();
+
+    try {
+      await open('multiple');
+      await choose(1, true);
+      expectUnsaved();
+      await choose(1, false);
+      expectClean();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  describe('after hydration', () => {
+    // happy-dom does not reflect the `selected` attribute as `defaultSelected`, as a browser does.
+    beforeEach(() => {
+      Object.defineProperty(HTMLOptionElement.prototype, 'defaultSelected', {
+        configurable: true,
+        get(this: Element) {
+          return this.hasAttribute('selected');
+        },
+        set(this: Element, on: boolean) {
+          this.toggleAttribute('selected', on);
+        },
+      });
+    });
+    afterEach(() => void delete (HTMLOptionElement.prototype as { defaultSelected?: boolean }).defaultSelected);
+
+    /** Renders on the server, lets `before` act on the markup as a user would, then hydrates. */
+    const hydrate = async (kind: string, before: () => void = () => {}) => {
+      const initial = page('Kinds', { kind });
+      const Component = await resolve(initial.component);
+      const app = (
+        <MarmeonApp
+          features={HISTORY}
+          initialPage={initial}
+          initialComponent={Component}
+          resolve={resolve}
+          routes={routes}
+          confirm={ConfirmDialog}
+        />
+      );
+
+      container.innerHTML = renderToString(app);
+      before();
+      await act(async () => void (root = hydrateRoot(container, app)));
+    };
+
+    it.each(['select', 'text', 'uncontrolled-select', 'radio', 'checkbox', 'textarea'])('is clean (%s)', async (kind) => {
+      await hydrate(kind);
+      await measureAgain();
+      expectClean();
+    });
+
+    it('keeps a choice made before hydration unsaved', async () => {
+      await hydrate('uncontrolled-select', () => void (($('field') as HTMLSelectElement).value = 'b'));
+      await measureAgain();
+      expect(value('field')).toBe('b');
+      expectUnsaved();
+    });
+
+    it('keeps the first option picked in a hydrated controlled select unsaved', async () => {
+      await hydrate('select');
+      await edit('field', 'a');
+      await measureAgain();
+      expect(value('field')).toBe('a');
+      expectUnsaved();
+    });
+  });
 });
 
 describe('a validating form after a submit', () => {
