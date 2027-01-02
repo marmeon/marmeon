@@ -320,7 +320,8 @@ Node.js v26.13.1
 ```
 
 You see the stack, type, message and fields of the error, its causes, and the errors of an `AggregateError`. A field that holds
-an object shows as `[…]`. A long chain of errors is cut with `…`. When stderr is a pipe, a very long text can be cut.
+an object shows as `[…]`. A long chain of errors is cut with `…`. When stderr is a pipe that is full, the text can be cut or lost,
+as with Node's own print.
 
 The [redactor](#keeping-secrets-out-of-the-log) of your app masks the text. Once your app has booted, that includes the names its
 providers add. While it boots, your `redact` additions and the core's lists apply. Until `bootstrap/app.ts` is loaded, and in a
@@ -335,10 +336,10 @@ The masking has limits:
 - A message, and a field that holds a string, are masked as text only. A value they quote stays, such as the statement in the
   `sql` field of a MySQL error, the input in a `JSON.parse` error or the value of a MySQL duplicate entry.
 - With `--unhandled-rejections=warn` or `warn-with-error-code`, Node prints the message and the stack unmasked, and the process
-  goes on.
+  goes on. With `strict`, the same happens when you handle `uncaughtException` but not `unhandledRejection`.
 - A diagnostic report, as `--report-uncaught-exception` writes it, holds the error and the environment unmasked.
-- With `--abort-on-uncaught-exception`, Node aborts before any masking. For a rejected promise it prints the whole error first,
-  its fields and causes included.
+- With `--abort-on-uncaught-exception`, Node prints the error unmasked and aborts. For an exception thrown in a callback it prints
+  the message and the stack. For a rejected promise it also prints the fields and causes.
 - Node prints an error that is thrown in an `async_hooks` callback itself, with its message and stack unmasked.
 - Node prints an error that comes before the command starts, such as one from a module of `--import`.
 - A script that you start with `node` itself is not covered.

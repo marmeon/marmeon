@@ -315,6 +315,7 @@ describe('a marmeon process that ends through an error', { timeout: 60_000 }, ()
     expect(result.stderr).not.toContain(PASSWORD);
     expect(result.stderr).not.toContain(PARTNER);
     expect(result.stderr).toContain('"partner":"[redacted]"');
+    expect(result.stderr).toContain('"password":"[redacted]"');
     expect(result.status).toBe(1);
   });
 

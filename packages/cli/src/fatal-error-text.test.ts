@@ -226,6 +226,20 @@ describe('the text of a fatal error', () => {
     const shown = text(new AggregateError(errors, 'many'));
 
     expect(shown.split('Aggregated: ')).toHaveLength(20);
+    expect(shown.split('\n…')).toHaveLength(2);
     expect(shown.endsWith('\n…')).toBe(true);
+  });
+
+  it('keeps the error when the list of its errors cannot be read', () => {
+    const errors = new Proxy([] as Error[], {
+      get: () => {
+        throw new Error(marker);
+      },
+    });
+    const shown = text(Object.assign(new Error('outer'), { errors, code: 'E_OUTER' }));
+
+    expect(shown).not.toContain(marker);
+    expect(shown).toContain('"code":"E_OUTER"');
+    expect(shown).toMatch(/Error: outer\n\s+at /);
   });
 });

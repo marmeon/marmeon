@@ -1238,6 +1238,29 @@ describe('redactText: where an unquoted value ends', () => {
   });
 });
 
+describe('describeError: the code of an error', () => {
+  const coded = (code: string | number) => Object.assign(new Error('failed'), { code });
+  const redactor = new Redactor({ patterns: [/\bacme_live_\d+\b/] });
+
+  it.each(['23505', 'ECONNREFUSED', 'ER_DUP_ENTRY', 'invalid_grant', 'ERR_HTTP_HEADERS_SENT', 1062])('keeps %s', (code) => {
+    expect(describeError(coded(code), redactor)).toContain(`{"code":${JSON.stringify(code)}}`);
+  });
+
+  it('masks a secret in it, also in the code of a cause', () => {
+    const text = describeError(
+      Object.assign(new Error('outer', { cause: coded('postgres://app:hunter2@db/x') }), { code: 'acme_live_0123' }),
+      redactor,
+    );
+
+    expect(text).toContain('{"code":"[redacted]"}');
+    expect(text).toContain('{"code":"postgres://app:***@db/x"}');
+  });
+
+  it('cuts a very long one', () => {
+    expect(describeError(coded('x'.repeat(200_000)), redactor).length).toBeLessThan(2 * MAX_ENTRY_BYTES);
+  });
+});
+
 describe('describeError: an error whose fields cannot be read', () => {
   const boom = (): never => {
     throw new Error('unreadable');
