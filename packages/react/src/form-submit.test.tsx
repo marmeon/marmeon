@@ -73,6 +73,7 @@ function Hook({ name }: { name: string }) {
         <p data-testid="errors">{form.errors.name ?? 'none'}</p>
         <p data-testid="processing">{String(form.processing)}</p>
         <p data-testid="recent">{String(form.recentlySuccessful)}</p>
+        <p data-testid="successful">{String(form.wasSuccessful)}</p>
         <button type="submit" data-testid="save" />
         <button type="button" data-testid="ask" onClick={() => void form.submit({ ...callbacks, confirm: 'Sure?' })} />
         <button type="button" data-testid="beside" onClick={() => void form.submit({ ...callbacks, async: true })} />
@@ -106,6 +107,7 @@ function Tags({ name }: { name: string }) {
             <p data-testid="errors">{form.errors.name ?? 'none'}</p>
             <p data-testid="processing">{String(form.processing)}</p>
             <p data-testid="recent">{String(form.recentlySuccessful)}</p>
+            <p data-testid="successful">{String(form.wasSuccessful)}</p>
             <button type="submit" data-testid="save" />
           </>
         )}
@@ -521,6 +523,81 @@ function HookResubmitsLive({ name }: { name: string }) {
   );
 }
 
+/** `<Form>` asks before each send; `submit` is the one of the first render, which sends beside a running request. */
+function AsksForm() {
+  const again = useRef<(() => void) | undefined>(undefined);
+
+  return (
+    <Form route="profile.update" confirm="Sure?" data-testid="form" {...callbacks}>
+      {(form) => (
+        <>
+          <p data-testid="successful">{String(form.wasSuccessful)}</p>
+          <button type="button" data-testid="save" onClick={() => (again.current ??= form.submit)()} />
+        </>
+      )}
+    </Form>
+  );
+}
+
+/** A file field, and the `submit` of the first render, which sends beside a running upload. */
+function FormUploads() {
+  const again = useRef<(() => void) | undefined>(undefined);
+
+  return (
+    <Form route="profile.update" data-testid="form" {...callbacks}>
+      {(form) => (
+        <>
+          <input type="file" name="file" />
+          <p data-testid="progress">{form.progress ? `${form.progress.loaded}/${form.progress.total}` : 'null'}</p>
+          <button type="button" data-testid="save" onClick={() => (again.current ??= form.submit)()} />
+        </>
+      )}
+    </Form>
+  );
+}
+
+function HookChecks({ name, on }: { name: string; on?: 'change' }) {
+  const form = useForm('profile.update', { name }, { validate: { on: on ?? 'blur', debounceMs: 0 } });
+
+  return (
+    <>
+      <input
+        data-testid="name"
+        value={String(form.data.name)}
+        onChange={(event) => form.set('name', event.target.value)}
+        onBlur={() => form.validate('name')}
+      />
+      <p data-testid="errors">{form.errors.name ?? 'none'}</p>
+      <button type="button" data-testid="save" onClick={() => void form.submit(callbacks)} />
+    </>
+  );
+}
+
+/** The record it saves to is the page's. */
+function HookItem({ id, name }: { id: number; name: string }) {
+  const form = useForm('item.update', { name }, { params: { id }, validate: { on: 'change', debounceMs: 0 } });
+
+  return (
+    <>
+      <input data-testid="name" value={String(form.data.name)} onChange={(event) => form.set('name', event.target.value)} />
+      <button type="button" data-testid="save" onClick={() => void form.submit(callbacks)} />
+    </>
+  );
+}
+
+/** A field the data loses. */
+function HookDrops({ name }: { name: string }) {
+  const form = useForm('profile.update', { name, note: 'x' }, { validate: true });
+
+  return (
+    <>
+      <input data-testid="note" readOnly value={String(form.data.note ?? '')} onBlur={() => form.validate('note')} />
+      <button type="button" data-testid="drop" onClick={() => form.setData({ name: form.data.name } as never)} />
+      <button type="button" data-testid="save" onClick={() => void form.submit(callbacks)} />
+    </>
+  );
+}
+
 const ResubmitsLocked = ({ name }: { name: string }) => <Resubmits name={name} lock />;
 const ResubmitsLive = ({ name }: { name: string }) => <Resubmits name={name} live />;
 
@@ -757,6 +834,11 @@ const pages: Record<string, PageComponent> = {
   HookValidated,
   HookValidatedReset,
   HookResubmitsLive,
+  AsksForm,
+  FormUploads,
+  HookChecks,
+  HookItem,
+  HookDrops,
   People,
 };
 const resolve = resolveModulePages(
@@ -764,7 +846,10 @@ const resolve = resolveModulePages(
     Object.entries(pages).map(([name, view]) => [`/modules/app/views/${name}.tsx`, async () => ({ default: view })]),
   ),
 );
-const routes: RouteManifest = { 'profile.update': { method: 'put', path: '/users/1' } };
+const routes: RouteManifest = {
+  'profile.update': { method: 'put', path: '/users/1' },
+  'item.update': { method: 'put', path: '/items/:id' },
+};
 const page = (name: string, props: Record<string, unknown> = {}): PageObject => ({
   component: `app/${name}`,
   props,
@@ -1010,8 +1095,16 @@ describe.each([
   });
 
   const recent = () => $('recent').textContent;
-  /** A first save, which the form says for two seconds: what follows stays well below that. */
+  /** Only the form's two-second timer never fires: a slow run cannot turn `recentlySuccessful` off by itself. */
+  const holdRecently = () => {
+    const schedule = globalThis.setTimeout;
+
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((handler: () => void, delay?: number) =>
+      delay === 2000 ? 0 : schedule(handler, delay)) as unknown as typeof setTimeout);
+  };
+  /** A first save, which the form then says. */
   const save = async () => {
+    holdRecently();
     await open();
     await submit();
     await answer(saved('Ada'));
@@ -1343,6 +1436,33 @@ describe('processing and progress while another submit of the form runs', () => 
       expect(progress()).toBe('null');
     });
 
+    it('clears the progress of an upload that ended (<Form>)', async () => {
+      await mount(page('FormUploads'));
+      const only = await upload();
+
+      await only.progress(40);
+      expect(progress()).toBe('40/100');
+      await only.answer(page('FormUploads'));
+      await until(() => expect(finishes()).toBe(1));
+      expect(progress()).toBe('null');
+    });
+
+    it('shows the progress of the second upload after the first was cancelled (<Form>)', async () => {
+      await mount(page('FormUploads'));
+      const first = await upload();
+
+      await first.progress(40);
+      const second = await upload();
+
+      await second.progress(10);
+      await act(async () => void first.dispatchEvent(new Event('abort')));
+      await until(() => expect(log).toEqual(['finish']));
+      expect(progress()).toBe('10/100');
+      await second.answer(page('FormUploads'));
+      await until(() => expect(finishes()).toBe(2));
+      expect(progress()).toBe('null');
+    });
+
     it('clears the progress of a cancelled upload', async () => {
       await mount(page('Uploads'));
       const first = await upload();
@@ -1357,6 +1477,28 @@ describe('processing and progress while another submit of the form runs', () => 
       await second.answer(page('Uploads'));
       await until(() => expect(finishes()).toBe(2));
     });
+  });
+});
+
+describe('a declined submit after one that saved while the question was open', () => {
+  const accept = () => act(async () => (dialog()!.querySelector('[data-confirm]') as HTMLElement).click());
+
+  it.each([
+    ['useForm', 'Hook', 'ask'],
+    ['<Form>', 'AsksForm', 'save'],
+  ])('no longer says it was successful (%s)', async (_style, view, second) => {
+    await mount(page(view, { name: 'Ada' }));
+    await click('save');
+    if (view === 'AsksForm') await accept();
+    await until(() => expect(server).toHaveLength(1));
+    await click(second);
+    await until(() => expect(dialog()?.textContent).toContain('Sure?'));
+    await act(async () => server[0]!.answer(json(page(view, { name: 'Ada' }))));
+    await until(() => expect(log).toEqual(['success', 'finish']));
+    expect($('successful').textContent).toBe('true');
+    await stay();
+    await until(() => expect(log).toEqual(['success', 'finish', 'finish']));
+    expect($('successful').textContent).toBe('false');
   });
 });
 
@@ -1733,9 +1875,12 @@ describe('what a successful submit of <Form> saves', () => {
 describe('a validating form after a submit', () => {
   /** The live checks asked for so far, by the fields they name. */
   let checks: string[];
+  /** Where each of them went. */
+  let asks: string[];
 
   beforeEach(() => {
     checks = [];
+    asks = [];
     const submits = vi.mocked(window.fetch).getMockImplementation()!;
 
     vi.mocked(window.fetch).mockImplementation((input, init) => {
@@ -1743,6 +1888,7 @@ describe('a validating form after a submit', () => {
 
       if (fields === null) return submits(input, init);
       checks.push(fields);
+      asks.push(new URL(String(input), location.href).pathname);
 
       return new Promise<Response>(() => {});
     });
@@ -1785,9 +1931,10 @@ describe('a validating form after a submit', () => {
     await submit();
     await type('name', 'Later');
     await settle();
+    const asked = checks.length;
+
     await act(async () => server[0]!.answer(json(page('ResubmitsLive', { name: 'Ada' }))));
     await until(() => expect(server).toHaveLength(2));
-    const asked = checks.length;
 
     await settle();
     expect(checks).toHaveLength(asked);
@@ -1872,9 +2019,10 @@ describe('a validating form after a submit', () => {
     await submit();
     await type('name', 'Later');
     await settle();
+    const asked = checks.length;
+
     await act(async () => server[0]!.answer(json(page('HookResubmitsLive', { name: 'Ada' }))));
     await until(() => expect(server).toHaveLength(2));
-    const asked = checks.length;
 
     await settle();
     expect(checks).toHaveLength(asked);
@@ -1882,5 +2030,75 @@ describe('a validating form after a submit', () => {
     await until(() => expect(finishes()).toBe(2));
     await leave();
     await until(() => expect(checks).toHaveLength(asked + 1));
+  });
+
+  /** Types into the field while a submit is under way, and returns how many checks were asked by then. */
+  const submitAndType = async () => {
+    await submit();
+    await type('name', 'Later');
+    await settle();
+
+    return checks.length;
+  };
+  /** A first submit the server rejects, so the field shows an error. */
+  const rejectName = async (view: string) => {
+    await mount(page(view, { name: 'Ada' }));
+    await submit();
+    await answer(json(page(view, { name: 'Ada', errors: { name: ['Taken.'] } })));
+    expect($('errors').textContent).toBe('Taken.');
+    log.length = 0;
+  };
+  const toPeople = async () => {
+    await answer(json({ ...page('People'), url: '/people' }));
+    await settle();
+    expect($('name')).toBeNull();
+    expect(log).toEqual(['success', 'finish']);
+  };
+
+  it('asks nothing for a form that left the page with its success (useForm, change)', async () => {
+    await mount(page('HookChecks', { name: 'Ada', on: 'change' }));
+    const asked = await submitAndType();
+
+    await toPeople();
+    expect(checks).toHaveLength(asked);
+  });
+
+  it('asks nothing for a form with an earlier error that left the page (useForm, blur)', async () => {
+    await rejectName('HookChecks');
+    const asked = await submitAndType();
+
+    await toPeople();
+    expect(checks).toHaveLength(asked);
+  });
+
+  it('checks no field against the record the form no longer saves to (useForm)', async () => {
+    await mount(page('HookItem', { id: 1, name: 'Ada' }));
+    const asked = await submitAndType();
+
+    await answer(json({ ...page('HookItem', { id: 2, name: 'Ada' }), url: '/items/2/edit' }));
+    await until(() => expect(asks.slice(asked)).toContain('/items/2'));
+    await settle();
+    expect(asks.slice(asked)).not.toContain('/items/1');
+  });
+
+  it('checks a field that showed an error before the success only once it is left (useForm)', async () => {
+    await rejectName('HookChecks');
+    const asked = await submitAndType();
+
+    await answer(json(page('HookChecks', { name: 'Ada' })));
+    await settle();
+    expect($('errors').textContent).toBe('none');
+    expect(checks).toHaveLength(asked);
+    await leave();
+    await until(() => expect(checks).toHaveLength(asked + 1));
+  });
+
+  it('checks a field setData dropped during the request when it is left after the success (useForm)', async () => {
+    await mount(page('HookDrops', { name: 'Ada' }));
+    await submit();
+    await click('drop');
+    await answer(json(page('HookDrops', { name: 'Ada' })));
+    await leave('note');
+    await until(() => expect(checks).toEqual(['note']));
   });
 });

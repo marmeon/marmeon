@@ -157,7 +157,8 @@ so a button can decide a value and send it in one go (no `setTimeout` or `flushS
 
 `onError` gets the first message per field. `onFinish` runs after every submit, whether it succeeded, failed or was cancelled.
 Sending a `useForm` form again cancels the request that is still running, unless one of the two was sent with
-[`async`](navigation.md#link-options). `processing` stays `true` until no request of the form is left.
+[`async`](navigation.md#link-options). The server may already have run the cancelled one, so disable the button while
+`processing` is `true`. `processing` stays `true` until no request of the form is left.
 After a successful submit, what was sent becomes where the form starts, so it is no longer dirty, together with what `onSuccess`
 and `onFinish` changed (a `reset()`, a `setData()`). An edit made while the request was under way was not sent: it stays
 dirty, and the guard still asks.

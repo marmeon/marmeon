@@ -119,7 +119,7 @@ export interface FormRenderState<F, C = unknown> {
   readonly progress: VisitProgress | null;
   /** The last submit succeeded — never after a conflict. */
   readonly wasSuccessful: boolean;
-  /** The last submit succeeded less than two seconds ago — for a short "Saved." A later submit that does not save clears it at once. */
+  /** The last submit succeeded less than two seconds ago — for a short "Saved." It also turns `false` when a later submit ends without saving. */
   readonly recentlySuccessful: boolean;
   /**
    * The conflict the last submit ended with — someone else saved first — else undefined. The form is not saved: it stays dirty and
@@ -291,7 +291,7 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
   }, [sentBack]);
   const [processing, setProcessing] = useState(false);
   const [progress, setProgress] = useState<VisitProgress | null>(null);
-  // Counted, not a flag: a submit that is declined, or sent with `async`, ends while an older one still runs.
+  // Counted, not a flag: a submit sent again from `onSuccess` is still running when the first one ends.
   const running = useRef(0);
   const progressOf = useRef<object | undefined>(undefined);
   const [wasSuccessful, setWasSuccessful] = useState(false);
@@ -540,6 +540,7 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
 
       // Only a saved submit may still say so.
       if (answer?.kind !== 'saved') {
+        setWasSuccessful(false);
         setRecentlySuccessful(false);
         clearTimeout(timer.current);
       }

@@ -347,7 +347,7 @@ export interface FormState<F, C = unknown> {
   readonly progress: VisitProgress | null;
   /** The last submit succeeded — never after a conflict. */
   readonly wasSuccessful: boolean;
-  /** The last submit succeeded less than two seconds ago — for a short "Saved." A later submit that does not save clears it at once. */
+  /** The last submit succeeded less than two seconds ago — for a short "Saved." It also turns `false` when a later submit ends without saving. */
   readonly recentlySuccessful: boolean;
   /**
    * The conflict the last submit ended with — someone else saved first — else undefined. The form is not saved: it stays dirty and
@@ -565,7 +565,7 @@ export function useForm(...args: unknown[]): unknown {
   }, [store, rememberKey, include, data, errors, dirty.length]);
   const [processing, setProcessing] = useState(false);
   const [progress, setProgress] = useState<VisitProgress | null>(null);
-  // Counted, not a flag: a submit that is declined, or sent with `async`, ends while an older one still runs.
+  // Counted, not a flag: a submit that is cancelled, declined, or sent with `async`, ends while another still runs.
   const running = useRef(0);
   const progressOf = useRef<object | undefined>(undefined);
   const [wasSuccessful, setWasSuccessful] = useState(false);
@@ -575,6 +575,22 @@ export function useForm(...args: unknown[]): unknown {
 
   useEffect(() => () => clearTimeout(timer.current), []);
   const live = useLiveValidation(target, options.validate, dataRef, errors, setErrors);
+  // The top-level fields a success left unsaved, until the form has rendered that success.
+  const unsavedFields = useRef<readonly string[] | undefined>(undefined);
+
+  // The success forgot what was touched: a field still unsaved counts as touched again. After the commit, not when the request
+  // ends: a form that has left the page must send nothing, a changed route has its new `live`, and the errors are those after
+  // the success. Keyed by `defaults`, the render the success ends in. With another submit under way (sent from `onSuccess`),
+  // no check starts beside it.
+  useEffect(() => {
+    const fields = unsavedFields.current;
+
+    if (!fields) return;
+    unsavedFields.current = undefined;
+    for (const field of fields) live?.changed(field);
+    if (running.current > 0) live?.cancel();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per saved baseline, with that render's `live`
+  }, [defaults]);
 
   const send = useCallback(
     async (
@@ -610,6 +626,7 @@ export function useForm(...args: unknown[]): unknown {
 
         // Only a saved submit may still say so.
         if (answer?.kind !== 'saved') {
+          setWasSuccessful(false);
           setRecentlySuccessful(false);
           clearTimeout(timer.current);
         }
@@ -646,11 +663,9 @@ export function useForm(...args: unknown[]): unknown {
             const unsaved = dirtyPaths(start, dataRef.current);
 
             setDefaults(start);
-            // The success forgot what was touched: a field still unsaved counts as touched again. Only here, not for one a
-            // callback reset. By top-level field, the name `set()` registers and `validate()` asks for.
-            for (const field in { ...start, ...dataRef.current }) if (isDirtyPath(unsaved, field)) live?.changed(field);
-            // With another submit under way (sent from `onSuccess`), no check starts beside it.
-            if (running.current > 0) live?.cancel();
+            // Read after the callbacks: a field one of them reset is saved. By top-level field, the name `set()` registers and
+            // `validate()` asks for.
+            unsavedFields.current = Object.keys({ ...start, ...dataRef.current }).filter((field) => isDirtyPath(unsaved, field));
           }
         }
       }
