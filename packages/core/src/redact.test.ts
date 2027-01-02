@@ -1261,3 +1261,176 @@ describe('describeError: an error whose fields cannot be read', () => {
     expect(describeError({ toString: boom, toJSON: boom }, new Redactor())).toBe('an error: an error');
   });
 });
+
+/** As pg-protocol builds it: all 16 fields of a server error are own properties, also the ones the server did not send. */
+class DatabaseError extends Error {
+  constructor(fields: Record<string, unknown> = {}) {
+    super('null value in column "name" of relation "users" violates not-null constraint');
+    Object.assign(this, {
+      severity: 'ERROR',
+      code: '23502',
+      detail: 'Failing row contains (1, null, row-of-detail).',
+      hint: 'See the table.',
+      position: undefined,
+      internalPosition: undefined,
+      internalQuery: "insert into t(nocolumn, secret) values (1, 'row-of-query')",
+      where: 'JSON data, line 1: {"bio":"row-of-where',
+      schema: 'public',
+      table: 'users',
+      column: 'name',
+      dataType: undefined,
+      constraint: 'users_name_not_null',
+      file: 'execMain.c',
+      line: '2006',
+      routine: 'ExecConstraints',
+      ...fields,
+    });
+  }
+}
+
+describe('the row a Postgres error quotes', () => {
+  const ROW = /row-of-/;
+  const kept = {
+    code: '23502',
+    severity: 'ERROR',
+    schema: 'public',
+    table: 'users',
+    column: 'name',
+    constraint: 'users_name_not_null',
+    hint: 'See the table.',
+    routine: 'ExecConstraints',
+  };
+  const masked = { ...kept, detail: REDACTED, where: REDACTED, internalQuery: REDACTED };
+  // A copy is a plain object: its `code` is a sensitive key like any other, only an error's own one stays.
+  const maskedCopy = { ...masked, code: REDACTED };
+  const fieldsOf = (error: Error): Record<string, unknown> => ({ ...(error as unknown as Record<string, unknown>) });
+
+  it('masks detail, where and internalQuery in a log context, and keeps what names the failure', () => {
+    const shown = new Redactor().log({ error: new DatabaseError() });
+
+    expect(shown.error).toMatchObject({ type: 'DatabaseError', ...masked });
+    expect(JSON.stringify(shown)).not.toMatch(ROW);
+  });
+
+  it('masks it in a list, in errors, in an own field and in a copy', () => {
+    const redactor = new Redactor();
+    const error = new DatabaseError();
+    const shown = redactor.log({
+      list: [error],
+      aggregate: new AggregateError([new DatabaseError()], 'both failed'),
+      wrapped: Object.assign(new Error('save failed'), { original: new DatabaseError() }),
+      spread: { copy: fieldsOf(error) },
+    });
+
+    expect(shown).toMatchObject({
+      list: [masked],
+      aggregate: { aggregateErrors: [masked] },
+      wrapped: { original: masked },
+      spread: { copy: maskedCopy },
+    });
+    expect(JSON.stringify(shown)).not.toMatch(ROW);
+    for (const copy of [fieldsOf(error), JSON.parse(JSON.stringify(fieldsOf(error))) as Record<string, unknown>]) {
+      const top = redactor.log(copy);
+
+      expect(top).toMatchObject(maskedCopy);
+      expect(JSON.stringify(top)).not.toMatch(ROW);
+    }
+  });
+
+  it('masks it in describeError, also of a cause', () => {
+    for (const error of [new DatabaseError(), new Error('save failed', { cause: new DatabaseError() })]) {
+      const text = describeError(error, new Redactor());
+
+      expect(text).toContain('"detail":"[redacted]"');
+      expect(text).toContain('"where":"[redacted]"');
+      expect(text).toContain('"internalQuery":"[redacted]"');
+      expect(text).toContain('"code":"23502"');
+      expect(text).toContain('"constraint":"users_name_not_null"');
+      expect(text).not.toMatch(ROW);
+    }
+  });
+
+  it('masks it in value() for a copy of the error', () => {
+    const shown = new Redactor().value({ copy: fieldsOf(new DatabaseError()) });
+
+    expect(shown).toMatchObject({ copy: maskedCopy });
+    expect(JSON.stringify(shown)).not.toMatch(ROW);
+  });
+
+  it('masks the error of pg-native', () => {
+    // pg-native assigns the fields the server sent to a plain Error.
+    const error = Object.assign(new Error('new row violates check constraint'), {
+      severity: 'ERROR',
+      code: '23514',
+      detail: 'Failing row contains (1, row-of-detail).',
+      where: 'COPY users, line 1: "row-of-where"',
+      routine: 'ExecConstraints',
+    });
+    const shown = new Redactor().log({ error });
+
+    expect(shown.error).toMatchObject({ type: 'Error', code: '23514', detail: REDACTED, where: REDACTED });
+    expect(JSON.stringify(shown)).not.toMatch(ROW);
+    expect(describeError(error, new Redactor())).toContain('"detail":"[redacted]"');
+    expect(describeError(error, new Redactor())).not.toMatch(ROW);
+  });
+
+  it('masks it when the routine key is there without a value', () => {
+    const shown = new Redactor().log({ error: new DatabaseError({ routine: undefined }) });
+
+    expect(shown.error).toMatchObject({ code: '23502', detail: REDACTED, where: REDACTED, internalQuery: REDACTED });
+    expect(JSON.stringify(shown)).not.toMatch(ROW);
+  });
+
+  it.each([
+    ['nothing but a detail', {}],
+    ['the code of a socket error', { code: 'ECONNREFUSED' }],
+    ['a code like a SQLSTATE without a severity', { code: '23505' }],
+    ['a severity and a code without a routine', { severity: 'ERROR', code: 'E1234' }],
+    ['a SQLSTATE and a routine without a severity', { code: '23505', routine: 'x' }],
+    ['a severity and a routine with a code that is no SQLSTATE', { severity: 'ERROR', code: 'ECONNREFUSED', routine: 'x' }],
+    ['a severity and a routine with a code that is a number', { severity: 'ERROR', code: 23505, routine: 'x' }],
+  ])("keeps a detail of the app's own: %s", (_name, fields) => {
+    const redactor = new Redactor();
+    const own = { ...fields, detail: 'the plan is full', where: 'billing' };
+    const error = Object.assign(new Error('refused'), own);
+
+    expect(redactor.log({ error }).error).toMatchObject(own);
+    const readable = { detail: own.detail, where: own.where };
+
+    expect(redactor.log({ copy: { ...own } }).copy).toMatchObject(readable);
+    expect(redactor.value({ copy: { ...own } })).toMatchObject({ copy: readable });
+    expect(describeError(error, redactor)).toContain('"detail":"the plan is full"');
+  });
+
+  it('does not write [redacted] for a detail the server did not send', () => {
+    const redactor = new Redactor();
+
+    for (const nothing of [undefined, null]) {
+      const error = new DatabaseError({ detail: nothing, where: nothing, internalQuery: nothing });
+      const shown = redactor.log({ error }).error as Record<string, unknown>;
+
+      expect(shown).toMatchObject({ code: '23502', detail: nothing, where: nothing });
+      expect(redactor.value({ copy: fieldsOf(error) })).toMatchObject({
+        copy: { table: 'users', detail: nothing, where: nothing },
+      });
+
+      const text = describeError(error, redactor);
+
+      expect(text).toContain('"code":"23502"');
+      expect(text).not.toContain(REDACTED);
+    }
+  });
+
+  it('leaves the error object as it is', () => {
+    const redactor = new Redactor();
+    const error = new DatabaseError();
+    const before = fieldsOf(error);
+    const hidden = { detail: REDACTED, where: REDACTED, internalQuery: REDACTED };
+
+    expect(redactor.log({ error }).error).toMatchObject(hidden);
+    expect(redactor.value({ copy: fieldsOf(error) })).toMatchObject({ copy: hidden });
+    expect(describeError(error, redactor)).toContain('"detail":"[redacted]"');
+    expect(describeError(error, redactor)).not.toMatch(ROW);
+    expect(error).toMatchObject(before);
+  });
+});

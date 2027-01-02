@@ -12,6 +12,25 @@ export const REDACTED_KEYS =
 // `userOtp`, `totpSecret`: an `otp` at a camel-case boundary — told from `footprint` by its capital, which `REDACTED_KEYS` ignores.
 const CAMEL_OTP = /[a-z](?:Otp|Totp)/;
 
+/**
+ * The fields of a Postgres error that quote values: `Failing row contains (…)`, `JSON data, line 1: {…`, and the statement a database
+ * function built with them.
+ */
+const ROW_FIELDS: ReadonlySet<string> = new Set(['detail', 'where', 'internalQuery']);
+const SQLSTATE = /^[0-9A-Z]{5}$/;
+
+/**
+ * Whether `key` of `owner` quotes values: a field of a Postgres server error, told by its fields and not its class (pg can be installed
+ * twice, and a copy has no class). `routine` must be there as a key, whatever its value: pg always sets it, while an error of an app's
+ * own with `severity`, `code` and `detail` has none and stays readable.
+ */
+function quotesRow(owner: object, key: string, value: unknown): boolean {
+  if (!ROW_FIELDS.has(key) || value === undefined || value === null) return false;
+  const { severity, code } = owner as { severity?: unknown; code?: unknown };
+
+  return typeof severity === 'string' && typeof code === 'string' && SQLSTATE.test(code) && Object.hasOwn(owner, 'routine');
+}
+
 /** How deep {@link Redactor.log} follows a log context; deeper values are written as `[…]`. */
 const MAX_DEPTH = 6;
 /** How many causes an error's message and stack name at most. */
@@ -434,7 +453,8 @@ export class Redactor {
    *   (`: cause`, `caused by: …`), are masked as text ({@link text}) and their own fields are redacted by key; an aggregate
    *   error's errors go to `aggregateErrors`; a string there or as a cause is masked as text like a message;
    * - **URLs** — `URL` objects and strings with one in them (`scheme://…`) — as masked text; dates, buffers and other strings as
-   *   they are (otherwise only keys are checked in a context).
+   *   they are (otherwise only keys are checked in a context);
+   * - the `detail`, `where` and `internalQuery` of a **Postgres error** or a copy of one, which quote values, replaced.
    */
   log(context: Readonly<Record<string, unknown>>): Record<string, unknown> {
     return this.#logObject(context, 0);
@@ -444,7 +464,7 @@ export class Redactor {
     const out: Record<string, unknown> = {};
 
     for (const [key, value] of Object.entries(context))
-      out[key] = this.isSensitive(key) ? REDACTED : this.#logValue(value, depth);
+      out[key] = this.isSensitive(key) || quotesRow(context, key, value) ? REDACTED : this.#logValue(value, depth);
 
     return out;
   }
@@ -522,7 +542,7 @@ export class Redactor {
       out.cause = this.isSensitive('cause') ? REDACTED : asMessage(error.cause);
     for (const [key, value] of Object.entries(error)) {
       if (key in out || key === 'cause' || (key === 'errors' && Array.isArray(errors))) continue;
-      out[key] = this.#isSensitiveField(key, value) ? REDACTED : nested(value);
+      out[key] = this.#isSensitiveField(key, value) || quotesRow(error, key, value) ? REDACTED : nested(value);
     }
 
     return out;
@@ -568,6 +588,7 @@ export class Redactor {
   /**
    * A copy of `value` that may be shown: sensitive keys' values replaced at any depth, strings masked ({@link text}), files
    * and bytes as their size only, errors as name, message and stack. Plain data comes out — safe for `JSON.stringify`.
+   * In a copy of a Postgres error, `detail`, `where` and `internalQuery`, which quote values, are replaced too.
    */
   value(value: unknown, depth = 0): unknown {
     if (typeof value === 'string') return this.text(value);
@@ -591,7 +612,8 @@ export class Redactor {
       return [...(value as Iterable<unknown>)].slice(0, 1000).map((item) => this.value(item, depth + 1));
     const out: Record<string, unknown> = {};
 
-    for (const [key, entry] of Object.entries(value)) out[key] = this.isSensitive(key) ? REDACTED : this.value(entry, depth + 1);
+    for (const [key, entry] of Object.entries(value))
+      out[key] = this.isSensitive(key) || quotesRow(value, key, entry) ? REDACTED : this.value(entry, depth + 1);
 
     return out;
   }
