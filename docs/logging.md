@@ -164,6 +164,11 @@ logger.info('Login failed', { email, password, headers: { authorization: 'Bearer
 
 - Nested objects, lists, maps and sets are redacted too, down to six levels. Anything deeper is written as `[…]`.
 - A child logger's bindings pass the redaction as well.
+- A value with a `toJSON()` inside the context or the bindings is written as what it returns, redacted by the same rules. When
+  `toJSON()` throws, that value alone is written as `[unserializable]`. The context or bindings object itself is written by its own
+  fields, and its `toJSON()` is not called. So pass such an object under a key: `logger.info('Signed in', { user })`. Lists, maps
+  and sets are written by their entries, even with a `toJSON()` of their own. An error's `toJSON()` is not called either. Plain
+  dates, buffers and typed arrays are written as they are, unless you give a buffer or a typed array a `toJSON()` of its own.
 - An error is written as its `type`, `message` and `stack` under any key and at any depth, not only under `err`. The message
   and the stack name its causes, after `: ` and `caused by:`, and are masked as text. Its own fields are redacted by key, and
   the errors of an `AggregateError` go to `aggregateErrors`. A string among them, or a string `cause`, is masked as text like

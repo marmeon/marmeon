@@ -248,7 +248,7 @@ describe('two log fields with the same name', () => {
     expect(out.console, out.printed).toEqual({ 'context.level': 'L' });
   });
 
-  it("keeps the parent's value in JSON when the toJSON of a child's binding returns undefined", async () => {
+  it("keeps the parent's value when the toJSON of a child's binding returns undefined", async () => {
     const out = await both((logger) =>
       logger
         .child({ k: 'parent' })
@@ -257,6 +257,7 @@ describe('two log fields with the same name', () => {
     );
 
     expect(out.json, out.raw).toEqual({ ...head, k: 'parent' });
+    expect(out.console, out.printed).toEqual({ k: 'parent' });
   });
 
   it("redacts a binding's name before it is renamed, on both loggers", async () => {
@@ -337,7 +338,7 @@ describe('two log fields with the same name', () => {
     expect(out.raw).toContain('"id":9007199254740993');
   });
 
-  it('loses only a bound value whose toJSON throws in JSON, and writes a bound bigint as digits', async () => {
+  it('loses only a bound value whose toJSON throws, and writes a bound bigint as digits', async () => {
     const out = await both((logger) =>
       logger
         .child({ parent: 'p' })
@@ -356,11 +357,11 @@ describe('two log fields with the same name', () => {
     expect(out.json).toEqual({
       ...head,
       parent: 'p',
-      bad: '[unable to serialize, circular reference is too complex to analyze]',
+      bad: '[unserializable]',
       sibling: 's',
       big: { n: 1 },
     });
-    expect(out.console, out.printed).toEqual({ parent: 'p', context: '[unserializable]' });
+    expect(out.console, out.printed).toEqual({ parent: 'p', bad: '[unserializable]', sibling: 's', big: { n: '1' } });
     expect(out.raw + out.printed).not.toContain('s3cr3t');
   });
 

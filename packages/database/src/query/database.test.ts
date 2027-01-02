@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { Container, createApplication, TransactionFinishedError, type Application } from '@marmeon/core';
+import { ConsoleLogger, Container, createApplication, TransactionFinishedError, type Application } from '@marmeon/core';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { appOf, drivers, freshDatabase, silent } from '../__fixtures__/databases.ts';
@@ -52,6 +52,27 @@ describe('the `Database` of the entry point', () => {
   it('is named with its entry point where nothing is bound', () => {
     expect(() => new Container().make(Both)).toThrow('No binding for [Database]');
     expect(() => new Container().make(QueryDatabase)).toThrow('No binding for [@marmeon/database/query Database]');
+  });
+
+  it('costs a log entry only the query or the columns in it: the other fields stay', () => {
+    const query = databaseOf<TwinTables>(app.container.make(Connections)).from('twin_users');
+    let columns: unknown;
+
+    query.orderBy((u) => {
+      columns = u;
+
+      return u.id;
+    });
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    try {
+      new ConsoleLogger().info('Listed', { userId: 7, query, columns });
+      expect(log.mock.calls.map((call) => String(call[0]))).toEqual([
+        '[info] Listed {"userId":7,"query":"[unserializable]","columns":"[unserializable]"}',
+      ]);
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it('comes with the very `Connections` of `@marmeon/database`, so either import is injected', () => {
