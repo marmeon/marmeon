@@ -12,7 +12,7 @@ import {
   type Source,
 } from './nodes.ts';
 import { NOT_SENT } from './guard.ts';
-import { mayNameColumn } from './sql.ts';
+import { checkSql, mayNameColumn } from './sql.ts';
 
 /** What SQLite takes in one chain; the same everywhere, so that a query runs on every database or on none. */
 export const MOST_QUERIES = 500;
@@ -229,6 +229,28 @@ export function holdsQuery(node: ExpressionNode | ParamNode | null): boolean {
     default:
       return below(node).some((part) => holdsQuery(part ?? null));
   }
+}
+
+const codeHas = (node: ExpressionNode, word: RegExp): boolean => node.kind === 'sql' && word.test(checkSql(node.texts, 'mysql'));
+
+/** Whether the part may read the rows of a query for each row: one that {@link holdsQuery} finds, a relation, or a `select` or `values` in `sql`. */
+export function asksRow(node: ExpressionNode | ParamNode | null | undefined): boolean {
+  if (!node || node.kind === 'param') return false;
+
+  return (
+    node.kind === 'related' ||
+    node.kind === 'rows' ||
+    holdsQuery(node) ||
+    codeHas(node, /\b(?:select|values)\b/i) ||
+    below(node).some(asksRow)
+  );
+}
+
+/** Whether `sql` of the app in the part may hold a window function. */
+export function mayHoldWindow(node: ExpressionNode | ParamNode | null | undefined): boolean {
+  if (!node || node.kind === 'param') return false;
+
+  return codeHas(node, /\bover\b/i) || below(node).some(mayHoldWindow);
 }
 
 /**

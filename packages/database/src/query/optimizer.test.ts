@@ -10,6 +10,7 @@ import { and, coalesce, exists, not, or, readsOn, sql } from './builder.ts';
 import { constant } from './constant.ts';
 import { databaseOf } from './database.ts';
 import { cursorPaginate } from './pages.ts';
+import { many, one as first } from './relations.ts';
 
 type Value = number | null;
 /** What SQL says of `value in (list)`: `null` where nobody can tell. */
@@ -1578,5 +1579,339 @@ describe.each(drivers)('queries inside queries, on %s', (driver) => {
       .rows();
 
     expect(rows.map(({ id }: any) => Number(id))).toEqual([1, 2, 3]);
+  });
+
+  describe('a query that reads a grouped one', () => {
+    beforeAll(async () => {
+      for (const text of [
+        'create table hu (id integer primary key)',
+        'create table hp (id integer primary key, owner integer not null, n integer)',
+        'create table hc (id integer primary key, post integer not null)',
+        'insert into hu values (1), (2), (3)',
+        'insert into hp values (1, 1, 5), (2, 1, 6), (3, 2, 7), (4, 3, 8)',
+        'insert into hc values (1, 1), (2, 1), (3, 2), (4, 3), (5, 4)',
+      ])
+        await kyselySql.raw(text).execute(connections.get() as any);
+    });
+
+    const last = (p: any) =>
+      db
+        .from({ c: 'hc' })
+        .where(({ c }: any) => c.post.eq(p.id))
+        .select(({ c }: any, fn: any) => ({ x: fn.max(c.id) }))
+        .asValue();
+    const same = (p: any) =>
+      db
+        .from({ s: 'hp' })
+        .where(({ s }: any) => s.n.eq(p.n))
+        .select(({ s }: any, fn: any) => ({ x: fn.max(s.id) }))
+        .asValue();
+    const postsOf = (u: any) => db.from({ p: 'hp' }).where(({ p }: any) => p.owner.eq(u.id));
+    const joinedOf = (u: any) =>
+      db
+        .from({ p: 'hp' })
+        .innerJoin({ j: 'hc' }, ({ j, p }: any) => j.post.eq(p.id))
+        .where(({ p }: any) => p.owner.eq(u.id));
+    const users = (read: (u: any) => unknown) =>
+      db
+        .from({ u: 'hu' })
+        .orderBy(({ u }: any) => u.id)
+        .select(({ u }: any) => ({ id: u.id, r: read(u) }));
+    const withLast = ({ p }: any) => ({ id: p.id, last: last(p) });
+    const byId = (of: any, selects: (rows: any) => any = withLast) =>
+      of
+        .groupBy(({ p }: any) => p.id)
+        .orderBy(({ p }: any) => p.id)
+        .select(selects);
+    const eachChild = (read: (g: any) => unknown) =>
+      db
+        .from({ g: 'hc' })
+        .orderBy(({ g }: any) => g.id)
+        .select(({ g }: any) => ({ id: g.id, r: read(g) }));
+    const parentOf = (g: any) => db.from({ p: 'hp' }).where(({ p }: any) => p.id.eq(g.post));
+    const byN = (of: any, selects: (rows: any, fn: any) => any = ({ p }) => ({ n: p.n, same: same(p) })) =>
+      of
+        .groupBy(({ p }: any) => p.n)
+        .orderBy(({ p }: any) => p.n)
+        .select(selects);
+    const top = (of: (p: any) => unknown) =>
+      db
+        .from({ p: 'hp' })
+        .groupBy(of)
+        .orderBy(({ p }: any) => p.id)
+        .select(({ p }: any) => ({ id: p.id, at: sql`row_number() over (order by ${p.id})`, last: last(p) }));
+    const values = (rows: readonly any[]) => rows.map(({ r }) => r);
+
+    const right = [
+      [1, 1],
+      [2, 1],
+      [3, 2],
+      [4, 3],
+      [5, 4],
+    ].map(([n, value]) => ({ n: n! < 3 ? 5 : value! + 4, same: value }));
+
+    // SECURITY: a query in a group reads the row of that group, and not of the one before it.
+    it.each<[string, () => any, (rows: any[]) => unknown, unknown]>([
+      [
+        'a list by the key',
+        () => users((u) => many(byId(postsOf(u)))),
+        (rows) => values(rows).map((list: any) => list.map((row: any) => row.last)),
+        [[2, 3], [4], [5]],
+      ],
+      [
+        'a list by a column that is no key',
+        () => users((u) => many(byN(postsOf(u)))),
+        (rows) => values(rows).map((list: any) => list.map((row: any) => row.same)),
+        [[1, 2], [3], [4]],
+      ],
+      [
+        'a sum over a derived query',
+        () =>
+          users((u) =>
+            db
+              .from({
+                q: joinedOf(u)
+                  .groupBy(({ p }: any) => p.id)
+                  .select(withLast),
+              })
+              .select(({ q }: any, fn: any) => ({ x: fn.sum(q.last) }))
+              .asValue(),
+          ),
+        (rows) => values(rows).map(Number),
+        [5, 4, 5],
+      ],
+      [
+        'the first of a joined query',
+        () => users((u) => first(byId(joinedOf(u)))),
+        (rows) => values(rows).map((row: any) => row.last),
+        [2, 4, 5],
+      ],
+      [
+        'a statement with a window of its own',
+        () => top(({ p }: any) => [p.id, p.n]),
+        (rows) => rows.map((row) => row.last),
+        [2, 3, 4, 5],
+      ],
+      ['the first of the groups found by a key', () => eachChild((g) => first(byN(parentOf(g)))), (rows) => values(rows), right],
+      [
+        'the first of the groups found by a key, with a count',
+        () => eachChild((g) => first(byN(parentOf(g), ({ p }, fn) => ({ n: p.n, k: fn.count(), same: same(p) })))),
+        (rows) => values(rows).map((row: any) => ({ n: row.n, same: row.same })),
+        right,
+      ],
+      [
+        'the first of the groups that having() with a query leaves',
+        () =>
+          eachChild((g) =>
+            first(
+              parentOf(g)
+                .innerJoin({ q: 'hp' }, ({ q, p }: any) => q.id.eq(p.id))
+                .groupBy(({ p }: any) => p.n)
+                .having(({ p }: any) => same(p).ne(3))
+                .orderBy(({ p }: any) => p.n)
+                .select(({ p }: any) => ({ n: p.n })),
+            ),
+          ),
+        (rows) => values(rows).map((row: any) => row?.n ?? null),
+        [5, 5, 6, null, 8],
+      ],
+      [
+        'a having that MySQL folds an aggregate out of',
+        () =>
+          users((u) =>
+            many(
+              joinedOf(u)
+                .groupBy(({ p }: any) => p.id)
+                .having(({ p }: any, fn: any) => or(p.id.notIn([]), fn.count().gte(2)))
+                .orderBy(({ p }: any) => p.id)
+                .select(withLast),
+            ),
+          ),
+        (rows) => values(rows).map((list: any) => list.map((row: any) => row.last)),
+        [[2, 3], [4], [5]],
+      ],
+      [
+        'a select in sql',
+        () => users((u) => many(byId(postsOf(u), ({ p }) => ({ x: sql`(select max(c.id) from hc c where c.post = ${p.id})` })))),
+        (rows) => values(rows).map((list: any) => list.map((row: any) => Number(row.x))),
+        [[2, 3], [4], [5]],
+      ],
+      [
+        'a list in the group',
+        () =>
+          users((u) =>
+            many(
+              byId(postsOf(u), ({ p }) => ({
+                children: many(
+                  db
+                    .from({ c: 'hc' })
+                    .where(({ c }: any) => c.post.eq(p.id))
+                    .orderBy(({ c }: any) => c.id)
+                    .select(({ c }: any) => ({ id: c.id })),
+                ),
+              })),
+            ),
+          ),
+        (rows) => values(rows).map((list: any) => list.map((row: any) => row.children.map((child: any) => child.id))),
+        [[[1, 2], [3]], [[4]], [[5]]],
+      ],
+      [
+        'a statement whose window stands in other SQL',
+        () =>
+          db
+            .from({ p: 'hp' })
+            .groupBy(({ p }: any) => [p.id, p.n])
+            .orderBy(({ p }: any) => p.id)
+            .select(({ p }: any) => ({
+              at: sql`coalesce(${sql`row_number() over (order by ${p.id})`}, 0)`,
+              last: last(p),
+            })),
+        (rows) => rows.map((row) => row.last),
+        [2, 3, 4, 5],
+      ],
+      [
+        'the first of a distinct() query',
+        () => users((u) => first(byId(joinedOf(u)).distinct())),
+        (rows) => values(rows).map((row: any) => row.last),
+        [2, 4, 5],
+      ],
+    ])('gives each group what a query in it reads: %s', async (_, query, read, expected) => {
+      expect(read(await query().rows())).toEqual(expected);
+    });
+
+    // Only MySQL writes a row of `values` with `row()`.
+    it.runIf(driver === 'mysql')('gives each group what a query in it reads: a values row in sql', async () => {
+      const rows = await users((u) => many(byN(postsOf(u), ({ p }) => ({ x: sql`(values row(${p.n}))` })))).rows();
+
+      expect(values(rows).map((list: any) => list.map((row: any) => Number(row.x)))).toEqual([[5, 6], [7], [8]]);
+    });
+
+    it('keeps what a grouped query of the app asks for beside a query in it', async () => {
+      const grouped = (u: any) => postsOf(u).groupBy(({ p }: any) => p.id);
+      const posts = (u: any) => grouped(u).select(withLast);
+      const ordered = (u: any) => byId(postsOf(u));
+      const each = async (read: (u: any) => unknown) => values(await users(read).rows());
+      const all = [
+        [
+          { id: 1, last: 2 },
+          { id: 2, last: 3 },
+        ],
+        [{ id: 3, last: 4 }],
+        [{ id: 4, last: 5 }],
+      ];
+      const heads = all.map(([head]) => head);
+
+      expect(await each((u) => many(ordered(u).limit(1).offset(1)))).toEqual([[all[0]![1]], [], []]);
+      expect(await each((u) => many(ordered(u).distinct()))).toEqual(all);
+      expect(
+        await each((u) =>
+          many(
+            grouped(u)
+              .orderBy(() => u.id)
+              .orderBy(({ p }: any) => p.id)
+              .select(withLast),
+          ),
+        ),
+      ).toEqual(all);
+
+      // MySQL takes no window function in the order of queries that are put together.
+      for (const operator of ['union', 'unionAll', 'intersect', 'except'] as const) {
+        const other = (u: any) =>
+          operator === 'except'
+            ? postsOf(u)
+                .where(({ p }: any) => p.id.eq(0))
+                .groupBy(({ p }: any) => p.id)
+                .select(withLast)
+            : posts(u);
+        const set = (u: any) =>
+          posts(u)
+            [operator](() => other(u))
+            .orderBy((row: any) => row.id);
+
+        expect(await each((u) => first(set(u)))).toEqual(heads);
+      }
+
+      expect(
+        await each((u) =>
+          many(
+            ordered(u)
+              .limit(1)
+              .unionAll(() => ordered(u).limit(1))
+              .orderBy((row: any) => row.id),
+          ),
+        ),
+      ).toEqual(heads.map((head) => [head, head]));
+      expect(
+        await each((u) =>
+          first(
+            ordered(u)
+              .limit(1)
+              .unionAll(() => ordered(u).limit(1))
+              .orderBy((row: any) => row.id),
+          ),
+        ),
+      ).toEqual(heads);
+    });
+
+    // The two parts of what keeps the groups apart, on the SQL that is sent.
+    it.each<[string, () => any, boolean, boolean]>([
+      // A list with an order says the place of each row by a window already.
+      ['a list', () => users((u) => many(byId(postsOf(u)))), true, false],
+      ['the first of a joined query', () => users((u) => first(byId(joinedOf(u)))), true, true],
+      ['a list with a limit', () => users((u) => many(byId(postsOf(u)).limit(1))), true, false],
+      [
+        'a list with a query in its order only',
+        () =>
+          users((u) =>
+            many(
+              postsOf(u)
+                .groupBy(({ p }: any) => p.id)
+                .orderBy(({ p }: any) => last(p))
+                .select(({ p }: any) => ({ id: p.id })),
+            ),
+          ),
+        true,
+        false,
+      ],
+      [
+        'a list without a query in its groups',
+        () =>
+          users((u) =>
+            many(
+              postsOf(u)
+                .groupBy(({ p }: any) => p.id)
+                .orderBy(({ p }: any) => p.id)
+                .select(({ p }: any) => ({ id: p.id })),
+            ),
+          ),
+        false,
+        false,
+      ],
+      [
+        'a list with SQL that asks nothing',
+        () =>
+          users((u) =>
+            many(
+              postsOf(u)
+                .groupBy(({ p }: any) => p.n)
+                .orderBy(({ p }: any) => p.n)
+                .select(({ p }: any) => ({ n: sql`abs(${p.n})` })),
+            ),
+          ),
+        false,
+        false,
+      ],
+      ['a list without groups', () => users((u) => many(postsOf(u).select(withLast))), false, false],
+      ['a statement with a query and no window', () => byId(db.from({ p: 'hp' })), false, false],
+    ])('tells MySQL to keep the groups apart, and only where a query reads one: %s', async (_, query, having, order) => {
+      let sent = '';
+      const stop = connections.onQuery((event) => void (sent = event.sql));
+
+      await query().rows();
+      stop();
+
+      expect(sent.includes('count(*) >= 0')).toBe(having && driver === 'mysql');
+      expect(sent.includes('row_number() over ()')).toBe(order && driver === 'mysql');
+    });
   });
 });

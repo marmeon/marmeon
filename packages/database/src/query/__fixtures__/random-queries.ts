@@ -847,9 +847,9 @@ const KEYS = [
  * {@link randomStatement} build too rarely: an `or` or a `not` over the side of a join that may have no row beside a known
  * key, and a join that a query runs once for each row outside. With `merged` they are of forms of a query that MySQL reads
  * through another one instead: a condition outside a query that it computes on its own, and `exists()` of a named query, with
- * an outer join and without.
+ * an outer join and without. With `grouped` they are groups that are read for each row outside, with a query in each group.
  */
-export function joinedStatement(seed: number, merged = false): Query {
+export function joinedStatement(seed: number, of: 'joined' | 'merged' | 'grouped' = 'joined'): Query {
   const below = numbersFrom(seed);
   const chance = (percent: number) => below(100) < percent;
   const pick = <T>(of: readonly T[]): T => of[below(of.length)]!;
@@ -1285,7 +1285,94 @@ export function joinedStatement(seed: number, merged = false): Query {
     };
   }
 
-  if (merged)
+  /** Groups inside a row, with a query that reads the group: as rows, as the first row, and as a sum. */
+  function grouped(form: string): Select {
+    const [outer, one, two, asked, whole] = [alias(), alias(), alias(), alias(), alias()];
+    const { table, to, by } = pick(KEYS);
+    const key = columnOf(one, pick(['id', 'id', 'n', 'm', by]));
+    const keys = chance(40) ? [key, columnOf(one, number())] : [key];
+    const reader: Expr = {
+      is: 'asValue',
+      query: select(
+        { as: asked, read: to },
+        { x: { is: 'max', of: columnOf(asked, 'id') } },
+        { where: [compare(columnOf(asked, number()), key, some())] },
+      ),
+    };
+    const order = (chance(20) ? [reader, ...keys] : keys).map((by) => ({ by, direction: pick(['asc', 'desc'] as const) }));
+    /** An aggregate beside what every row passes, which MySQL folds away with it. */
+    const folded: Expr = {
+      is: 'or',
+      parts: [{ is: 'notIn', of: key, kind: 'int', values: [] }, compare({ is: 'count' }, int(), 'gte')],
+    };
+    /** Rows of a query or of a relation inside a group. */
+    const list = (): Expr => {
+      const from = alias();
+
+      // A relation reads the key of its row, which has to be a grouped column.
+      return table === 'random_notes' && key.is === 'column' && key.name === 'id' && chance(50)
+        ? {
+            is: 'related',
+            of: one,
+            relation: pick(['replies', 'tags']),
+            as: from,
+            where: [],
+            trashed: false,
+            order: [],
+            select: { x: columnOf(from, 'id') },
+          }
+        : {
+            is: 'many',
+            query: select(
+              { as: from, read: to },
+              { x: columnOf(from, 'id') },
+              {
+                where: [compare(columnOf(from, number()), key, some())],
+                order: [{ by: columnOf(from, 'id'), direction: 'asc' }],
+              },
+            ),
+          };
+    };
+    const groups = (rest: Partial<Select> = {}, more: Select['select'] = {}): Select =>
+      select(
+        { as: one, read: table },
+        { x: key, y: reader, ...(chance(20) ? { n: { is: 'count' } as const } : {}), ...more },
+        {
+          joins: chance(50)
+            ? [
+                {
+                  as: two,
+                  read: loose(),
+                  type: pick(['inner', 'left'] as const),
+                  on: compare(columnOf(two, number()), columnOf(one, number())),
+                },
+              ]
+            : [],
+          where: [compare(columnOf(one, pick(['id', by])), columnOf(outer, pick(['id', 'm'])))],
+          group: keys,
+          ...(chance(30) ? { having: chance(50) ? folded : compare(reader, int(), some()) } : {}),
+          order,
+          ...rest,
+        },
+      );
+    const listed = (): Select['select'] => (chance(30) ? { l: list() } : {});
+    const rows = pick<() => Expr>([
+      () => ({ is: 'many', query: groups(chance(30) ? { limit: 1 + below(2) } : {}, listed()) }),
+      () => ({ is: 'one', query: groups({}, listed()) }),
+      () => ({
+        is: 'asValue',
+        query: select(
+          { as: whole, read: groups(chance(60) ? { order: [] } : {}) },
+          { x: { is: 'sum', of: columnOf(whole, 'y') } },
+        ),
+      }),
+    ])();
+
+    return select({ as: outer, read: loose() }, { x: columnOf(outer, 'id'), rows }, { form: `${form} ${rows.is}` });
+  }
+
+  if (of === 'grouped') return grouped('groups with a query, read by');
+  if (of === 'merged')
     return pick<() => Query>([
       () => checked('condition outside a computed query with an outer join'),
       () => existsOfNamed('exists() of a named query with an outer join'),
