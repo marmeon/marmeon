@@ -244,10 +244,14 @@ On `sync`, the caller of a dispatch gets the original error. When a request, a s
 encrypted job through, the error reporters, the `exception` channel and the log line of the request or the task name the fields
 only, and so does what a command prints to your terminal. The reporters do that for each `cause` of an error too. Text that your
 code copies from the error into another one is not found. The `exception` channel carries an error that you wrap around it as it
-is, with the original `cause`, unless a job threw your wrapper (see below). An error object that an encrypted job let through on
-`sync` is shown reduced from then on, also when your code throws it again elsewhere. So are the errors inside it that carry
-issues, and a job's error that holds one. The log line of a failed batch member and the line for a `failed()` that
+is, with the original `cause`, unless a job threw your wrapper (see below). The log line of a failed batch member and the line for a `failed()` that
 throws are written as in a worker.
+
+The framework shows an error object that an encrypted job failed with reduced from then on, in a worker and on `sync`. That
+covers an error with issues, and one that holds such an error. It also applies when a subscriber of a channel throws the
+object, when you pass it to `ErrorReports`, or when another job or a request throws it. The text then names the first job.
+The errors with issues inside it are shown reduced too, and so is an error between them whose text quotes one. An error without
+issues keeps its text, also for an encrypted job.
 
 A job that is not encrypted keeps the text of its own errors in its log lines, in `failed_jobs`, on the channels and in its
 span. In a worker, the error reporters name the fields. On `sync`, the error reaches them as it is, and only the log line of a

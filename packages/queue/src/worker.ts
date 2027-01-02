@@ -15,6 +15,7 @@ import {
   isThrown,
   messageOf,
   showInstead,
+  stackOf,
   shownFor,
   standsFor,
   thrownName,
@@ -3320,20 +3321,26 @@ function markOf(error: unknown, encrypted: boolean): unknown {
 }
 
 /**
- * For a job that fails on `sync`: what the framework shows of the error from here on, in the dispatch's entry and in the
- * request, task or command that lets it through. For an encrypted one, each error it holds that is left out gets its own
- * stand-in too, as code may throw it on. The caller gets the errors themselves. @internal
+ * For a job that fails, in a worker or on `sync`: what the framework shows of the error from here on, wherever it is thrown or
+ * reported again. Each error it holds that is left out, or that quotes one, gets its own stand-in too, as code may throw it on.
+ * The app gets the errors themselves. @internal
  */
 export function keepShown(job: string, encrypted: boolean, error: unknown): void {
   // An error already reduced keeps the name of the job that threw it.
   if (markOf(error, encrypted) !== undefined) return;
-  const reduced = withoutValues(job, error, encrypted, encrypted);
+  const reduced = withoutValues(job, error, encrypted, true);
 
   if (reduced === error) return;
-  showInstead(error as object, reduced as object);
+  mark(error as object, reduced as object, encrypted);
+}
 
-  if (encrypted) plainMarks.delete(error as object);
-  else plainMarks.add(error as object);
+/** Registers what stands for `error`; a plain job's stand-in keeps that job's own text, so it is marked as one. */
+function mark(error: object, stand: object, encrypted: boolean): void {
+  showInstead(error, stand);
+
+  // A plain job's stand-in never answers an encrypted job.
+  if (encrypted) plainMarks.delete(error);
+  else plainMarks.add(error);
 }
 
 /** How far {@link shownError} looks into the errors an error holds; for an encrypted job, what lies beyond is left out. */
@@ -3344,11 +3351,11 @@ const MAY_QUOTE = 'it may quote an error that is left out';
 /**
  * An error without what an encrypted job must not show. For an `encrypted` job that is every value its schema issues quote: an
  * error that carries `issues` is named by its fields, also where another one holds it (`cause`, `errors`, `error`,
- * `suppressed`), or by its job and class when that cannot be read. For a plain job it is only what an encrypted one let through
- * on `sync`, which is shown by the stand-in registered for it. With nothing of the kind (and, for an encrypted job, nothing beyond the
+ * `suppressed`), or by its job and class when that cannot be read. For a plain job it is only what an encrypted one failed
+ * with, which is shown by the stand-in registered for it. With nothing of the kind (and, for an encrypted job, nothing beyond the
  * limits), the error itself is returned. Otherwise the result is a new chain along `cause`, and a message, stack, name, `code`
  * or string cause in it that quotes a left-out message whole is dropped. {@link originalOf} knows what it stands for. The errors
- * of the app are never changed. `keep` registers each stand-in of an error held inside.
+ * of the app are never changed. `keep` registers each stand-in of an error held inside, also of one that quotes a left-out one.
  */
 function withoutValues(job: string, error: unknown, encrypted: boolean, keep = false): unknown {
   const standIn = (reduced: Error): Error => {
@@ -3437,7 +3444,7 @@ function withoutValues(job: string, error: unknown, encrypted: boolean, keep = f
       if (typeof node !== 'object' || node === null || seen.has(node)) continue;
       const stand = markOf(node, encrypted);
 
-      // What an encrypted job let through on `sync`: it keeps the name of that job.
+      // What an encrypted job failed with: it keeps the name of that job.
       if (stand !== undefined) {
         seen.add(node);
         withhold(node, () => stand as Error);
@@ -3514,10 +3521,21 @@ function withoutValues(job: string, error: unknown, encrypted: boolean, keep = f
     return copyOf(job, node, next, quotes);
   };
 
-  /** The root is the caller's to register; a mark stays unless a plain job made it. */
+  /**
+   * The root is the caller's to register. A mark stays, except that an encrypted job replaces one a plain job made. Besides what
+   * is left out, an error whose text quotes it gets a stand-in.
+   */
   const register = (): void => {
-    for (const [node, make] of withheld) {
-      if (node === error || markOf(node, true) !== undefined) continue;
+    const makers = new Map(withheld);
+
+    // Without a find no text is read, so a clean failure builds no stack.
+    if (found)
+      for (const node of seen)
+        if (!withheld.has(node) && isThrown(node, Error) && (quotes(stackOf(node)) || quotes(messageOf(node))))
+          makers.set(node, () => rebuild(node, new Set()));
+
+    for (const [node, make] of makers) {
+      if (node === error || markOf(node, encrypted) !== undefined) continue;
       let stand: Error;
 
       try {
@@ -3527,8 +3545,7 @@ function withoutValues(job: string, error: unknown, encrypted: boolean, keep = f
       }
 
       standsFor(stand, node);
-      showInstead(node as object, stand);
-      plainMarks.delete(node as object);
+      mark(node as object, stand, encrypted);
     }
   };
 

@@ -1,3 +1,4 @@
+import { tracingChannel } from 'node:diagnostics_channel';
 import { CacheServiceProvider } from '@marmeon/cache';
 import {
   Clock,
@@ -15,7 +16,7 @@ import { TestClock } from '@marmeon/core/testing';
 import { Connections, DatabaseServiceProvider } from '@marmeon/database';
 import { EncryptionServiceProvider } from '@marmeon/encryption';
 import * as v from 'valibot';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
 import { migrate } from './__fixtures__/targets.ts';
 import { QueueConnections } from './connections.ts';
 import {
@@ -27,6 +28,7 @@ import {
   type JobContext,
   type JobPayload,
 } from './index.ts';
+import { keepShown, shownError } from './worker.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 const KEY = 'base64:J1THMmM0weaSNoc1xHnSWExHWTxE/5A9NwgE4YJajvY=';
@@ -503,6 +505,81 @@ class TakingWrappingJob {
   }
 }
 
+/** An encrypted job that gives up through its context. */
+class EncryptedFailJob {
+  static readonly job = 'test.encrypted-fail';
+  static readonly schema = v.object({});
+  static readonly encrypted = true;
+  handle(_payload: object, job: JobContext): void {
+    job.fail(new TokenError());
+  }
+}
+
+/** An error around one that quotes a third, which has issues. */
+const between = (where: 'cause' | 'errors'): Error => {
+  const token = new TokenError();
+  const mid = new Error(`mid: ${token.message}`, { cause: token });
+
+  return where === 'cause' ? new Error('outer', { cause: mid }) : new AggregateError([mid], 'outer');
+};
+
+class EncryptedBetweenJob {
+  static readonly job = 'test.encrypted-between';
+  static readonly schema = v.object({ where: v.picklist(['cause', 'errors']) });
+  static readonly encrypted = true;
+  handle({ where }: JobPayload<typeof EncryptedBetweenJob>): never {
+    return raise(between(where));
+  }
+}
+
+/** A plain job that wraps the error of an encrypted `sync` job twice, quoting it both times. */
+class PlainBetweenJob {
+  static readonly job = 'test.plain-between';
+  static readonly schema = v.object({});
+  static readonly inject = [Queue];
+  readonly #queue: Queue;
+  constructor(queue: Queue) {
+    this.#queue = queue;
+  }
+
+  async handle(): Promise<void> {
+    await this.#queue.dispatch(EncryptedJob, {}, { connection: 'sync' }).catch((error: Error) => {
+      const mid = new Error(`mid: ${error.message}`, { cause: error });
+
+      raise(new Error(`import failed: ${error.message}`, { cause: mid }));
+    });
+  }
+}
+
+/** One error object that an encrypted job and then a plain one throw. */
+let shared: Error;
+
+class EncryptedSharedJob {
+  static readonly job = 'test.encrypted-shared';
+  static readonly schema = v.object({});
+  static readonly encrypted = true;
+  handle(): never {
+    throw shared;
+  }
+}
+
+class PlainSharedJob {
+  static readonly job = 'test.plain-shared';
+  static readonly schema = v.object({});
+  handle(): never {
+    throw shared;
+  }
+}
+
+class EncryptedRefusedJob {
+  static readonly job = 'test.encrypted-refused';
+  static readonly schema = v.object({});
+  static readonly encrypted = true;
+  handle(): never {
+    return raise(new Error(`refused ${SECRET}`));
+  }
+}
+
 const marked = (): Error => {
   const error = new Error(`listener got ${SECRET}`);
 
@@ -598,6 +675,12 @@ async function boot(env: Record<string, string> = {}): Promise<Application> {
             TakingJob,
             EncryptedWrapsWrappingJob,
             TakingWrappingJob,
+            EncryptedFailJob,
+            EncryptedBetweenJob,
+            PlainBetweenJob,
+            EncryptedSharedJob,
+            PlainSharedJob,
+            EncryptedRefusedJob,
           ],
           listeners: [
             listen(JobFailed, FailedRecorder),
@@ -629,14 +712,17 @@ async function work(application: Application): Promise<void> {
 const text = (error: unknown): string =>
   error instanceof Error ? `${error.name} ${error.message} ${error.stack} ${text(error.cause)}` : String(error ?? '');
 
-/** The errors the subscribers of `channel` are told. */
+/** The errors the subscribers of `channel` are told. Taken off with the test: a channel with a subscriber is traced for every app. */
 function errorsOf(application: Application, channel: 'queue.job' | 'queue.dispatch'): unknown[] {
   const errors: unknown[] = [];
 
   const error = (message: { readonly error: unknown }) => void errors.push(message.error);
 
-  if (channel === 'queue.job') channels.subscribe(application, channel, { error });
-  else channels.subscribe(application, channel, { error });
+  onTestFinished(
+    channel === 'queue.job'
+      ? channels.subscribe(application, channel, { error })
+      : channels.subscribe(application, channel, { error }),
+  );
 
   return errors;
 }
@@ -1096,5 +1182,303 @@ describe('an error held by the one of an encrypted sync job, thrown on by a plai
     expect(text(errors.at(-1))).not.toContain(OWN);
     expect(JSON.stringify(reports)).toContain('fields: own');
     expect(JSON.stringify(reports)).not.toContain(OWN);
+  });
+});
+
+describe("an encrypted job's error that leaves the job", () => {
+  const connections = ['database', 'sync'] as const;
+
+  type Pick = (error: Error) => unknown;
+
+  /** The process warnings about diagnostics, from now until the test ends. */
+  const warnings = (): string[] => {
+    const seen: string[] = [];
+    const keep = (warning: Error): void => {
+      if (warning.name === 'MarmeonDiagnosticsWarning') seen.push(warning.message);
+    };
+
+    process.on('warning', keep);
+    onTestFinished(() => void process.off('warning', keep));
+
+    return seen;
+  };
+
+  const fail = async (
+    application: Application,
+    job: Parameters<Queue['dispatch']>[0],
+    payload: object = {},
+  ): Promise<unknown> => {
+    const queue = application.container.make(Queue);
+    const caught = await queue.dispatch(job, payload as never).catch((error: unknown) => error);
+
+    // Nothing is queued for a `sync` connection.
+    await work(application);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    return caught;
+  };
+
+  const rethrowFromEvent = (application: Application, job: string, pick: Pick): void => {
+    onTestFinished(
+      channels.subscribe(application, 'event', ({ event }) => {
+        if (event instanceof JobFailed && event.job === job) throw pick(event.error);
+      }),
+    );
+  };
+
+  /** A wrapper of `queue.job`, which runs only while the channel has a subscriber. */
+  const wrap = (application: Application, around: (run: () => unknown) => Promise<void>): { calls: number } => {
+    const wrapper = { calls: 0 };
+
+    onTestFinished(channels.subscribe(application, 'queue.job', { end() {} }));
+    onTestFinished(
+      channels.around(application, 'queue.job', (_message, run) => {
+        wrapper.calls++;
+
+        return around(run);
+      }),
+    );
+
+    return wrapper;
+  };
+
+  const throwsCause = (run: () => unknown, job: string, pick: Pick): Promise<void> =>
+    (run() as Promise<unknown>).then(
+      () => {},
+      (error: unknown) => {
+        throw pick(error as Error);
+      },
+    );
+
+  const expectWarning = (seen: string[], from: 'subscriber of marmeon:event' | 'wrapper of marmeon:queue.job', says: string) => {
+    const lines = seen.filter((warning) => warning.startsWith(`A ${from} failed`));
+
+    expect(lines).toEqual([expect.stringContaining(says)]);
+    expect(lines.join()).not.toContain(SECRET);
+  };
+
+  it.each(connections)('is named by its fields when an event subscriber throws JobFailed.error, on %s', async (connection) => {
+    await using application = await boot({ QUEUE_DRIVER: connection });
+    const seen = warnings();
+
+    rethrowFromEvent(application, EncryptedJob.job, (error) => error);
+    // No subscriber of `queue.job`: the attempt runs untraced.
+    expect(tracingChannel('marmeon:queue.job').hasSubscribers).toBe(false);
+    await fail(application, EncryptedJob);
+    expectWarning(seen, 'subscriber of marmeon:event', 'fields: token');
+  });
+
+  it.each(connections)('is named by its fields when a subscriber throws the reason of job.fail(), on %s', async (connection) => {
+    await using application = await boot({ QUEUE_DRIVER: connection });
+    const seen = warnings();
+
+    rethrowFromEvent(application, EncryptedFailJob.job, (error) => error);
+    await fail(application, EncryptedFailJob);
+    expectWarning(seen, 'subscriber of marmeon:event', 'fields: token');
+  });
+
+  it.each(
+    connections.flatMap((connection) => [EncryptedCauseJob, EncryptedSlowJob].map((job) => ({ connection, job, name: job.job }))),
+  )('is named by its fields when a subscriber throws the cause of $name, on $connection', async ({ connection, job }) => {
+    await using application = await boot({ QUEUE_DRIVER: connection });
+    const seen = warnings();
+
+    rethrowFromEvent(application, job.job, (error) => error.cause);
+    await fail(application, job);
+    expectWarning(seen, 'subscriber of marmeon:event', 'fields: token');
+  });
+
+  const inBetween: Record<'cause' | 'errors', Pick> = {
+    cause: (error) => error.cause,
+    errors: (error) => (error as AggregateError).errors[0],
+  };
+
+  it.each(connections.flatMap((connection) => (['cause', 'errors'] as const).map((where) => ({ connection, where }))))(
+    'leaves out the text of an error between the two that quotes it, on $connection ($where)',
+    async ({ connection, where }) => {
+      await using application = await boot({ QUEUE_DRIVER: connection });
+      const seen = warnings();
+
+      rethrowFromEvent(application, EncryptedBetweenJob.job, inBetween[where]);
+      await fail(application, EncryptedBetweenJob, { where });
+      expectWarning(seen, 'subscriber of marmeon:event', 'it may quote an error');
+    },
+  );
+
+  it.each(
+    connections.flatMap((connection) => [
+      { connection, job: EncryptedCauseJob, payload: {}, says: 'fields: token', name: 'the error with issues' },
+      {
+        connection,
+        job: EncryptedBetweenJob,
+        payload: { where: 'cause' },
+        says: 'it may quote an error',
+        name: 'one that quotes',
+      },
+    ]),
+  )('stays out when a wrapper of queue.job throws its cause, $name, on $connection', async (way) => {
+    await using application = await boot({ QUEUE_DRIVER: way.connection });
+    const seen = warnings();
+    const wrapper = wrap(application, (run) => throwsCause(run, way.job.job, (error) => error.cause));
+
+    await fail(application, way.job, way.payload);
+    expect(wrapper.calls).toBe(1);
+    expectWarning(seen, 'wrapper of marmeon:queue.job', way.says);
+  });
+
+  it.each(connections)('is named by its fields when a wrapper throws the reason of job.fail(), on %s', async (connection) => {
+    await using application = await boot({ QUEUE_DRIVER: connection });
+    const seen = warnings();
+    const wrapper = wrap(application, async (run) => {
+      const { requested } = (await run()) as { requested?: { kind: string; reason?: unknown } };
+
+      if (requested?.kind === 'fail') throw requested.reason;
+    });
+
+    await fail(application, EncryptedFailJob);
+    expect(wrapper.calls).toBe(1);
+    expectWarning(seen, 'wrapper of marmeon:queue.job', 'fields: token');
+  });
+
+  it('is named by its fields in a report a JobFailed listener makes of it', async () => {
+    await using application = await boot();
+    const reporting = application.container.make(ErrorReports);
+
+    await fail(application, EncryptedJob);
+    reports.length = 0;
+    logged.length = 0;
+    reporting.report(handed.events[0], { source: 'request' });
+    await reporting.flush();
+    expect(logged).toEqual([expect.stringContaining('fields: token')]);
+    expect(JSON.stringify(reports)).toContain('fields: token');
+    expect(JSON.stringify({ reports, logged })).not.toContain(SECRET);
+  });
+
+  const quoting: Record<'it' | 'the one between', Pick> = {
+    it: (error) => error,
+    'the one between': (error) => error.cause,
+  };
+
+  it.each(connections.flatMap((connection) => (['it', 'the one between'] as const).map((what) => ({ connection, what }))))(
+    "leaves out what a plain job's error quotes of an encrypted one, when a subscriber throws $what, on $connection",
+    async ({ connection, what }) => {
+      await using application = await boot({ QUEUE_DRIVER: connection });
+      const seen = warnings();
+
+      rethrowFromEvent(application, PlainBetweenJob.job, quoting[what]);
+      await fail(application, PlainBetweenJob);
+      expectWarning(seen, 'subscriber of marmeon:event', 'it may quote an error');
+    },
+  );
+
+  it('names the encrypted job when a plain job in a worker throws the same object later', async () => {
+    await using application = await boot();
+    const queue = application.container.make(Queue);
+
+    shared = new TokenError();
+    await queue.dispatch(EncryptedSharedJob, {});
+    await queue.dispatch(PlainSharedJob, {});
+    await work(application);
+    const stored = await application.container.make(QueueConnections).failed().all();
+    const exception = stored.find((job) => job.payload.includes(PlainSharedJob.job))?.exception;
+    const lines = logged.filter((line) => line.startsWith('Failed test.plain-shared'));
+    const named = 'The data of test.encrypted-shared does not match its schema';
+
+    expect(exception).toContain(named);
+    expect(exception).not.toContain(SECRET);
+    expect(lines).toEqual([expect.stringContaining(named)]);
+    expect(lines.join()).not.toContain(SECRET);
+  });
+
+  it.each(connections)(
+    "a plain job's own error keeps its text in the warning and is the same object, on %s",
+    async (connection) => {
+      await using application = await boot({ QUEUE_DRIVER: connection });
+      const seen = warnings();
+      const thrown: unknown[] = [];
+
+      rethrowFromEvent(application, PlainJob.job, (error) => {
+        thrown.push(error);
+
+        return error;
+      });
+      await fail(application, PlainJob);
+      expect(thrown).toHaveLength(1);
+      expect(thrown[0]).toBe(handed.thrown[0]);
+      expect(seen).toEqual([expect.stringContaining(`bad token ${SECRET}`)]);
+    },
+  );
+
+  it.each(connections)("an encrypted job's error without issues keeps its text in the warning, on %s", async (connection) => {
+    await using application = await boot({ QUEUE_DRIVER: connection });
+    const seen = warnings();
+
+    rethrowFromEvent(application, EncryptedRefusedJob.job, (error) => error);
+    await fail(application, EncryptedRefusedJob);
+    expect(seen).toEqual([expect.stringContaining(`refused ${SECRET}`)]);
+  });
+
+  it('hands failed(), JobFailed and the caller on sync the thrown object itself', async () => {
+    await using application = await boot({ QUEUE_DRIVER: 'sync' });
+    const caught = await fail(application, EncryptedJob);
+
+    expect(handed.thrown).toHaveLength(1);
+    expect(caught).toBe(handed.thrown[0]);
+    expect(handed.failed[0]).toBe(handed.thrown[0]);
+    expect(handed.events[0]).toBe(handed.thrown[0]);
+    expect(handed.thrown[0]!.message).toBe(`bad token ${SECRET}`);
+  });
+});
+
+describe('what keepShown registers', () => {
+  const withIssues = (value: string, key: string) =>
+    Object.assign(new Error(`bad ${value}`), { issues: [{ message: value, path: [{ key }] }] });
+
+  it("does not answer an encrypted job with a plain job's stand-in of an error between", () => {
+    const token = withIssues(SECRET, 'token');
+
+    keepShown('test.encrypted', true, token);
+    const mid = Object.assign(new Error(`mid ${token.message}`, { cause: withIssues(OWN, 'own') }), { errors: [token] });
+
+    keepShown('test.plain', false, new Error('outer', { cause: mid }));
+    expect(text(shownError('test.plain', false, mid))).toContain(OWN);
+    const asked = text(shownError('test.other', true, mid));
+
+    expect(asked).toContain('fields: own');
+    expect(asked).not.toContain(OWN);
+    expect(asked).not.toContain(SECRET);
+  });
+
+  it('gives no stand-in to an error that quotes nothing', () => {
+    const quiet = new Error('quiet');
+    const found = Object.assign(new Error('outer', { cause: new TokenError() }), { errors: [quiet] });
+
+    keepShown('test.encrypted', true, found);
+    expect(shownFor(found)).toBeDefined();
+    expect(shownFor(quiet)).toBeUndefined();
+
+    // Nothing is left out here, though no text can be checked either.
+    const unread = Object.defineProperty(new Error('row'), 'cause', {
+      get: () => {
+        throw new Error('no');
+      },
+    });
+    const neighbour = new Error('neighbour');
+
+    keepShown('test.plain', false, new AggregateError([unread, neighbour], 'group'));
+    expect(shownFor(neighbour)).toBeUndefined();
+  });
+
+  it.each([false, true])('never throws an error of its own (encrypted: %s)', (encrypted) => {
+    const revoked = Proxy.revocable(new Error('gone'), {});
+    const trap = () => {
+      throw new Error('trap');
+    };
+    const hostile = new Proxy(new Error('hostile'), new Proxy({}, { get: () => trap }) as ProxyHandler<Error>);
+
+    revoked.revoke();
+
+    for (const value of [revoked.proxy, hostile, Object.freeze(new TokenError()), 'text', null, Symbol('thrown')])
+      expect(() => keepShown('test.job', encrypted, value)).not.toThrow();
   });
 });

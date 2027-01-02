@@ -96,7 +96,8 @@ rejection nobody handles ends the process by default. A subscriber of `log` must
 >
 > One error is reduced before you get it: an encrypted job's error with a non-empty `issues` array. That also applies to it inside
 > an error that a job wraps around it. The traced channels and `exception` carry an error that names the fields, not the original
-> ([queues](queues.md#secrets-in-payloads)). The `event` channel carries the event itself, with the original error.
+> ([queues](queues.md#secrets-in-payloads)). The `event` channel carries the event itself, with the original error. When your
+> subscriber throws that error, the process warning names the fields.
 
 ### Queries and secret columns
 
