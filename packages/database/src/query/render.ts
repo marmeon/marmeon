@@ -2403,8 +2403,9 @@ class Rendering {
     const rowless = this.#rowless;
     // SECURITY: MySQL gives NULL for a query beside an aggregate that finds no row, in a column and in `having`, and an update
     // would write it. An expression around the query keeps its value: around a query of the builder, and around `sql` of the app
-    // that may hold one. Inside `sql` none is added, where `in` may stand before it, which takes no expression. Held by
-    // optimizer.test.ts, "keeps a query beside an aggregate …", and random-queries.test.ts.
+    // that may hold one; a row of several values in such `sql` is an error then. Inside `sql` none is added, where `in` may stand
+    // before it, which takes no expression. Held by optimizer.test.ts, "keeps a query beside an aggregate …", and
+    // random-queries.test.ts.
     const bare = rowless && !this.#inSql && (asksOutside(node) || (node.kind === 'sql' && asksRow(node)));
 
     // An expression without an aggregate keeps the value of each query in it.
