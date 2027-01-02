@@ -75,8 +75,8 @@ export type PasswordCheckError = { readonly kind: 'invalid-password' } | Passwor
  * an app's own secret only by waiting: it is counted apart and a reset leaves it.
  * For a password, `Auth.checkPassword()` is the way: it counts, checks and clears. This is for the app's own secrets of a signed-in user.
  * It counts under the names of the guard whose `passwordCheckScope()` gave the scope, also for a copy by spread or `Object.assign()`.
- * Every other scope counts as the app guard's: one you build yourself, a `structuredClone()`, one read back from JSON. Take the scope
- * and `userId` from the same guard.
+ * Every other scope counts as the app guard's: one you build yourself, also from the `session` and `typed` of another, a
+ * `structuredClone()`, one read back from JSON. Take the scope and `userId` from the same guard.
  */
 export async function takePasswordCheck(
   limiter: RateLimiter,
