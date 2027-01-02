@@ -321,8 +321,30 @@ describe('Auth.checkPassword()', () => {
     expect(await limiter().attempts('password-check-day:account:1')).toBe(0);
   });
 
+  it("holds up an app's own secret with the limits of the password checks", async () => {
+    const { limiter } = await boot();
+    const take = () => takePasswordCheck(limiter(), { session: 'one', typed: true }, 1);
+
+    for (let i = 0; i < 5; i++) expect(await take()).toBeUndefined();
+    expect(await take()).toMatchObject({ kind: 'throttled' });
+  });
+
+  it("lets one of several parallel checks have the last try of the day at an app's own secret", async () => {
+    const { limiter } = await boot();
+
+    for (let i = 0; i < 99; i++) await limiter().hit('own-secret-check-day:account:1', 86_400);
+    const taken = await Promise.all(
+      Array.from({ length: 5 }, (_, i) => takePasswordCheck(limiter(), { session: `parallel-${i}`, typed: true }, 1)),
+    );
+
+    expect(taken.filter((held) => held === undefined)).toHaveLength(1);
+    expect(taken.filter((held) => held?.kind === 'throttled' && held.account)).toHaveLength(4);
+  });
+
   it("a reset gives no fresh tries at an app's own secret", async () => {
     const clock = new TestClock();
+
+    clock.freeze();
     const { browser, broker, limiter } = await boot(clock);
     const take = (session: string, userId = 1) => takePasswordCheck(limiter(), { session, typed: true }, userId);
 
