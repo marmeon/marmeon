@@ -29,6 +29,7 @@ export interface KernelOptions {
     clientDir?: string;
     debug?: boolean;
     maxBodyBytes?: number;
+    maxFormFields?: number;
     assetVersion?: string | null;
     ssr?: boolean;
     strictReadOnly?: boolean;
@@ -57,6 +58,7 @@ export declare const ServerConfig: import("@marmeon/core").ConfigDefinition<{
     port: number;
     host: string;
     maxBodyBytes: number;
+    maxFormFields: number;
     assetVersion: string | undefined;
     appUrl: string | undefined;
     trustedProxies: string[];
@@ -75,6 +77,7 @@ export declare class ServerServiceProvider implements ServiceProvider {
         port: number;
         host: string;
         maxBodyBytes: number;
+        maxFormFields: number;
         assetVersion: string | undefined;
         appUrl: string | undefined;
         trustedProxies: string[];
@@ -128,6 +131,8 @@ export declare function startServer({ app, ssrEntry, port, host, mode: chosenMod
 `SERVER_MAX_BODY_MB` = `8`
 // SERVER_MAX_BODY_SIZE
 `SERVER_MAX_BODY_SIZE` → `SERVER_MAX_BODY_MB` (renamed)
+// SERVER_MAX_FORM_FIELDS
+`SERVER_MAX_FORM_FIELDS` = `50000`
 // SERVER_SHUTDOWN_DELAY_SECONDS
 `SERVER_SHUTDOWN_DELAY_SECONDS` = `0`
 // SERVER_SSR_ENABLED

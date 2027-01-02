@@ -71,7 +71,14 @@ or `HEAD` request has the input `{}`. The parsed body is kept, so call `ctx.inpu
 | Malformed JSON | 400, `Malformed JSON body.` |
 | JSON that is not an object | 400, `The JSON body must be an object.` |
 | A multipart body that cannot be parsed | 400, `Malformed multipart body.` |
+| A multipart boundary that is missing, empty or over 70 characters | 400, `Malformed multipart body.` |
 | Brackets nested more than 20 levels deep | 400 |
+| A form body with more than `SERVER_MAX_FORM_FIELDS` fields and groups | 413, `The form body has more than 50000 fields and groups.` (the number is your limit) |
+
+One form body may build 50,000 fields and groups by default. Every field counts, also one that repeats or replaces another and an
+empty file field. In a multipart body, every part is a field. Every group that brackets make counts too: `rows[0][a]=1&rows[0][b]=2`
+is two fields and two groups, `rows` and `0`. So 900 rows of 50 columns fit, as 45,000 fields and 901 groups. Nothing is cut off: you
+get the whole input or a `413`. Set `SERVER_MAX_FORM_FIELDS` for a larger form. JSON bodies have no such limit.
 
 #### A smaller limit on one route
 
@@ -354,6 +361,7 @@ from `index.html` carry it already, so you need it only for HTML your controller
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `SERVER_MAX_BODY_MB` | `8` | The largest request body in MB (1,024-based), a whole number from 1 to 1024, because the body is buffered in memory; larger files go through `upload()`. A larger body is a 413. Less than 1 MB: `createHttpKernel(application, { maxBodyBytes })`. One route can lower it with [`maxBodyBytes()`](#a-smaller-limit-on-one-route). Uploads through `upload()` have their own limit. |
+| `SERVER_MAX_FORM_FIELDS` | `50000` | The most [fields and groups](#the-body) one form body may build, a whole number from 1 to 1000000. A larger form is a 413. In a test, `createHttpKernel(application, { maxFormFields })`. |
 | `SERVER_TRUSTED_PROXIES` | none | The proxies whose `X-Forwarded-*` headers count, as addresses or ranges, or `*`. |
 
 ## Testing

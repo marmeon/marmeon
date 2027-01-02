@@ -610,6 +610,75 @@ describe('createHttpKernel — the default body limit', async () => {
   });
 });
 
+describe('createHttpKernel — the limit on fields and groups of a form body', async () => {
+  let runs = 0;
+  const routes = openRoutes((Route) => {
+    Route.post('/drafts', async (ctx) => {
+      const input = await ctx.input();
+
+      runs++;
+
+      return input;
+    });
+  });
+  const application = await createApplication(
+    {
+      root: import.meta.dirname,
+      discover: false,
+      providers: [EncryptionServiceProvider, HttpServiceProvider, ServerServiceProvider],
+      modules: [defineModule({ name: 'drafts', routes })],
+    },
+    { env: { APP_KEY: generateKey(), SERVER_MAX_FORM_FIELDS: '3' } },
+  );
+  const post = (kernel: ReturnType<typeof createHttpKernel>, body: string) =>
+    kernel.request('/drafts', {
+      method: 'POST',
+      body,
+      headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
+    });
+
+  it('comes from SERVER_MAX_FORM_FIELDS: a form over it is a 413 and the route does not go on', async () => {
+    const app = createHttpKernel(application);
+
+    expect((await post(app, 'a=1&b=2&c=3')).status).toBe(200);
+    expect(runs).toBe(1);
+    const response = await post(app, 'a=1&b=2&c=3&d=4');
+
+    expect(response.status).toBe(413);
+    expect(await response.json()).toEqual({ message: 'The form body has more than 3 fields and groups.' });
+    expect(runs).toBe(1);
+  });
+
+  it('takes createHttpKernel({ maxFormFields }) over the config', async () => {
+    const response = await post(createHttpKernel(application, { maxFormFields: 2 }), 'a=1&b=2&c=3');
+
+    expect(response.status).toBe(413);
+    expect(await response.json()).toEqual({ message: 'The form body has more than 2 fields and groups.' });
+  });
+
+  it.each<[string, unknown]>([
+    ['NaN', NaN],
+    ['0', 0],
+    ['-1', -1],
+    ['1.5', 1.5],
+    ['Infinity', Infinity],
+    ['a string', '5'],
+  ])('refuses createHttpKernel({ maxFormFields }) with %s', (_name, value) => {
+    expect(() => createHttpKernel(application, { maxFormFields: value as number })).toThrow(
+      new TypeError(`createHttpKernel(): maxFormFields takes a positive whole number of fields — got ${String(value)}.`),
+    );
+  });
+
+  it.each(['0', '-1', '1.5', 'lots', '1000001'])('rejects SERVER_MAX_FORM_FIELDS=%s at boot', async (value) => {
+    await expect(
+      createApplication(
+        { root: import.meta.dirname, discover: false, providers: [ServerServiceProvider] },
+        { env: { SERVER_MAX_FORM_FIELDS: value } },
+      ),
+    ).rejects.toThrow(/server: SERVER_MAX_FORM_FIELDS — Expected (a whole number of fields|at least 1 field|at most 1000000)/);
+  });
+});
+
 describe('createHttpKernel — middleware groups & terminate', async () => {
   const events: string[] = [];
   const logged: string[] = [];

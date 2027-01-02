@@ -1,3 +1,4 @@
+import { MIMEType } from 'node:util';
 import { CookieJar, type CookieDefaults } from './cookies.ts';
 import { HttpError } from './errors.ts';
 import { formBodyFields } from './form-body.ts';
@@ -13,6 +14,8 @@ export type Input = Record<string, unknown>;
 export interface RequestStateOptions {
   /** Largest accepted body in bytes. Defaults to 8 MiB. */
   maxBodyBytes?: number;
+  /** Most fields and groups one form body may build. Defaults to 50,000. */
+  maxFormFields?: number;
   /** The client's IP address, as the server determined it (see the kernel's trusted proxies). */
   ip?: string | undefined;
   /** The response's CSP nonce (the kernel binds the same one in the request's scope). Default: a fresh one. */
@@ -59,15 +62,24 @@ export interface RequestState {
 
 const DEFAULT_MAX_BODY_BYTES = 8 * 1024 * 1024;
 
+const DEFAULT_MAX_FORM_FIELDS = 50_000;
+
+/** RFC 2046 allows 1 to 70 characters. The parser's search takes time in boundary × body, so a longer one is refused. */
+const MAX_BOUNDARY_LENGTH = 70;
+
 /** Bracket nesting deeper than this is rejected (a request is not a data structure attack surface). */
 const MAX_DEPTH = 20;
 /** Nesting limit of a JSON body; far below where V8's own recursion gives out, far above any real payload. */
 const MAX_JSON_DEPTH = 256;
 
-export function createRequestState(
-  request: Request,
-  { maxBodyBytes = DEFAULT_MAX_BODY_BYTES, ip, nonce = new RequestNonce(), cookies }: RequestStateOptions = {},
-): RequestState {
+export function createRequestState(request: Request, options: RequestStateOptions = {}): RequestState {
+  const {
+    maxBodyBytes = DEFAULT_MAX_BODY_BYTES,
+    maxFormFields = DEFAULT_MAX_FORM_FIELDS,
+    ip,
+    nonce = new RequestNonce(),
+    cookies,
+  } = options;
   const query = new URL(request.url).searchParams;
   let input: Promise<Input> | undefined;
   let read: Input | undefined;
@@ -77,7 +89,7 @@ export function createRequestState(
   return {
     query,
     input: () =>
-      (input ??= parseInput(request).then((parsed) => {
+      (input ??= parseInput(request, maxFormFields).then((parsed) => {
         read = parsed;
 
         return parsed;
@@ -204,17 +216,17 @@ export function dropProtoKeys(root: object): void {
   }
 }
 
-async function parseInput(request: Request): Promise<Input> {
+async function parseInput(request: Request, maxFormFields: number): Promise<Input> {
   const type = mediaType(request);
 
   if (request.method === 'GET' || request.method === 'HEAD' || request.body === null || type === undefined) {
-    return build([]);
+    return {};
   }
 
   if (type === 'application/json' || type.endsWith('+json')) {
     const text = new TextDecoder().decode(await requestBytes(request));
 
-    if (text.trim() === '') return build([]);
+    if (text.trim() === '') return {};
     let body: unknown;
 
     try {
@@ -237,26 +249,66 @@ async function parseInput(request: Request): Promise<Input> {
   if (type === 'application/x-www-form-urlencoded') {
     const form = formBodyFields(new TextDecoder().decode(await requestBytes(request)));
 
-    return build(form);
+    return build(form, maxFormFields);
   }
 
   if (type === 'multipart/form-data') {
     const bytes = await requestBytes(request);
 
     bodies.delete(request); // uploads are not kept in memory a second time
+    const { contentType, boundary } = multipartType(request.headers.get('content-type')!);
+
+    limitParts(bytes, boundary, maxFormFields); // `formData()` builds every part at once
     let form: FormData;
 
     try {
-      form = await new Response(bytes, { headers: { 'content-type': request.headers.get('content-type')! } }).formData();
+      form = await new Response(bytes, { headers: { 'content-type': contentType } }).formData();
     } catch {
-      throw new HttpError(400, 'Malformed multipart body.');
+      throw malformedMultipart();
     }
 
-    return build(form);
+    return build(form, maxFormFields);
   }
 
   // Other bodies (text/plain, binary uploads) are not input; read them from `ctx.request`.
-  return build([]);
+  return {};
+}
+
+const malformedMultipart = () => new HttpError(400, 'Malformed multipart body.');
+
+const tooManyFields = (limit: number) => new HttpError(413, `The form body has more than ${limit} fields and groups.`);
+
+/**
+ * The boundary of a multipart content type, and the content type the parser gets: rebuilt from that boundary, never the client's
+ * header, which the parser could read another way — and then its parts are not the ones counted.
+ */
+function multipartType(header: string): { contentType: string; boundary: string } {
+  try {
+    const boundary = new MIMEType(header).params.get('boundary');
+
+    if (boundary && boundary.length <= MAX_BOUNDARY_LENGTH) {
+      const type = new MIMEType('multipart/form-data');
+
+      type.params.set('boundary', boundary);
+
+      return { contentType: String(type), boundary };
+    }
+  } catch {
+    // Not a content type: refused like a missing boundary.
+  }
+
+  throw malformedMultipart();
+}
+
+/** Refuses a body with more delimiter lines than `limit`: the parser makes a part only behind one, so there are never more parts. */
+function limitParts(bytes: Uint8Array<ArrayBuffer>, boundary: string, limit: number): void {
+  const body = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const delimiter = Buffer.from(`--${boundary}\r\n`); // UTF-8, as the parser encodes it
+  let count = 0;
+
+  for (let at = body.indexOf(delimiter); at !== -1; at = body.indexOf(delimiter, at + delimiter.length)) {
+    if (!(++count <= limit)) throw tooManyFields(limit);
+  }
 }
 
 function mediaType(request: Request): string | undefined {
@@ -366,13 +418,32 @@ async function readBody(request: Request, limit: number): Promise<Uint8Array<Arr
 // Bracket notation: `user[name]=Ada&tags[]=a&tags[]=b` → { user: { name: 'Ada' }, tags: ['a', 'b'] }
 // ---------------------------------------------------------------------------
 
-/** The entries of a form body as nested input; a name of more than `MAX_DEPTH` groups refuses the body before anything of that field is built. */
-function build(entries: Iterable<[string, string | File]>): Input {
-  return buildFields(entries, (name) => {
-    const path = fieldSegments(name, MAX_DEPTH + 1);
+/**
+ * The entries of a form body as nested input. A name of more than `MAX_DEPTH` groups refuses the body before anything of that field
+ * is built, and so do more than `limit` fields and groups: every field read counts, whatever becomes of it, and every group made.
+ */
+function build(entries: Iterable<[string, string | File]>, limit: number): Input {
+  let count = 0;
+  const counted = () => {
+    if (!(++count <= limit)) throw tooManyFields(limit); // a limit that is not a number refuses
+  };
 
-    if (path.length > MAX_DEPTH + 1) throw new HttpError(400, `Input "${path[0]}" is nested too deeply.`);
+  function* fields() {
+    for (const entry of entries) {
+      counted();
+      yield entry;
+    }
+  }
 
-    return path;
-  });
+  return buildFields(
+    fields(),
+    (name) => {
+      const path = fieldSegments(name, MAX_DEPTH + 1);
+
+      if (path.length > MAX_DEPTH + 1) throw new HttpError(400, `Input "${path[0]}" is nested too deeply.`);
+
+      return path;
+    },
+    counted,
+  );
 }

@@ -6,7 +6,7 @@ import { createRequestState } from './request.ts';
 // what a huge list yields; here is only how long it takes.
 describe('the time of parsing a body', () => {
   it('parses a huge list of `a[]` items in linear time — forms and multipart alike', async () => {
-    const count = 50_000; // the body limit (8 MiB) holds this much
+    const count = 50_000;
     const expected = Array.from({ length: count }, (_, index) => `v${index}`);
     const multipart = new FormData();
 
@@ -19,8 +19,8 @@ describe('the time of parsing a body', () => {
     const multiparted = new Request('http://app.test/', { method: 'POST', body: multipart });
 
     const started = performance.now();
-    const fromForm = await createRequestState(urlencoded).input();
-    const fromMultipart = await createRequestState(multiparted).input();
+    const fromForm = await createRequestState(urlencoded, { maxFormFields: 60_000 }).input();
+    const fromMultipart = await createRequestState(multiparted, { maxFormFields: 60_000 }).input();
     const elapsed = performance.now() - started;
 
     expect(fromForm).toEqual({ a: expected });
@@ -79,7 +79,7 @@ describe('the time of parsing a body', () => {
         });
         const started = performance.now();
 
-        input = await createRequestState(request).input();
+        input = await createRequestState(request, { maxFormFields: 200_000 }).input();
         shortest = Math.min(shortest, performance.now() - started);
       }
 

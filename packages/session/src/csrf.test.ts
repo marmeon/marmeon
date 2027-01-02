@@ -99,6 +99,9 @@ class Peek {
   }
 }
 
+/** How often the `/save` route ran. */
+let saves = 0;
+
 const routes = openRoutes((Route) => {
   Route.middleware(Peek).get('/peek', () => view('shop/Page', {}));
   // A page whose request writes the session (a guest's first data): kept — its page carries the token it makes now.
@@ -110,7 +113,11 @@ const routes = openRoutes((Route) => {
   Route.post('/fail', () => {
     throw new ValidationError({ email: ['Wrong.'] }, { email: 'ada@example.com' });
   });
-  Route.post('/save', () => ({ saved: true }));
+  Route.post('/save', () => {
+    saves++;
+
+    return { saved: true };
+  });
   Route.post('/login', LoginController);
   Route.post('/webhooks/stripe', () => ({ received: true }));
   Route.middleware(verifyWebhook('payments')).post('/signed', () => ({ received: true }));
@@ -139,7 +146,7 @@ class DefineWebhooks {
   }
 }
 
-async function boot(env: Record<string, string> = {}) {
+async function boot(env: Record<string, string> = {}, options: Parameters<typeof createHttpKernel>[1] = {}) {
   const application = await createApplication(
     {
       root: import.meta.dirname,
@@ -149,7 +156,7 @@ async function boot(env: Record<string, string> = {}) {
     },
     { env: { APP_KEY: generateKey(), SESSION_DRIVER: 'memory', ...env } },
   );
-  const kernel = createHttpKernel(application);
+  const kernel = createHttpKernel(application, options);
   const jar = new Map<string, string>();
   /** A browser: keeps cookies, sends JSON-accepting requests. */
   const send = async (
@@ -327,6 +334,21 @@ describe('VerifyCsrfToken', () => {
     expect((await send('/save', { method: 'POST', headers: { 'x-csrf-token': token() } })).status).toBe(200);
     expect((await send('/save', { method: 'POST', headers: { 'x-xsrf-token': token() } })).status).toBe(200);
     expect((await send('/save', form({ _token: 'x'.repeat(40) }))).status).toBe(419);
+  });
+
+  it('answers a form over the limit on fields and groups with 413 when it reads the token, and the route does not run', async () => {
+    const { send, token } = await boot({}, { maxFormFields: 10 });
+
+    await send('/form');
+    const ran = saves;
+    const body = new URLSearchParams({ _token: token() });
+
+    for (let row = 0; row < 5; row++) body.append(`rows[${row}][name]`, 'a');
+    const response = await send('/save', { method: 'POST', body });
+
+    expect(response.status).toBe(413);
+    expect(await response.json()).toEqual({ message: 'The form body has more than 10 fields and groups.' });
+    expect(saves).toBe(ran);
   });
 
   it('never takes the token from the query string — it would end up in logs and Referers', async () => {

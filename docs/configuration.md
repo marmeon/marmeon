@@ -651,6 +651,7 @@ The Kind column says which rule a variable falls under: `driver`, `connection`, 
 | `SERVER_HEALTH_PATH` | server | value | `"/up"` | [Deployment](deployment.md#health-checks) |
 | `SERVER_KEEP_ALIVE_TIMEOUT_SECONDS` | server | duration | `65` | [Deployment](deployment.md#configuration) |
 | `SERVER_MAX_BODY_MB` | server | size | `8` | [Requests](requests.md#configuration) |
+| `SERVER_MAX_FORM_FIELDS` | server | value | `50000` | [Requests](requests.md#configuration) |
 | `SERVER_SHUTDOWN_DELAY_SECONDS` | server | duration | `0` | [Deployment](deployment.md#configuration) |
 | `SERVER_SSR_ENABLED` | server | switch | `true` | [Pages & Layouts](pages.md#server-rendering) |
 | `SERVER_TRUSTED_PROXIES` | server | value | `[]` | [Deployment](deployment.md#configuration) |
