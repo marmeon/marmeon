@@ -13,6 +13,7 @@ import { Connections, DatabaseServiceProvider, Migrator, type Migration } from '
 import { runMigration } from '@marmeon/database/internal';
 import { Encrypter, EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { Controller, HttpServiceProvider, type HttpContext } from '@marmeon/http';
+import { PAGE_HEADER, PROTOCOL_VERSION } from '@marmeon/http/protocol';
 import { createHttpKernel, ServerServiceProvider } from '@marmeon/server';
 import { CsrfProtection, SessionEndings, SessionServiceProvider, sessionKey, SessionStore } from '@marmeon/session';
 import { accountScope } from '@marmeon/session/internal';
@@ -20,6 +21,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { AUTH_SESSION_KEYS } from './auth.ts';
 import { PENDING_ENDS_KEY } from './session-keys.ts';
 import * as appEvents from './events.ts';
+import { clearPasswordCheck, takePasswordCheck } from './password-throttle.ts';
 import { defineGuard, type GuardAccountSessions, type GuardAuth } from './define-guard.ts';
 import {
   AccessTokenStore,
@@ -107,6 +109,7 @@ async function act(
   auth: GuardAuth<{ readonly id: number }>,
   accounts: { end(id: number): Promise<{ ok: boolean }> },
   ctx: HttpContext,
+  limiter: RateLimiter,
 ): Promise<Record<string, unknown>> {
   const header = (name: string) => ctx.request.headers.get(name) ?? undefined;
 
@@ -126,7 +129,13 @@ async function act(
 
       return { ok: true };
     case 'confirm':
-      return { ok: (await auth.checkPassword('secret')).ok };
+      return { ok: (await auth.checkPassword(header('x-password') ?? 'secret')).ok };
+    case 'take-secret':
+      return { held: (await takePasswordCheck(limiter, auth.passwordCheckScope(), 1)) ?? null };
+    case 'clear-secret':
+      await clearPasswordCheck(limiter, auth.passwordCheckScope());
+
+      return { ok: true };
     case 'confirmed':
       return { confirmed: auth.passwordRecentlyConfirmed() };
     case 'sign-ins':
@@ -151,14 +160,16 @@ async function act(
 class AppController extends Controller {
   readonly #auth: Auth;
   readonly #accounts: AccountSessions;
-  constructor(auth: Auth, accounts: AccountSessions) {
+  readonly #limiter: RateLimiter;
+  constructor(auth: Auth, accounts: AccountSessions, limiter: RateLimiter) {
     super();
     this.#auth = auth;
     this.#accounts = accounts;
+    this.#limiter = limiter;
   }
 
   handle(ctx: HttpContext) {
-    return act(this.#auth, this.#accounts, ctx);
+    return act(this.#auth, this.#accounts, ctx, this.#limiter);
   }
 }
 
@@ -166,14 +177,16 @@ class AppController extends Controller {
 class OfficeController extends Controller {
   readonly #auth: OfficeAuth;
   readonly #accounts: OfficeAccounts;
-  constructor(auth: OfficeAuth, accounts: OfficeAccounts) {
+  readonly #limiter: RateLimiter;
+  constructor(auth: OfficeAuth, accounts: OfficeAccounts, limiter: RateLimiter) {
     super();
     this.#auth = auth;
     this.#accounts = accounts;
+    this.#limiter = limiter;
   }
 
   handle(ctx: HttpContext) {
-    return act(this.#auth, this.#accounts, ctx);
+    return act(this.#auth, this.#accounts, ctx, this.#limiter);
   }
 }
 
@@ -201,18 +214,40 @@ class OfficeThenAppController extends Controller {
 class DeskController extends Controller {
   readonly #auth: DeskAuth;
   readonly #accounts: OfficeAccounts;
-  constructor(auth: DeskAuth, accounts: OfficeAccounts) {
+  readonly #limiter: RateLimiter;
+  constructor(auth: DeskAuth, accounts: OfficeAccounts, limiter: RateLimiter) {
     super();
     this.#auth = auth;
     this.#accounts = accounts;
+    this.#limiter = limiter;
   }
 
   handle(ctx: HttpContext) {
-    return act(this.#auth, this.#accounts, ctx);
+    return act(this.#auth, this.#accounts, ctx, this.#limiter);
   }
 }
 
+/** Takes a check of an own secret on a read-only request of the office: an island's. */
+class OfficeIslandController extends Controller {
+  readonly #auth: OfficeAuth;
+  readonly #limiter: RateLimiter;
+  constructor(auth: OfficeAuth, limiter: RateLimiter) {
+    super();
+    this.#auth = auth;
+    this.#limiter = limiter;
+  }
+
+  async handle() {
+    const held = await takePasswordCheck(this.#limiter, this.#auth.passwordCheckScope(), 1);
+
+    return this.island('office/Secret', { held: held ?? null });
+  }
+}
+
+const ISLAND = { [PAGE_HEADER]: PROTOCOL_VERSION, 'x-marmeon-region': 'island' };
+
 const routes = openRoutes((Route) => {
+  Route.get('/office-island', OfficeIslandController);
   Route.post('/desk', DeskController);
   Route.post('/app', AppController);
   Route.post('/office', OfficeController);
@@ -420,6 +455,56 @@ describe('a package guard next to the app guard, with the same id in both tables
     expect((await broker.reset('ada@example.com', created.ok ? created.value.token : '', 'new password')).ok).toBe(true);
     expect(await limiter.attempts(officeKey)).toBe(0);
     expect(await limiter.attempts(appKey)).toBe(100);
+  });
+
+  it("does not hold up the app's user with the checks of an own secret of the office's user with the same id", async () => {
+    const { browser } = await boot();
+
+    for (let session = 0; session < 20; session++) {
+      const b = browser();
+
+      expect(await b.send('office', 'login')).toEqual({ ok: true });
+      for (let take = 0; take < 5; take++) expect(await b.send('office', 'take-secret')).toEqual({ held: null });
+    }
+
+    const a = browser();
+
+    expect(await a.send('app', 'login')).toEqual({ ok: true });
+    expect(await a.send('app', 'take-secret'), "the app's own secret is not held up").toEqual({ held: null });
+    expect(await a.send('app', 'confirm'), "nor is the app's password check").toEqual({ ok: true });
+    const held = browser();
+
+    expect(await held.send('office', 'login')).toEqual({ ok: true });
+    expect(await held.send('office', 'take-secret')).toMatchObject({ held: { kind: 'throttled', account: true } });
+    expect(await held.send('office', 'confirm'), "the office's password check shares the account's day").toEqual({ ok: false });
+  });
+
+  it("clears the minute of the office's sign-in with the office's scope", async () => {
+    const { browser } = await boot();
+    const b = browser();
+
+    await b.send('office', 'login');
+    for (let attempt = 0; attempt < 5; attempt++)
+      expect(await b.send('office', 'confirm', { 'x-password': 'wrong' })).toEqual({ ok: false });
+    expect(await b.send('office', 'confirm'), 'the minute is used up').toEqual({ ok: false });
+    expect(await b.send('office', 'clear-secret')).toEqual({ ok: true });
+    expect(await b.send('office', 'confirm')).toEqual({ ok: true });
+  });
+
+  it("counts a read-only request of the office under the office's names", async () => {
+    const { browser, container, kernel } = await boot();
+    const b = browser();
+    const limiter = container.make(RateLimiter);
+    const appKey = 'own-secret-check-day:account:1';
+
+    await b.send('office', 'login');
+    await b.edit((data) => void delete data[names.session.throttleKey]); // a session from before the key existed
+    const cookie = [...b.jar].map(([name, value]) => `${name}=${value}`).join('; ');
+    const response = await kernel.request('/office-island', { headers: { cookie, ...ISLAND } });
+
+    expect(response.status).toBe(200);
+    expect(await limiter.attempts(appKey)).toBe(0);
+    expect(await limiter.attempts(names.limiterKey(appKey))).toBe(1);
   });
 
   it("keeps a reset link of the app apart from the package guard's: the app's link sets no password of the office", async () => {
