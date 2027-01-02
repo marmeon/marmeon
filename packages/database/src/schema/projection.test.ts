@@ -1651,6 +1651,7 @@ const GROUPS: Record<string, string[]> = {
   'relations-stamped': ['auth', 'relations', 'relations-stamped'],
   'relations-archived': ['auth', 'relations', 'relations-archived'],
   'relations-not-pivot': ['auth', 'relations', 'relations-not-pivot'],
+  'relations-renamed': ['relations-renamed'],
   // The DDL groups build on each other: the later ones alter, rename and drop what the first made.
   'ddl-columns': ['ddl/columns'],
   'ddl-indexes': ['ddl/columns', 'ddl/indexes'],
