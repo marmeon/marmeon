@@ -65,15 +65,18 @@ describe('overrideMethod() on a urlencoded body', () => {
 });
 
 describe('overrideMethod() on a multipart body', () => {
-  const multipart = (boundary: string) => {
+  const multipart = (boundary: string, parameter = `; boundary=${boundary}`) => {
     const body = `--${boundary}\r\nContent-Disposition: form-data; name="_method"\r\n\r\nPUT\r\n--${boundary}--\r\n`;
-    const headers = { 'content-type': `multipart/form-data; boundary=${boundary}` };
+    const headers = { 'content-type': `multipart/form-data${parameter}` };
 
     return { body, request: new Request('http://app.test/', { method: 'POST', body, headers }) };
   };
 
-  it('reads `_method` behind a boundary of 70 characters', async () => {
-    const { request } = multipart('x'.repeat(70));
+  it.each([
+    ['as it is', 'x'.repeat(70), undefined],
+    ['in quotes', 'x'.repeat(70), `; boundary="${'x'.repeat(70)}"`],
+  ])('reads `_method` behind a boundary of 70 characters, %s', async (_name, boundary, parameter) => {
+    const { request } = multipart(boundary, parameter);
 
     expect((await overrideMethod(request)).method).toBe('PUT');
   });
@@ -84,5 +87,30 @@ describe('overrideMethod() on a multipart body', () => {
 
     expect(result.method).toBe('POST');
     expect(await result.text()).toBe(body);
+  });
+
+  it('does not search the body for a longer boundary', async () => {
+    const searches = async (length: number) => {
+      const boundary = 'x'.repeat(length);
+      const { request } = multipart(boundary);
+      const indexOf = vi.spyOn(String.prototype, 'indexOf');
+
+      try {
+        await overrideMethod(request);
+
+        return indexOf.mock.calls.filter(([searched]) => searched.includes(boundary)).length;
+      } finally {
+        indexOf.mockRestore();
+      }
+    };
+
+    expect(await searches(70)).toBeGreaterThan(0);
+    expect(await searches(71)).toBe(0);
+  });
+
+  it('leaves a request without a boundary a POST', async () => {
+    const { request } = multipart('', '');
+
+    expect((await overrideMethod(request)).method).toBe('POST');
   });
 });
