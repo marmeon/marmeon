@@ -141,6 +141,8 @@ export class RequireSubscription {
 
 The browser then shows `/billing`, and the form reports no success, as with [the framework's own middleware](forms.md#sending).
 Without the header the browser cannot tell your redirect from a redirect after a save, and the form reports success.
+Answer with 303: the header also works on a 301 or 302 to your app, and a 307 or 308 stays as it is. For an action
+(`useAction()`) the header changes nothing: the action ends as `redirect`.
 `assertRedirect('/billing')` in a test still sees the redirect.
 
 ## Adding to the context

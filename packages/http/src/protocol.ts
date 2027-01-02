@@ -353,7 +353,8 @@ export const ERROR_HEADER = 'x-marmeon-error';
 /**
  * `1` on the request of a visit's write: the client reads the answer below. `1` on the redirect of a middleware: the handler
  * did not run. The server answers such a write with `204`, this header as `1` and the address in
- * {@link ACTION_REDIRECT_HEADER}.
+ * {@link ACTION_REDIRECT_HEADER}, for a 301, 302 or 303 to this app; a 307 or 308 stays as it is. See
+ * `docs/middleware.md#redirecting-a-form-away`.
  */
 export const TURNED_AWAY_HEADER = 'x-marmeon-turned-away';
 

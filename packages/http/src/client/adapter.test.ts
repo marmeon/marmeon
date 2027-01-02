@@ -1269,6 +1269,17 @@ describe('a UI adapter on the client core alone (no UI framework)', () => {
 
     expect(await submit()).toBeUndefined();
     expect(called).toEqual([]);
+    // A page with an `errors` prop of its own that holds no message: still nothing known.
+    window.fetch = (async (_input: string, init: RequestInit = {}) =>
+      init.method === 'GET'
+        ? respond(page('users/Show', '/users/1/edit', { errors: [{ id: 1 }] }))
+        : new Response(null, {
+            status: 204,
+            headers: { [TURNED_AWAY_HEADER]: '1', [ACTION_REDIRECT_HEADER]: '/users/1/edit' },
+          })) as typeof fetch;
+    expect(await submit()).toBeUndefined();
+    expect(called).toEqual([]);
+    window.fetch = (async () => beneath()) as typeof fetch;
     turnAway = false;
     expect(await submit()).toEqual({ kind: 'saved', errors: {} });
     expect(called).toEqual(['success']);

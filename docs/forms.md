@@ -177,11 +177,12 @@ A page your controller returns with a 4xx status and without errors counts as a 
 [`abort()`](errors.md#throwing-http-errors) when nothing was saved. A redirect of your controller to a page without errors counts
 as a success too.
 
-A write that a middleware redirects before your controller runs does not count. `authenticate()` sends a signed-out user to the
-login page, `verified()`, `confirmedPassword()` and the second-factor middleware send users to their pages, and `guest()` sends a
-signed-in user home. That page shows, `onSuccess` does not run, only `onFinish`, and a form that is still on screen stays dirty.
-What you typed is gone once another page replaces the form. A [middleware of your own](middleware.md#redirecting-a-form-away)
-can say the same of its redirect.
+A write does not count when one of the framework's middleware redirects it before your controller runs, or a
+[middleware of your own](middleware.md#redirecting-a-form-away) that marks its redirect. `authenticate()` sends a signed-out user
+to the login page, `verified()`, `confirmedPassword()` and the second-factor middleware send users to their pages, and `guest()`
+sends a signed-in user home. That page shows, `onSuccess` does not run, and `onFinish` does. A form that is still on screen stays
+dirty. What you typed is gone once another page replaces the form, unless the form [remembers its input](#remembering-input):
+then Back brings it again, as long as no sign-in, sign-out or other full load came in between.
 
 ### Forms by controller
 

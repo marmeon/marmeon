@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { DevDocument, withDevBody } from './dev-document.ts';
 import { createHttpKernel } from './kernel.ts';
 import { ServerServiceProvider } from './provider.ts';
-import { PAGE_HEADER, PROTOCOL_VERSION, TURNED_AWAY_HEADER } from '@marmeon/http/protocol';
+import { ACTION_HEADER, PAGE_HEADER, PROTOCOL_VERSION, TURNED_AWAY_HEADER } from '@marmeon/http/protocol';
 
 /** The app of the current test — the controller reports a query for it. */
 let current: Application | undefined;
@@ -48,6 +48,7 @@ const routes = openRoutes((Route) => {
     '/reload',
     () => new Response(null, { status: 409, headers: { 'x-marmeon-location': '/users/me', 'x-marmeon-reload': 'history' } }),
   );
+  Route.post('/saved', () => new Response(null, { status: 303, headers: { location: '/users/7' } }));
   Route.post(
     '/turned-away',
     () => new Response(null, { status: 303, headers: { location: '/users/7', [TURNED_AWAY_HEADER]: '1' } }),
@@ -157,6 +158,27 @@ describe('the http.request channel', () => {
     }
 
     expect(ended[0]).toMatchObject({ status: 204, location: '/users/7', locationRoutePath: '/users/:user' });
+    await application.shutdown();
+  });
+
+  it("says nothing of where an action's controller redirected", async () => {
+    const { application, kernel } = await boot();
+    const ended: HttpRequestMessage[] = [];
+    const off = channels.subscribe(application, 'http.request', { end: (message) => void ended.push(message) });
+
+    try {
+      const response = await kernel.request('/saved', {
+        method: 'POST',
+        headers: { [PAGE_HEADER]: PROTOCOL_VERSION, [ACTION_HEADER]: 'true' },
+      });
+
+      expect(response.headers.get('x-marmeon-redirect')).toBe('/users/7');
+    } finally {
+      off();
+    }
+
+    expect(ended[0]).toMatchObject({ status: 204 });
+    expect(ended[0]).not.toHaveProperty('location');
     await application.shutdown();
   });
 

@@ -10,6 +10,7 @@
 import type { ValidationErrors } from '../../page.ts';
 import {
   ACTION_HEADER,
+  ACTION_REDIRECT_HEADER,
   LOCATION_HEADER,
   PARTIAL_COMPONENT_HEADER,
   PARTIAL_DATA_HEADER,
@@ -18,6 +19,7 @@ import {
   REGION_HEADER,
   RELOAD_HEADER,
   speaksProtocol,
+  TURNED_AWAY_HEADER,
   UPLOAD_HEADER,
   VALIDATE_HEADER,
 } from '../../protocol.ts';
@@ -66,7 +68,10 @@ export type TimelineOutcome =
   | 'invalid'
   /** A 409: the browser loads `location` fully — a new build, signing in or out (no failure). */
   | 'reload'
-  /** A redirect an action reported (not followed). */
+  /**
+   * A `204` that names an address: an action's redirect (not followed), or a turned-away write, whose page the client asks for in
+   * an entry of its own.
+   */
   | 'redirect'
   /** 4xx/5xx, or the network failed. */
   | 'failed'
@@ -374,6 +379,8 @@ export const devtools = /* @__PURE__ */ defineFeature('devtools', (host: Feature
     return made;
   };
   const visits = () => host.document(VISITS);
+  // Visits whose write was turned away, by the `GET address` the client sends next: that request is the visit's too.
+  const turned = new Map<string, TimelineEntry>();
 
   host.on('start', (visit) => {
     const entry = add({
@@ -398,6 +405,8 @@ export const devtools = /* @__PURE__ */ defineFeature('devtools', (host: Feature
       },
       end: () => {
         if (visits().get(key) === entry) visits().delete(key);
+        // Aborted before it asked for the page: a later request of that address is not this visit's.
+        for (const [address, made] of turned) if (made === entry) turned.delete(address);
         if (entry.end === undefined) {
           entry.outcome ??= 'cancelled';
           entry.end = Date.now();
@@ -421,7 +430,10 @@ export const devtools = /* @__PURE__ */ defineFeature('devtools', (host: Feature
     const visit = visits().get(`${method} ${path}`);
 
     if (visit) visits().delete(`${method} ${path}`);
-    const kind = visit ? undefined : requestKind(headers, path);
+    const from = visit ? undefined : turned.get(`${method} ${path}`);
+
+    if (from) turned.delete(`${method} ${path}`);
+    const kind = visit ? undefined : (from?.kind ?? requestKind(headers, path));
 
     if (!visit && !kind) return sent;
     const entry =
@@ -430,6 +442,7 @@ export const devtools = /* @__PURE__ */ defineFeature('devtools', (host: Feature
         kind: kind!,
         method,
         url: path,
+        ...(from?.name !== undefined ? { name: from.name } : {}),
         ...(headers.has(PARTIAL_DATA_HEADER) ? { only: names(headers.get(PARTIAL_DATA_HEADER))! } : {}),
         ...(headers.has(PARTIAL_EXCEPT_HEADER) ? { except: names(headers.get(PARTIAL_EXCEPT_HEADER))! } : {}),
       });
@@ -459,8 +472,11 @@ export const devtools = /* @__PURE__ */ defineFeature('devtools', (host: Feature
       entry.outcome = 'reload';
       entry.location = location;
       entry.reload = response.headers.get(RELOAD_HEADER) ?? 'history';
-    } else if (response.headers.has('x-marmeon-redirect')) {
+    } else if (response.headers.has(ACTION_REDIRECT_HEADER)) {
       entry.outcome = 'redirect';
+      // Marked here, before the core reads the answer and asks for the address.
+      if (response.status === 204 && response.headers.get(TURNED_AWAY_HEADER) === '1')
+        turned.set(`GET ${pathOf(response.headers.get(ACTION_REDIRECT_HEADER)!, host.window.location.href)}`, entry);
     } else {
       entry.outcome = response.status === 422 ? 'invalid' : response.status >= 400 || response.status === 0 ? 'failed' : 'ok';
     }

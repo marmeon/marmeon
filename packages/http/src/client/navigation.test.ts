@@ -4,6 +4,9 @@ import {
   ERROR_HEADER,
   LOCATION_HEADER,
   PAGE_HEADER,
+  PARTIAL_COMPONENT_HEADER,
+  PARTIAL_DATA_HEADER,
+  PARTIAL_EXCEPT_HEADER,
   RELOAD_HEADER,
   SUBMIT_HEADER,
   TURNED_AWAY_HEADER,
@@ -2701,6 +2704,30 @@ describe('Navigator — a write a middleware turned away', () => {
     expect(bodies).toEqual([JSON.stringify({ name: 'Ada' }), undefined]);
   });
 
+  it.each(['//evil.example/login', '/\\evil.example/login'])('asks this site for the address %s', async (address) => {
+    const { win, navigator } = setup();
+
+    win.handler = (_url, init) => (init.method === 'GET' ? login() : turnedAway(address));
+    await navigator.visit('/users/1', { method: 'post' });
+
+    expect(win.requests).toHaveLength(2);
+    expect(new URL(win.requests[1]!.url).origin).toBe(ORIGIN);
+  });
+
+  it.each([
+    [{ only: ['name'] }, PARTIAL_DATA_HEADER],
+    [{ except: ['name'] }, PARTIAL_EXCEPT_HEADER],
+  ])('keeps the partial reload of a turned-away write (%o) on the request for the page', async (partial, header) => {
+    const { win, navigator } = setup();
+
+    signedOut(win);
+    await navigator.visit('/users/1', { method: 'put', ...partial });
+    const [, read] = win.requests;
+
+    expect(read!.method).toBe('GET');
+    expect(read!.headers).toMatchObject({ [PARTIAL_COMPONENT_HEADER]: 'pages/Show', [header]: 'name' });
+  });
+
   it('follows a second redirect of the landing page, and still reports no success', async () => {
     const { win, log, navigator, visible } = setup();
 
@@ -2916,6 +2943,16 @@ describe('Navigator — a write a middleware turned away', () => {
     await navigator.visit('/users/1', { method: 'put', optimistic: { target, patch: () => ({}) } });
 
     expect(calls).toEqual(['add', 'drop quiet', 'drop']);
+  });
+
+  it('an errors prop without a message on the page it lands on fires no outcome', async () => {
+    const { win, log, navigator } = setup();
+
+    win.handler = (_url, init) =>
+      init.method === 'GET' ? pageResponse(page('/login', { errors: [{ id: 1 }] })) : turnedAway('/login');
+    await navigator.visit('/users/1', { method: 'post' });
+
+    expect(log).toEqual(['start', 'finish']);
   });
 
   it('errors on the page it lands on still fire error', async () => {

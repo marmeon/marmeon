@@ -184,7 +184,7 @@ export default function Search({ results }: PageProps<SearchNotesController>) {
 - **`on(event, listener)`** listens to every visit and returns the function that stops listening. The events are `start`,
   `progress`, `success`, `error` (the answer brought validation errors), `exception` (offline, a server error, or a write the
   server refused), `cancel`,
-  `finish` and `version`. A write that a middleware turned away fires `start` and `finish` alone. `success` hands the listener the page that landed as `PageInfo`, the fields `usePage()` returns; the
+  `finish` and `version`. A write that a middleware turned away never fires `success`: when its page lands without errors, no outcome event fires. `error`, `exception` and `cancel` fire as for any visit. `success` hands the listener the page that landed as `PageInfo`, the fields `usePage()` returns; the
   `server` kind of `exception` carries the server's error page the same way (`page`), or the plain HTML of an answer from in
   front of the server (`html`).
 
@@ -594,7 +594,7 @@ them. Their names and meanings are public API. `@marmeon/http/protocol` exports 
 | `SUBMIT_HEADER` (internal) | `x-marmeon-submit` | a form's submit (`useForm`, `<Form>`) and the redirect it follows | A fresh id per submit: what a refused form is sent back with (its errors, input or conflict) waits for the page request that carries the same id, not for a poll, a partial reload or another tab. |
 | `CONFLICT_HEADER` | `x-marmeon-conflict` | the `409` of `conflict(…)` | `1`: the JSON body is `{ message, current }` and the `409` is no document change. Never sent with a location. |
 | `ERROR_HEADER` | `x-marmeon-error` | the error page that answers a write | `1`: the exception handler made this page because the request failed; the client keeps the page on screen and reports an `exception`, unless the page carries validation errors or a conflict. Not sent with a page the controller returned itself, whatever its status. |
-| `TURNED_AWAY_HEADER` | `x-marmeon-turned-away` | a write of the client, and its answer | On the request: `1`, the client can read the answer. On the answer: `1` with `204`, a middleware redirected the write before its handler ran. The address is in `x-marmeon-redirect`, and the client shows that page without reporting a success. A middleware sets it on its own redirect, and the server makes the `204` of it. Without the header on the request, the redirect stays as it is. |
+| `TURNED_AWAY_HEADER` | `x-marmeon-turned-away` | a visit's write (a form, `<Link method>`, `router.visit()`), and its answer | On the request: `1`, the client can read the answer. On the answer: `1` with `204`, a middleware redirected the write before its handler ran. The address is in `x-marmeon-redirect`, and the client shows that page without reporting a success. A middleware sets it on its own redirect, and the server makes the `204` of it. Without the header on the request, the redirect stays as it is. |
 | `RELOAD_HEADER` | `x-marmeon-reload` | a `409` with a location | `version`: a new build, which the client may postpone; `foreign`: a redirect to another site, which a partial reload or a dialog's request asks the navigation guard about first; `entry`: the page belongs to another package entry's document; anything else is a document change nothing can stop. |
 
 A `409` is a document change only with `x-marmeon-location`, and the client checks that header first. `x-marmeon-conflict: 1` marks the

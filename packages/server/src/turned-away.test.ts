@@ -13,6 +13,7 @@ import {
 import { editableResponse } from '@marmeon/router';
 import { describe, expect, it } from 'vitest';
 import { createHttpKernel } from './kernel.ts';
+import { reportTurnedAway } from './render.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
 
 /** The status the global middleware saw on the way out. */
@@ -179,6 +180,20 @@ describe('a redirect that stays a redirect', () => {
     ]);
     expect(response.headers.has(TURNED_AWAY_HEADER)).toBe(false);
     expect(response.headers.has(ACTION_REDIRECT_HEADER)).toBe(false);
+  });
+
+  // The kernel turns a foreign redirect into a 409 first: `reportTurnedAway` refuses another origin on its own too.
+  it('is not converted to another origin by itself', async () => {
+    const request = new Request('http://localhost/guarded', { method: 'POST', headers: ASKS });
+    const response = new Response(null, {
+      status: 303,
+      headers: { location: 'https://elsewhere.example/x', [TURNED_AWAY_HEADER]: '1' },
+    });
+
+    const answer = await reportTurnedAway(response, request);
+
+    expect(answer).toBe(response);
+    untouched(answer, 303, 'https://elsewhere.example/x');
   });
 
   it('is not converted with a `javascript:` location', async () => {

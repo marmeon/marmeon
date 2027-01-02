@@ -63,7 +63,7 @@ import type { DevtoolsGlobal } from './features/devtools.ts';
 import type { LayerStack } from './features/layers.ts';
 import type { DeclaredRevalidation } from './features/revalidate-on-back.ts';
 import { FLASH, HELD, INBOX, takeFlash, type FlashListener } from './flash.ts';
-import { conflictOf } from './forms.ts';
+import { conflictOf, firstErrors } from './forms.ts';
 import {
   entry,
   HistoryWriter,
@@ -1114,7 +1114,9 @@ export class Navigator {
         if (shown) {
           const errors = validationErrors(shown);
 
-          if (errors) this.#events.emit('error', options.onError, errors, visit);
+          // A turned-away write lands on a page that is not its answer: its `errors` count only when they hold a message.
+          if (errors && (!pending.turnedAway || Object.keys(firstErrors(shown)).length > 0))
+            this.#events.emit('error', options.onError, errors, visit);
           else if (!pending.turnedAway) this.#events.emit('success', options.onSuccess, pageInfo(shown), visit);
         }
 
@@ -2017,7 +2019,8 @@ function validationErrors(page: PageObject): ValidationErrors | undefined {
 
 /**
  * The address a middleware turned the write away to: the server's `204` with the mark, from this site, and a path — undefined
- * for anything else, which is read as the write's own answer.
+ * for anything else, which is read as the write's own answer. `#send` puts this site's origin in front of the path, so
+ * `//host/x` stays on this site.
  */
 function turnedAwayTo(response: Response, window: NavigatorWindow): string | undefined {
   if (response.status !== 204 || response.headers.get(TURNED_AWAY_HEADER) !== '1' || isForeign(response, window))

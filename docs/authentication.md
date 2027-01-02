@@ -184,8 +184,8 @@ The package brings these middleware for the routes of the `web` group:
 
 Where one of the package's middleware redirects a browser, it answers a `GET` or `HEAD` with 302 and any other method with 303, like
 [a controller's redirect](responses.md#redirects). So the browser follows a form's `PUT`, `PATCH` or `DELETE` with a `GET`
-and does not send its fields again. A write of the page client gets the address with a `204` instead and asks for that page
-itself: see [the headers of the protocol](navigation.md#the-headers-of-the-protocol).
+and does not send its fields again. A visit's write (a form, `<Link method>`, `router.visit()`) gets the address with a `204`
+instead and asks for that page itself: see [the headers of the protocol](navigation.md#the-headers-of-the-protocol).
 
 A guest whom `authenticate()` turns away goes to the route named `auth.login`, or the one `authenticate({ loginRoute })` names.
 For a `GET` visit, the page they wanted is kept in the session, and `this.redirect().intended()` after the sign-in brings them
