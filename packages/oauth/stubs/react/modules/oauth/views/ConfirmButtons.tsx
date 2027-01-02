@@ -12,8 +12,9 @@ export default function ConfirmButtons({ providers }: IslandProps<ShowConfirmBut
   return (
     <div className="stack">
       <p className="muted">{t('confirm.title')}</p>
+      {/* The button of an account removed meanwhile, in another tab, brings this page back: mounted anew, the island loads again. */}
       {providers.map((provider) => (
-        <Form key={provider.name} route="oauth.confirm" params={{ provider: provider.name }}>
+        <Form key={provider.name} route="oauth.confirm" params={{ provider: provider.name }} preserveState={false}>
           <button type="submit" className="button-secondary">
             {t('accounts.confirm_with', { provider: provider.label })}
           </button>

@@ -4,7 +4,9 @@ import type { ShowConnectedAccountsController } from '../controllers/ShowConnect
 
 /**
  * The accounts the person signs in with, and what they can do about them: connect another provider, remove one, and confirm it is them
- * (connecting and removing ask for that). Each action is a form, so it works without JavaScript too. Text and classes only: the look is your app's.
+ * (connecting and removing ask for that). Each action is a form, so it works without JavaScript too.
+ * A form whose answer can change the panel mounts the page anew (`preserveState={false}`): a page that keeps its state keeps its islands
+ * as they were loaded. Text and classes only: the look is your app's.
  */
 export default function ConnectedAccounts({ accounts, providers, confirmed, hasPassword, hasPasskey }: IslandProps<ShowConnectedAccountsController>) {
   const t = useTranslation('oauth');
@@ -27,7 +29,7 @@ export default function ConnectedAccounts({ accounts, providers, confirmed, hasP
             <li key={account.provider}>
               <strong>{account.label}</strong>
               {account.nickname ?? account.email ? ` · ${account.nickname ?? account.email}` : ''} · {t('accounts.connected_since', { date: day(account.createdAt) })}
-              <Form route="oauth.unlink" params={{ provider: account.provider }} confirm={t('accounts.removing', { provider: account.label })}>
+              <Form route="oauth.unlink" params={{ provider: account.provider }} confirm={t('accounts.removing', { provider: account.label })} preserveState={false}>
                 <button type="submit" className="button-secondary">
                   {t('accounts.remove')}
                 </button>
@@ -52,14 +54,14 @@ export default function ConnectedAccounts({ accounts, providers, confirmed, hasP
           <h3>{t('accounts.confirm_title')}</h3>
           <p className="muted">{canConfirm ? t('accounts.confirm_needed') : t('accounts.no_confirmation')}</p>
           {confirming.map((account) => (
-            <Form key={account.provider} route="oauth.confirm" params={{ provider: account.provider }}>
+            <Form key={account.provider} route="oauth.confirm" params={{ provider: account.provider }} preserveState={false}>
               <button type="submit" className="button-secondary">
                 {t('accounts.confirm_with', { provider: account.label })}
               </button>
             </Form>
           ))}
           {hasPassword || hasPasskey ? (
-            // A window opened meanwhile, in another tab, brings this page back, and a kept page would not load its island anew.
+            // A window opened meanwhile, in another tab, brings this page back.
             <Form route="oauth.confirm-password" preserveState={false}>
               <button type="submit" className="button-secondary">
                 {t('accounts.confirm_with_password')}
