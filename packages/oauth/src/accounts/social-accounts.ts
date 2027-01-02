@@ -6,10 +6,11 @@ import {
   claimTransaction,
   CONFIRM_REAUTHENTICATED,
   idOf,
+  refuseInTransaction,
   SIGN_IN_WHILE,
   type Reauthenticator,
 } from '@marmeon/auth/internal';
-import { err, EventDispatcher, inTransaction, ok, type Clock, type Logger, type Result } from '@marmeon/core';
+import { err, EventDispatcher, ok, type Clock, type Logger, type Result } from '@marmeon/core';
 import { guardedLog, withCode } from '@marmeon/core/internal';
 import { Connections } from '@marmeon/database';
 import { OAuthSetupError } from '../config.ts';
@@ -203,12 +204,14 @@ export class SocialAccounts {
    * Signs in with the provider account `social` came from: its owner when it is linked (the account decides, never the address), a user
    * whose address it proves (both addresses verified, no second factor — otherwise `account-exists`), or a new user when registration
    * is open. Needs the result of a flow that began as a sign-in, else throws a `TypeError`. Throws an `OAuthSetupError` (A10) when a
-   * user is to be found or made and the app bound no {@link SocialUserProvider}. The accounts are read under a row lock inside a transaction, but
-   * what your `UserProvider` and `SocialUserProvider` read inside a caller's repeatable-read transaction (MySQL) is the snapshot of that transaction: call it
-   * outside one. On Postgres, inside a repeatable-read or serializable transaction, the locking read of an account throws a serialization error (`40001`) for a row
-   * changed since the snapshot (docs/oauth.md#storing-tokens). See docs/oauth.md#signing-users-in.
+   * user is to be found or made and the app bound no {@link SocialUserProvider}. Throws inside a database transaction, before it does anything
+   * (docs/authentication.md#inside-a-transaction-of-your-own). See docs/oauth.md#signing-users-in.
    */
   async signIn(given: SocialUser): Promise<Result<SocialSignIn, SocialSignInError>> {
+    refuseInTransaction(
+      'SocialAccounts.signIn()',
+      'its check that the account still exists and still has the address holds only after a commit of its own, and a link it stored could stay although the account was gone or had lost the address',
+    );
     const info = verifiedInfo(given);
 
     if (info?.intent !== 'sign-in')
@@ -251,16 +254,12 @@ export class SocialAccounts {
    * An account that belongs to another user is `taken` and never moves; a second account at one provider is `provider-linked`. The link
    * is written under the same claim of the account as a new passkey: a session that ended meanwhile links nothing (`signed-out`). The claim locks the account's row, which protects against an ended session, not against the address changing: an address
    * that becomes unconfirmed after the read under the claim keeps the link. Throws an A5 error when the `UserProvider` refuses the claim for the key the session holds (see docs/errors.md#server-error-codes),
-   * throws when called inside a database transaction (the check after the commit assumes the outermost one). When the check after the commit
+   * throws when called inside a database transaction (docs/authentication.md#inside-a-transaction-of-your-own). When the check after the commit
    * throws, `link()` takes a new link out and throws the check's error. When taking it out fails or finds the link already gone, it throws
    * an `AggregateError` of both, and the link may be on. After a check that answers `false`, such a take-out is logged and its error thrown. See docs/oauth.md#linking-and-unlinking.
    */
   async link(given: SocialUser): Promise<Result<SocialAccountSummary, SocialLinkError>> {
-    if (inTransaction()) {
-      throw new Error(
-        'SocialAccounts.link() must run outside a database transaction: the check after its commit would run before the outer commit, and a rollback of the caller would bring the ended session back.',
-      );
-    }
+    refuseInTransaction('SocialAccounts.link()');
 
     const info = verifiedInfo(given);
 
@@ -435,7 +434,7 @@ export class SocialAccounts {
    * result that did not come from a confirmation flow or was spent already; another user's flow or an unlinked account answers
    * `not-linked`. Every answer, a refusal too, spends the result: the person confirms again. Unlike `link()`, which throws for another
    * user's flow (a programming error there), this answers `not-linked`, since a returning tab or a second sign-in in the browser shows
-   * the same thing in a working app. See docs/oauth.md#opening-the-confirmation-window.
+   * the same thing in a working app. It joins a transaction of yours, and the window outlives a rollback. See docs/oauth.md#opening-the-confirmation-window.
    */
   async confirm(given: SocialUser): Promise<Result<void, SocialConfirmError>> {
     if (verifiedInfo(given)?.intent !== 'confirm')

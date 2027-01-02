@@ -71,6 +71,53 @@ describe.each(drivers)('SocialAccounts.confirm() on %s', (driver) => {
     expect(w.state.events).toEqual([]);
   });
 
+  it('joins a transaction of the app: a rollback undoes the refresh of the account, and the window was opened', async () => {
+    const before = await w.store.find('idp', 'idp-1');
+    const marker = new Error('rolled back');
+
+    w.clock.travel({ minutes: 1 });
+    await expect(
+      connections.transaction(async () => {
+        const result = marked('confirm', { id: 'idp-1', provider: 'idp', nickname: 'renamed' }, '1', ago(1_000));
+
+        expect(await w.accounts.confirm(result)).toEqual({ ok: true, value: undefined });
+        expect((await w.store.find('idp', 'idp-1'))?.nickname, 'inside the transaction').toBe('renamed');
+        throw marker;
+      }),
+    ).rejects.toBe(marker);
+    const after = await w.store.find('idp', 'idp-1');
+
+    expect(after?.nickname).toBe(before?.nickname);
+    expect(after?.lastUsedAt).toEqual(before?.lastUsedAt);
+    expect(w.state.proofs).toHaveLength(1);
+  });
+
+  // MySQL reads the committed row with its locking read, SQLite has one writer.
+  it.runIf(driver === 'pgsql')(
+    'rejects with a serialization error for a link that changed after the snapshot of a repeatable-read transaction, and spends the result',
+    async () => {
+      const result = confirming('idp-1', '1', ago(1_000));
+      const refused = connections.transaction(
+        async () => {
+          await connections.get<any>().selectFrom('social_accounts').select('id').execute(); // fixes the snapshot
+          await connections
+            .infrastructure<any>()
+            .updateTable('social_accounts')
+            .set({ nickname: 'elsewhere' })
+            .where('provider_id', '=', 'idp-1')
+            .execute();
+          await w.accounts.confirm(result);
+        },
+        { isolationLevel: 'repeatable read' },
+      );
+
+      await expect(refused).rejects.toMatchObject({ code: '40001' });
+      expect(w.state.proofs).toEqual([]);
+      await expect(w.accounts.confirm(result)).rejects.toThrow(TypeError);
+      expect(w.state.proofs).toEqual([]);
+    },
+  );
+
   it('answers signed-out for nobody and issues no proof', async () => {
     w.state.signedIn = undefined;
     expect(await w.accounts.confirm(confirming('idp-1', '1', ago(1_000)))).toEqual({ ok: false, error: { kind: 'signed-out' } });
@@ -476,15 +523,24 @@ class Callback extends Controller {
   readonly #auth: Auth;
   readonly #oauth: OAuth;
   readonly #accounts: SocialAccounts;
-  constructor(auth: Auth, oauth: OAuth, accounts: SocialAccounts) {
+  readonly #store: SocialAccountStore;
+  readonly #connections: Connections;
+  constructor(auth: Auth, oauth: OAuth, accounts: SocialAccounts, store: SocialAccountStore, connections: Connections) {
     super();
+    this.#store = store;
+    this.#connections = connections;
     this.#auth = auth;
     this.#oauth = oauth;
     this.#accounts = accounts;
   }
 
   async handle(ctx: HttpContext) {
-    const { provider, query, twice } = (await ctx.input()) as { provider: string; query: string; twice?: boolean };
+    const { provider, query, twice, rollback } = (await ctx.input()) as {
+      provider: string;
+      query: string;
+      twice?: boolean;
+      rollback?: boolean;
+    };
     const userId = (await this.#auth.id()) as number | undefined;
     const result = await this.#oauth.callback(provider, new URLSearchParams(query), userId === undefined ? {} : { userId });
 
@@ -493,6 +549,25 @@ class Callback extends Controller {
       const linked = await this.#accounts.link(result.value.user);
 
       return { callback: 'ok', link: linked.ok ? 'ok' : linked.error.kind };
+    }
+
+    if (rollback === true) {
+      const marker = new Error('rolled back');
+      let inside: { confirm: boolean; lastUsedAt: string | null } | undefined;
+
+      try {
+        await this.#connections.transaction(async () => {
+          const answer = await this.#accounts.confirm(result.value.user);
+          const held = await this.#store.find(provider, 'idp-1');
+
+          inside = { confirm: answer.ok, lastUsedAt: held?.lastUsedAt?.toISOString() ?? null };
+          throw marker;
+        });
+      } catch (error) {
+        if (error !== marker) throw error;
+      }
+
+      return { callback: 'ok', inside };
     }
 
     const confirmed = await this.#accounts.confirm(result.value.user);
@@ -727,7 +802,14 @@ describe.each(drivers)('a confirmation with a provider on a booted app on %s', (
    */
   const confirmAt = async (
     b: Browser,
-    options: { sub?: string; authTime?: number | null; account?: string; callbackIn?: Browser; twice?: boolean } = {},
+    options: {
+      sub?: string;
+      authTime?: number | null;
+      account?: string;
+      callbackIn?: Browser;
+      twice?: boolean;
+      rollback?: boolean;
+    } = {},
   ) => {
     const started = await b.send<{ url?: string; error?: string }>('/start', {
       provider: 'idp',
@@ -757,6 +839,7 @@ describe.each(drivers)('a confirmation with a provider on a booted app on %s', (
       provider: 'idp',
       query,
       ...(options.twice === true ? { twice: true } : {}),
+      ...(options.rollback === true ? { rollback: true } : {}),
     });
 
     return { answer, query, token };
@@ -907,6 +990,22 @@ describe.each(drivers)('a confirmation with a provider on a booted app on %s', (
 
     expect((await confirmAt(b, { authTime: 0 })).answer).toMatchObject({ confirm: 'ok', confirmed: true });
     expect((await confirmAt(b, { authTime: 0 })).answer).toMatchObject({ callback: 'ok', confirm: 'expired' });
+  });
+
+  it('keeps the window open when the transaction of the app around confirm() rolls back, and undoes the refresh of the account', async () => {
+    await add(1, { idp: 'idp-1' });
+    const b = await signedIn(1);
+    const before = await store.find('idp', 'idp-1');
+
+    clock.travel({ minutes: 1 });
+    const { answer } = await confirmAt(b, { authTime: 0, rollback: true });
+
+    expect(answer).toEqual({ callback: 'ok', inside: { confirm: true, lastUsedAt: new Date(clock.now()).toISOString() } });
+    expect(await confirmed(b)).toBe(true);
+    const after = await store.find('idp', 'idp-1');
+
+    expect(after?.lastUsedAt).toEqual(before?.lastUsedAt);
+    expect(after?.nickname).toBe(before?.nickname);
   });
 
   it('the same SocialUser cannot open the window twice', async () => {

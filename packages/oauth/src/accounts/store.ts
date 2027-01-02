@@ -540,7 +540,7 @@ export class SocialAccountStore {
  * Deletes the row `id` of `userId` at `provider` and nothing else, whatever it is worth as a way in: for taking out a link that was just written and
  * must not stay (the session that wrote it ended). Unlike `SocialAccountStore.remove()` it looks for no other way in. Resolves with
  * whether a row went (`false`: there is none of that id for that user at that provider). It locks the row through the user's index entry of the provider, in the order of `remove()`. Throws an `OAuthSetupError` (A10), deleting nothing, when the row is not `userId`'s because the id is
- * not in the form the column stores it and the database still matches it to the user's rows (docs/oauth.md#storing-tokens). `check` is the store's table check, passed before the first statement. Not part of the store's API; `SocialAccounts.link()` is its only caller.
+ * not in the form the column stores it and the database still matches it to the user's rows (docs/oauth.md#storing-tokens). `check` is the store's table check, passed before the first statement. Not part of the store's API; its callers are `SocialAccounts.link()` and the sign-in that links by address (the account is gone or lost the address).
  */
 export async function removeLinkById(
   connections: Connections,
