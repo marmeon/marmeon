@@ -1310,23 +1310,24 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-async function mount(initial: PageObject, layout?: Layout) {
+/** With `strict`, the whole app is in StrictMode: React then runs the effects of what mounts later twice too. */
+async function mount(initial: PageObject, layout?: Layout, strict?: true) {
   const Component = await resolve(initial.component);
 
-  root = createRoot(container);
-  await act(async () =>
-    root.render(
-      <MarmeonApp
-        features={HISTORY}
-        initialPage={initial}
-        initialComponent={Component}
-        resolve={resolve}
-        routes={routes}
-        confirm={ConfirmDialog}
-        {...(layout ? { layout: () => layout } : {})}
-      />,
-    ),
+  const app = (
+    <MarmeonApp
+      features={HISTORY}
+      initialPage={initial}
+      initialComponent={Component}
+      resolve={resolve}
+      routes={routes}
+      confirm={ConfirmDialog}
+      {...(layout ? { layout: () => layout } : {})}
+    />
   );
+
+  root = createRoot(container);
+  await act(async () => root.render(strict ? <StrictMode>{app}</StrictMode> : app));
 }
 
 const $ = (id: string) => container.querySelector(`[data-testid="${id}"]`)! as HTMLElement;
@@ -3032,6 +3033,16 @@ describe('a <Form> before its first save', () => {
     expectClean();
   });
 
+  it('keeps the option from before the save unsaved after reset() while state still shows it', async () => {
+    await open('rendered-select');
+    await edit('field', 'c');
+    await save('rendered-select');
+    await edit('field', 'b');
+    await click('reset');
+    expect(value('field')).toBe('b');
+    expectUnsaved();
+  });
+
   it('with resetOnSuccess, is clean while state still shows what was sent, and the next edit is unsaved', async () => {
     await open('text', { resets: true });
     await edit('field', 'a');
@@ -3383,6 +3394,15 @@ describe('a <Form> before its first save', () => {
     expectClean();
   });
 
+  it('is clean when a choice restored by Back in StrictMode is taken back', async () => {
+    await mount(page('Kinds', { kind: 'uncontrolled-select', remember: true }), undefined, true);
+    await edit('field', 'b');
+    await leaveAndReturn();
+    expect(value('field')).toBe('b');
+    await edit('field', 'a');
+    expectClean();
+  });
+
   it('starts a select that Back did not change over when its options change', async () => {
     await open('uncontrolled-replaced', { remember: true, version: '1' });
     await edit('note', 'm');
@@ -3475,6 +3495,21 @@ describe('a <Form> before its first save', () => {
     await click('reset');
     await measureAgain();
     expectClean();
+  });
+
+  it('keeps a deselected option unsaved after reset() when its multiple select was mounted anew', async () => {
+    stubSelectEntries();
+
+    try {
+      await open('controlled-multiple');
+      await choose(1, false);
+      await click('remount');
+      await click('reset');
+      await measureAgain();
+      expectUnsaved();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('keeps an edit unsaved after reset() when its field was mounted anew and still shows it', async () => {

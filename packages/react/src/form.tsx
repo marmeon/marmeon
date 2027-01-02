@@ -469,13 +469,17 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
     const restored = Array.from(form.elements)
       .filter((control) => control.matches('select') && kept.names.includes((control as HTMLSelectElement).name))
       .map((select) => {
+        // Edited before this effect ran again (StrictMode, `<Activity>`): it stays edited.
+        const edited = touched.current.has(select);
+
         touch(select);
 
-        return [select, JSON.stringify(shownOf(select))] as const;
+        return [select, JSON.stringify(shownOf(select)), edited] as const;
       });
 
     restoreFormEntries(form, kept.entries, kept.names);
-    for (const [select, shown] of restored) if (JSON.stringify(shownOf(select)) === shown) touched.current.delete(select);
+    for (const [select, shown, edited] of restored)
+      if (!edited && JSON.stringify(shownOf(select)) === shown) touched.current.delete(select);
     setErrors(errorRecord(Object.entries(kept.errors)));
     measure();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once, when the form mounts in its entry: `remember` and `measure` are read then, not followed
@@ -571,8 +575,8 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
 
     savedPlaces.current = places;
     for (const control of touched.current.keys()) if (!edited.current.has(control)) touched.current.delete(control);
-    // Reset after the success: what the selects show now is where they start.
-    if (!sent) retakeSelects();
+    // What the selects show once the request is over is where they start from now.
+    retakeSelects();
 
     saved.current = undefined;
     baseline.current = sent && [
@@ -594,7 +598,7 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
 
   // An edit is over if the control shows something else now, by the reset or by the app resetting its state, or a `<select>`
   // shows its start. Text the state puts back is still unsaved. A control that is gone and showed less than it started with
-  // cannot change any more.
+  // cannot change any more, unless it is a `<select>`: its element mounted anew may still show the edit.
   useLayoutEffect(() => {
     const before = resetFrom.current;
 
@@ -607,7 +611,7 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
       if (
         now !== before.get(control) ||
         now === JSON.stringify(recordedStart(selects.current.get(control), control)) ||
-        (!control.isConnected && shown.length < (start?.length ?? 0))
+        (!control.isConnected && !control.matches('select') && shown.length < (start?.length ?? 0))
       )
         touched.current.delete(control);
     }
