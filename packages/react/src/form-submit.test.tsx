@@ -1046,8 +1046,9 @@ function Picked() {
 }
 
 /**
- * Remembered rows (the box of `locked` is always disabled), named by position and keyed by their id, which each sends in a hidden field (`ids`: in a visible one, in
- * none, in one outside the form element, or in one that only a saved row, with an id, has).
+ * Remembered rows, named by position and keyed by their id, which each sends in a hidden field (`ids`: in a visible one, in
+ * none, in one outside the form element, or in one that only a saved row, with an id, has). The box of `locked` is always
+ * disabled, and so is the button of whichever row is the first.
  */
 function KeptRows({
   rows,
@@ -1083,6 +1084,7 @@ function KeptRows({
           <input type="checkbox" name={`rows[${index}][done]`} disabled={id === 'locked'} data-testid={`row-${id}`} />
           <input name={`rows[${index}][links][0][url]`} defaultValue="" data-testid={`url-${id}`} />
           <Word id={id} name={`rows[${index}][word]`} />
+          <button type="button" disabled={index === 0} />
         </p>
       ))}
       <EntryProbe />

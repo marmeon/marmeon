@@ -521,7 +521,7 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
 
     return { controls, card };
   }, []);
-  // The fields the last write found enabled: the elements, as a page can move a row to another name.
+  // The unsaved fields the last write found enabled: the elements, as a page can move a row to another name.
   const written = useRef<readonly Element[]>([]);
   const keep = useCallback(
     (nextErrors: Partial<Record<string, string>>) => {
@@ -545,11 +545,12 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
         const enabled = controls.filter((control) => !control.matches(':disabled'));
         const names = [...new Set(enabled.map((control) => control.name).filter((name) => name && allowed(name)))];
 
-        written.current = enabled;
-        const unchanged = !unsavedNames(form).some(allowed);
+        const unsaved = unsavedNames(form).filter(allowed);
+
+        written.current = enabled.filter((control) => unsaved.includes(control.name));
 
         // Nothing typed and nothing to show: nothing to keep.
-        return unchanged && Object.keys(nextErrors).length === 0
+        return unsaved.length === 0 && Object.keys(nextErrors).length === 0
           ? undefined
           : ({
               entries,
