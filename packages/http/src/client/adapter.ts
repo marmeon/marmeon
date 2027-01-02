@@ -135,8 +135,10 @@ export {
   restoreFormEntries,
   sameEntries,
   sensitiveControl,
+  submitForm,
   submitHeaders,
 } from './forms.ts';
+export type { SubmitAnswer } from './forms.ts';
 export { defaultTitle, TitleRegistry } from './title.ts';
 export { Region, regionInitial } from './region.ts';
 export { RegionOwner } from './owner.ts';

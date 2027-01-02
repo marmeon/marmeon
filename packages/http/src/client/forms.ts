@@ -1,6 +1,8 @@
 import { buildFields, fieldSegments } from '@marmeon/router/url';
 import { FORM_NAME_FIELD, formNameOf } from '../form-name.ts';
 import { SUBMIT_HEADER, type PageObject } from '../protocol.ts';
+import type { IgnoredGuard } from './features/guard.ts';
+import type { VisitOptions } from './navigation.ts';
 
 export { FORM_NAME_FIELD };
 
@@ -122,6 +124,50 @@ export function conflictOf(page: PageObject): { readonly message: string; readon
   if (typeof message !== 'string') return undefined;
 
   return { message, current: Object.hasOwn(conflict, 'current') ? (conflict as { current: unknown }).current : undefined };
+}
+
+/**
+ * What the answer to a submitted form means. `errors` is what the form shows now: the first message per field, none unless `invalid`.
+ *
+ * @internal The framework's.
+ */
+export type SubmitAnswer =
+  | { readonly kind: 'invalid' | 'saved'; readonly errors: Record<string, string> }
+  | {
+      readonly kind: 'conflict';
+      readonly errors: Record<string, string>;
+      readonly conflict: { readonly message: string; readonly current: unknown };
+    };
+
+/**
+ * Sends a form as a visit, with a submit id of its own (see {@link submitHeaders}), and says what the answer means. Its own `guard`
+ * is not asked, and neither are those of `options.ignoreGuards`; the rest still ask. The order is fixed: a page with errors is
+ * `invalid`, also beside a conflict; a conflict is never `saved`. Undefined when the visit ended on no page (cancelled, stopped by
+ * a guard or a `confirm`, a 5xx or an answer that is no page, or the browser took over): nothing is known, the form stays as it is.
+ * An error page below 500 is a page: without errors or a conflict it counts as `saved`.
+ *
+ * @internal The framework's.
+ */
+export async function submitForm(
+  visit: (url: string, options: VisitOptions) => Promise<PageObject | undefined>,
+  url: string,
+  options: VisitOptions,
+  guard: IgnoredGuard,
+): Promise<SubmitAnswer | undefined> {
+  const { ignoreGuards } = options;
+  const page = await visit(url, {
+    ...options,
+    headers: submitHeaders(options.headers),
+    ignoreGuards: ignoreGuards === true ? true : [...(ignoreGuards ?? []), guard],
+  });
+
+  if (!page) return undefined;
+  const errors = firstErrors(page);
+
+  if (Object.keys(errors).length > 0) return { kind: 'invalid', errors };
+  const conflict = conflictOf(page);
+
+  return conflict ? { kind: 'conflict', errors, conflict } : { kind: 'saved', errors };
 }
 
 /**

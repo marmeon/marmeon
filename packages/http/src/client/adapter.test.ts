@@ -24,6 +24,7 @@ import {
   REGION_HEADER,
   REGION_STATUS_HEADER,
   RELOAD_HEADER,
+  SUBMIT_HEADER,
   VALIDATE_HEADER,
   VALIDATED_HEADER,
   type PageObject,
@@ -33,6 +34,10 @@ import {
   actions,
   firstErrors,
   FORM_NAME_FIELD,
+  formEntries,
+  formObject,
+  sameEntries,
+  submitForm,
   guard,
   oldInput,
   oldValue,
@@ -1096,6 +1101,96 @@ describe('a UI adapter on the client core alone (no UI framework)', () => {
     await vi.waitFor(() => expect(document.getElementById('email-error')!.textContent).toBe(''));
     expect(sent.map((request) => request.fields)).toEqual(['email', 'email']);
     expect(sent.some((request) => request.body.includes('hunter2'))).toBe(false);
+    stop();
+  });
+
+  it('submits a plain form: invalid before conflict, a new baseline only on saved, past its own guard only', async () => {
+    const sent: { body: unknown; headers: Record<string, string> }[] = [];
+    let props: Record<string, unknown> = {};
+
+    window.fetch = (async (_input: string, init: RequestInit = {}) => {
+      sent.push({ body: JSON.parse(String(init.body)), headers: init.headers as Record<string, string> });
+
+      return respond(page('users/Show', '/users/1/edit', props));
+    }) as typeof fetch;
+    window.history.replaceState(null, '', '/users/1/edit');
+    serverRenderedDocument(page('users/Show', '/users/1/edit', {}));
+    const root = await rootElement('app');
+    const asked: string[] = [];
+    const navigator = new Navigator({
+      features: [historyFallback],
+      initialPage: readInitialPage(),
+      render: async (next) => void (root.textContent = next.component),
+      confirm: (request) => (asked.push(request.message), false),
+    });
+    const stop = navigator.start();
+
+    document.body.insertAdjacentHTML('beforeend', '<form><input name="title" value="Draft"><small></small></form>');
+    const form = document.querySelector('form')!;
+    const input = form.querySelector('input')!;
+    const message = form.querySelector('small')!;
+    let baseline = formEntries(form);
+    const dirty = () => !sameEntries(baseline, formEntries(form));
+    const own = { message: 'Own unsaved changes.', active: dirty };
+    let otherDirty = false;
+    const other = { message: 'Other unsaved changes.', active: () => otherDirty };
+    const lifts = [navigator.use(guard).add(own), navigator.use(guard).add(other)];
+
+    // The adapter's form: it shows the errors and takes a new baseline only on `saved`.
+    const submit = async (options: { headers?: Record<string, string>; ignoreGuards?: true | (typeof other)[] } = {}) => {
+      const entries = formEntries(form);
+      const answer = await submitForm(
+        (url, visit) => navigator.visit(url, visit),
+        '/users/1',
+        { method: 'put', data: formObject(entries), ...options },
+        own,
+      );
+
+      if (answer) message.textContent = answer.errors.title ?? '';
+      if (answer?.kind === 'saved') baseline = entries;
+
+      return answer;
+    };
+    const conflict = { message: 'Edited by Ada.', current: { title: 'Theirs' } };
+
+    input.value = 'Mine';
+    props = { errors: { title: ['Taken.'] }, _conflict: conflict };
+    expect(await submit({ headers: { 'x-app': 'yes' } })).toMatchObject({ kind: 'invalid' });
+    expect(message.textContent).toBe('Taken.');
+    expect(dirty()).toBe(true);
+    expect(asked).toEqual([]); // its own guard held and was not asked
+
+    props = { _conflict: conflict };
+    expect(await submit()).toEqual({ kind: 'conflict', errors: {}, conflict });
+    expect(message.textContent).toBe('');
+    expect(dirty()).toBe(true);
+
+    // Another guard is asked: Stay — nothing sent, nothing known.
+    otherDirty = true;
+    expect(await submit()).toBeUndefined();
+    expect(asked).toEqual(['Other unsaved changes.']);
+    expect(sent).toHaveLength(2);
+
+    // The caller's list stays, with the form's own guard beside it; `true` asks nobody.
+    props = { _conflict: { message: 5 } };
+    expect(await submit({ ignoreGuards: [other] })).toEqual({ kind: 'saved', errors: {} });
+    expect(dirty()).toBe(false);
+    input.value = 'Again';
+    expect(await submit({ ignoreGuards: true })).toEqual({ kind: 'saved', errors: {} });
+    expect(asked).toEqual(['Other unsaved changes.']);
+    expect(sent.map((request) => request.body)).toEqual([
+      { title: 'Mine' },
+      { title: 'Mine' },
+      { title: 'Mine' },
+      { title: 'Again' },
+    ]);
+
+    const ids = sent.map((request) => request.headers[SUBMIT_HEADER]);
+
+    expect(ids.every((id) => /^[\w-]{36}$/.test(id ?? ''))).toBe(true);
+    expect(new Set(ids).size).toBe(4);
+    expect(sent[0]!.headers['x-app']).toBe('yes');
+    lifts.forEach((lift) => lift());
     stop();
   });
 
