@@ -301,6 +301,21 @@ describe.each(drivers)('groups and what is computed from many rows, on %s', (dri
         .select((_: any, fn: any) => ({ k: fn.count() }))
         .asValue();
 
+    /** As `below`, of every note from that number on, beside a left join that adds no row. */
+    const outerJoined = (id: unknown) =>
+      notes('y')
+        .leftJoin(
+          {
+            q: notes('z')
+              .where(({ z }: any) => z.m.gte(2))
+              .select(({ z }: any) => ({ n: z.n }))
+              .distinct(),
+          },
+          ({ y, q }: any) => and(q.n.eq(y.parent_id), y.parent_id.eq(3)),
+        )
+        .where(({ y }: any) => and(y.parent_id.gte(1), y.parent_id.gte(id)))
+        .select(({ y }: any) => ({ v: y.u }));
+
     /** The numbers of the groups of teams that meet the condition. */
     async function teams(having: (o: any) => unknown): Promise<number[]> {
       const rows = await random
@@ -374,6 +389,12 @@ describe.each(drivers)('groups and what is computed from many rows, on %s', (dri
               .select(({ w }: any) => ({ id: w.id })),
           ),
         [1, 2, 4],
+      ],
+      ['a list with an outer join', (o) => exists(alike(outerJoined(o.id))), [1, 2, 3, 4]],
+      [
+        'a list that reads an outer join in from()',
+        (o) => exists(alike(random.from({ d: outerJoined(o.id) }).select(({ d }: any) => ({ v: d.v })))),
+        [1, 2, 3, 4],
       ],
     ])('finds the groups by %s', async (_, having, expected) => {
       expect(await teams(having)).toEqual(expected);
@@ -486,6 +507,39 @@ describe.each(drivers)('groups and what is computed from many rows, on %s', (dri
           expect.objectContaining({ table: 'x', type: 'ref', key: 'random_notes_u' }),
           expect.objectContaining({ table: 'y', type: 'ref', key: 'random_notes_n' }),
         ]);
+      });
+
+      it('leaves no second comparison bare, where a query with a name that the list reads first took it', async () => {
+        const named = random.cte('q', (d: any) =>
+          d
+            .from({ z: 'random_notes' })
+            .where(({ z }: any) => z.m.eq(1))
+            .select(({ z }: any) => ({ id: z.id })),
+        );
+        const grouped = random
+          .from({ o: 'random_teams' })
+          .groupBy(({ o }: any) => [o.id, o.n])
+          .having(({ o }: any) =>
+            exists(
+              alike(
+                named
+                  .from({ y: 'random_notes' })
+                  .innerJoin({ q: 'q' }, ({ y, q }: any) => q.id.eq(y.id))
+                  .where(({ y }: any) => and(y.n.eq(1), y.parent_id.eq(o.id)))
+                  .select(({ y }: any) => ({ v: y.u })),
+              ),
+            ),
+          )
+          .select(({ o }: any) => ({ id: o.id }));
+
+        await random
+          .from({ a: 'random_teams' })
+          .leftJoin({ s: grouped }, ({ a, s }: any) => s.id.eq(a.id))
+          .select(({ s }: any) => ({ s: s.id }))
+          .rows();
+
+        expect(sent.sql).toContain('where `z`.`m` = ?');
+        expect(sent.sql).toContain('if(rand() < 0, null, `y`.`n` = ?)');
       });
 
       it('leaves no second comparison bare, where one before the list is', async () => {
