@@ -61,7 +61,7 @@ export const RECOVERY_CODE_COLUMNS = [
   'updated_at',
 ] as const satisfies readonly (keyof RecoveryCodeTable)[];
 
-/** The class of the advisory locks under which recovery codes are replaced on Postgres ("RCOV" in ASCII), in the two-`int4` form. */
+/** The class of the advisory locks under which recovery codes are replaced, and spent in a transaction of the store's own, on Postgres ("RCOV" in ASCII), in the two-`int4` form. */
 const REPLACE_LOCK_CLASS = 0x52434f56;
 
 /**
@@ -372,16 +372,35 @@ export class TwoFactorStore extends TwoFactorState {
    * @internal Spends a recovery code by its hash: how many are left, or `undefined` when it is unknown or already spent. One conditional
    * `UPDATE`: a code works once, even in parallel.
    *
+   * Outside a transaction of the app, spend and count share one transaction on every driver, and a count that fails leaves the code unspent;
+   * on Postgres that transaction takes the lock of `#replaceCodes()` first. Inside a transaction of the app, the caller's rollback decides.
+   *
    * MySQL: the account's codes are locked first, in the order of `deleteRecoveryCodes()`, so every wait for a code's row comes before the spend, and a spend and
    * a delete of the account's codes queue instead of deadlocking. The codes left are then read by id, because a locking count by `user_id` can
    * scan the table and lock other accounts' codes. A wrong code locks the account's codes too. Outside a transaction of the app, a deadlock
-   * runs the spend again (three attempts in all); a lock wait timeout, or another failure of the count, leaves the code unspent.
+   * runs the spend again (three attempts in all), and a lock wait timeout leaves the code unspent.
    */
   async consumeRecoveryCode(userId: AuthUserId, codeHash: string): Promise<number | undefined> {
     const db = await this.#db();
 
-    if (!onMysql(this.#connections))
-      return (await this.#spend(db, userId, codeHash)) ? this.remainingRecoveryCodes(userId) : undefined;
+    if (!onMysql(this.#connections)) {
+      const spendAndCount = async () =>
+        (await this.#spend(db, userId, codeHash)) ? this.remainingRecoveryCodes(userId) : undefined;
+
+      // No lock in a transaction of the app, which may hold a code's row already.
+      if (this.#connections.inTransaction()) return spendAndCount();
+
+      // Explicit: the database's default level may be stricter, and a parallel spend would then fail instead of being refused.
+      return this.#connections.transaction(
+        async () => {
+          // Before the spend: the count then sees a parallel spend, and no row is held while waiting.
+          await this.#lockCodes(db, userId);
+
+          return spendAndCount();
+        },
+        { isolationLevel: 'read committed' },
+      );
+    }
 
     const spendAndCount = async () => {
       // `id` only: with `used_at` the read is no longer covered by the index, and the server can scan the table.
@@ -520,11 +539,8 @@ export class TwoFactorStore extends TwoFactorState {
    * account that had none are not seen.
    */
   async #replaceCodes(db: Connection<Tables>, userId: AuthUserId, codeHashes: readonly string[]): Promise<void> {
-    // Before the delete, so that its snapshot is taken after the wait. Accounts whose hashes collide only wait for each other.
-    if (this.#connections.options().driver === 'pgsql')
-      await sql`select pg_catalog.pg_advisory_xact_lock(${REPLACE_LOCK_CLASS}, pg_catalog.hashtext(${this.#recoveryCodes} || pg_catalog.chr(1) || ${String(userId)}))`.execute(
-        db,
-      );
+    // Before the delete, so that its snapshot is taken after the wait.
+    await this.#lockCodes(db, userId);
     await deleteRecoveryCodes(this.#connections, this.#recoveryCodes, userId, 'The two-factor store');
     if (codeHashes.length === 0) return;
     const now = this.#now();
@@ -538,6 +554,15 @@ export class TwoFactorStore extends TwoFactorState {
     // the insert would not do: an account without codes has no row to wait on.
     if (onMysql(this.#connections))
       await deleteRecoveryCodes(this.#connections, this.#recoveryCodes, userId, 'The two-factor store', codeHashes);
+  }
+
+  /** Postgres: holds the account's recovery codes against other holders until the transaction ends. Accounts whose hashes collide only wait for each other. */
+  async #lockCodes(db: Connection<Tables>, userId: AuthUserId): Promise<void> {
+    if (this.#connections.options().driver !== 'pgsql') return;
+
+    await sql`select pg_catalog.pg_advisory_xact_lock(${REPLACE_LOCK_CLASS}, pg_catalog.hashtext(${this.#recoveryCodes} || pg_catalog.chr(1) || ${String(userId)}))`.execute(
+      db,
+    );
   }
 
   /** A transaction; on MySQL a store's own at read committed, which locks no gaps (the recovery codes are deleted by id after a locking read by `user_id`, and inserted) and runs again after a deadlock. */
