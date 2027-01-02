@@ -2267,6 +2267,17 @@ describe('a page that moves the rows of a saved <Form>', () => {
     expectUnsaved();
   });
 
+  it('is clean when the choice of a select in a new row is taken back to the option marked as its default', async () => {
+    await save([{ id: 'a', text: 'x' }], 'select');
+    await poll([{ id: 'c', text: 'x' }]);
+    // The test DOM leaves out the attribute a browser shows for `defaultValue`.
+    $('row-c').querySelector('option[value="x"]')!.setAttribute('selected', '');
+    await change('row-c', 'y');
+    expectUnsaved();
+    await change('row-c', 'x');
+    expectClean();
+  });
+
   it('keeps an edit of a new row unsaved once the row has moved, also when edited again where it stands', async () => {
     await save(XY, 'tags');
     await poll([
