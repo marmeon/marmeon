@@ -62,6 +62,7 @@ describe('@marmeon/react in the browser', () => {
       id === 'http/src/live-protocol.ts' ||
       id === 'http/src/tab-sync-protocol.ts' ||
       id === 'router/src/url.ts' ||
+      id === 'router/src/form-data.ts' ||
       id === 'router/src/pattern.ts';
 
     expect(modules.filter((id) => !allowed(id))).toEqual([]);
@@ -87,6 +88,7 @@ describe('@marmeon/react in the browser', () => {
       id === 'http/src/live-protocol.ts' ||
       id === 'http/src/tab-sync-protocol.ts' ||
       id === 'router/src/url.ts' ||
+      id === 'router/src/form-data.ts' ||
       id === 'router/src/pattern.ts';
 
     expect(testing.modules.filter((id) => !allowed(id))).toEqual([]);

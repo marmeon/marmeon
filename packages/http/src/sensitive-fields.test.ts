@@ -31,6 +31,10 @@ describe('isSensitiveField', () => {
     },
   );
 
+  it.each(['links[0][url]', 'user[zip_code]', 'a[api][key]'])('%s, a well-formed name, is not', (field) => {
+    expect(isSensitiveField(field)).toBe(false);
+  });
+
   it('tells a camel-case boundary by its capital: only a lower-case letter before it counts', () => {
     expect(isSensitiveField('xOtp')).toBe(true);
     expect(isSensitiveField('xTotp')).toBe(true);

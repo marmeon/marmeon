@@ -54,9 +54,12 @@ export class ImportNotesController extends Controller {
 
 It reads JSON objects, `application/x-www-form-urlencoded` and `multipart/form-data` alike. Form fields nest by brackets, as in
 `notes[0][title]`, `tags[]` and `user[name]`. An object whose keys are exactly `0` to `n-1` becomes a list, and a later field of the
-same name wins. A form field nested deeper than 20 brackets is answered with `400`. A key named `__proto__` is dropped at any
-depth, in JSON bodies as in form fields. A JSON body nested deeper than 256 levels is answered with `400`. Bodies of other types,
-such as `text/plain`, give `{}`.
+same name wins. The input itself is always an object, also when its fields are named `0` and `1`. A key named `__proto__` is
+dropped at any depth, in JSON bodies as in form fields. Bodies of other types, such as `text/plain`, give `{}`.
+
+In a form body, a field nested deeper than 20 brackets is answered with `400`. A JSON body may be 256 levels deep, the input
+itself included, and a deeper one is answered with `400`. A [`<Form>`](forms.md) without a file field sends JSON when JavaScript
+runs, so the JSON limit applies to it.
 
 The input is the body and only the body. The query string never goes into it, so no link can fill in a field of a form. A `GET`
 or `HEAD` request has the input `{}`. The parsed body is kept, so call `ctx.input()` as often as you like, but do not read
