@@ -305,8 +305,12 @@ describe.each(drivers)('SocialAccounts link and unlink on %s', (driver) => {
 
     it('refuses to run inside a database transaction and writes nothing', async () => {
       w.signInAs(await w.add({ id: 1 }));
-      await expect(connections.transaction(() => w.accounts.link(link('gh-1')))).rejects.toThrow(
-        /SocialAccounts\.link\(\) must run outside a database transaction/,
+      // Caught inside, so that the transaction commits: a rollback would hide anything written before the refusal.
+      const error = await connections.transaction(() => w.accounts.link(link('gh-1')).catch((thrown: unknown) => thrown));
+
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toMatch(
+        /^SocialAccounts\.link\(\) must run outside a database transaction: its check that the session still stands .*docs\/authentication\.md#inside-a-transaction-of-your-own\.$/,
       );
       expect(await providersOf(1)).toEqual([]);
       expect(w.state.events).toEqual([]);

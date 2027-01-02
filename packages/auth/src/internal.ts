@@ -25,7 +25,7 @@ export { ACCOUNT_STILL_CLAIMED, CLAIM_ACCOUNT } from './auth.ts';
 /** `signIn()` while a check holds: `await auth[SIGN_IN_WHILE](user, stillHolds)` asks before the session is signed in and again before the sign-in stands; `false` leaves no trace of one. */
 export { SIGN_IN_WHILE } from './auth.ts';
 export { claimRefused } from './account-sessions.ts';
-export { claimTransaction } from './mysql.ts';
+export { claimTransaction, refuseInTransaction } from './mysql.ts';
 export { AUTH_STUBS } from './stub-files.ts';
 export { isTokenGuard } from './define-guard.ts';
 export { tokenOfGuard } from './tokens.ts';

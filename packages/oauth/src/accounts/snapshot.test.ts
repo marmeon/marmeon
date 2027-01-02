@@ -84,4 +84,22 @@ describe.runIf(MYSQL_URL !== undefined)('reads that decide, inside a repeatable-
     });
     expect(w.state.proofs).toEqual([]);
   });
+
+  it('signIn() stores no link for an address that lost its verification after the snapshot', async () => {
+    const visitor = world(connections);
+
+    await visitor.add({ id: 2, email: 'ada@example.com' });
+    visitor.state.confirmedInDatabase = true;
+    const answer = await inSnapshot(async () => {
+      await other().updateTable('users').set({ email_verified: false }).where('id', '=', 2).execute();
+
+      return visitor.accounts.signIn(marked('sign-in')).catch((error: unknown) => error);
+    });
+
+    expect(
+      await connections.get<any>().selectFrom('social_accounts').select('user_id').where('user_id', '=', 2).execute(),
+    ).toEqual([]);
+    expect(answer).toBeInstanceOf(Error);
+    expect((answer as Error).message).toMatch(/^SocialAccounts\.signIn\(\) must run outside a database transaction/);
+  });
 });

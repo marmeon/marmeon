@@ -157,7 +157,7 @@ export function world(connections: Connections, options: WorldOptions = {}) {
     beforeClaim: undefined as (() => Promise<void>) | undefined,
     /** Runs once, at the first `emailConfirmed` of a link: after the checks of the request, before its transaction. */
     afterFirstCheck: undefined as (() => Promise<void>) | undefined,
-    /** Reads whether the address is confirmed from `users.email_verified` (inside the transaction of the link, a read of the snapshot of a repeatable-read one) instead of the list of users. */
+    /** Reads whether the address is confirmed from `users.email_verified` (inside the transaction of the link, a read of the snapshot of a repeatable-read one) instead of the list of users; `findByEmail` answers `emailVerified` from that column too, read the same way. */
     confirmedInDatabase: false,
     /** What the claim answers; `false` is a session that ended. */
     claim: true,
@@ -237,7 +237,13 @@ export function world(connections: Connections, options: WorldOptions = {}) {
   const socialUsers: SocialUserProvider<TestUser> = {
     findByEmail: async (email) => {
       const found = [...users.values()].find((user) => user.email === email);
-      const truth = found === undefined ? undefined : { user: found, emailVerified: found.emailVerified };
+      let truth = found === undefined ? undefined : { user: found, emailVerified: found.emailVerified };
+
+      if (truth !== undefined && state.confirmedInDatabase) {
+        const row = await db().selectFrom('users').select('email_verified').where('id', '=', truth.user.id).executeTakeFirst();
+
+        truth = { ...truth, emailVerified: row !== undefined && Boolean(row.email_verified) };
+      }
 
       state.lookups += 1;
       state.lookupInTransaction.push(inTransaction());

@@ -1,5 +1,6 @@
 import { Registered, type AuthUserId } from '@marmeon/auth';
-import type { Connections } from '@marmeon/database';
+import { ConsoleLogger } from '@marmeon/core';
+import { Connections } from '@marmeon/database';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { drivers, migratedConnections } from '../__fixtures__/databases.ts';
 import { OAuthSetupError } from '../config.ts';
@@ -435,6 +436,91 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
     expect(w.state.pending).toBeUndefined();
     expect(w.state.signedIn).toBeUndefined();
     expect(w.state.signIns).toEqual([]);
+  });
+
+  // Postgres with the shipped foreign key: the insert of the link blocks a delete, but not an update of `email_verified`.
+  it.runIf(driver === 'pgsql')(
+    'stores no link when the address loses its verification before the commit of the app transaction around signIn()',
+    async () => {
+      await w.add({ id: 1, email: 'ada@example.com' });
+      w.state.confirmedInDatabase = true;
+      const verified = async () =>
+        (await connections.get<any>().selectFrom('users').select('email_verified').where('id', '=', 1).executeTakeFirstOrThrow())
+          .email_verified;
+      const answer = await connections.transaction(
+        async () => {
+          const kept = await w.accounts.signIn(marked('sign-in')).catch((error: unknown) => error);
+
+          // The infrastructure connection never joins the transaction: this commits at once.
+          await connections
+            .infrastructure<any>()
+            .updateTable('users')
+            .set({ email_verified: false })
+            .where('id', '=', 1)
+            .execute();
+
+          return kept;
+        },
+        { isolationLevel: 'read committed' },
+      );
+
+      expect(await verified()).toBe(false);
+      expect(await accountsOf(1)).toEqual([]);
+      expect(answer).toBeInstanceOf(Error);
+      expect((answer as Error).message).toMatch(/^SocialAccounts\.signIn\(\) must run outside a database transaction/);
+      expect(w.state.events).toEqual([]);
+      expect(w.state.signedIn).toBeUndefined();
+    },
+  );
+
+  const REFUSED = /^SocialAccounts\.signIn\(\) must run outside a database transaction: its check that the account still exists/;
+
+  it.each([
+    { rule: 'a linked account', linked: true, exists: true },
+    { rule: 'an existing address', linked: false, exists: true },
+    { rule: 'a new user', linked: false, exists: false },
+  ])(
+    'refuses to run inside a transaction, before it does anything, and the same result works outside: $rule',
+    async ({ linked, exists }) => {
+      if (exists) await w.add({ id: 1, email: 'ada@example.com' });
+      if (linked) await w.store.create(1 as AuthUserId, marked('sign-in', { nickname: 'before' }));
+      const links = () => connections.get<any>().selectFrom('social_accounts').selectAll().execute();
+      const before = await links();
+      const social = marked('sign-in');
+
+      w.clock.travel({ minutes: 1 });
+      // Caught inside, so that the transaction commits: a rollback would hide anything written before the refusal.
+      const error = await connections.transaction(() => w.accounts.signIn(social).catch((thrown: unknown) => thrown));
+
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toMatch(REFUSED);
+      expect(w.state.lookups).toBe(0);
+      expect(w.state.createCalls).toBe(0);
+      expect(w.state.signIns).toEqual([]);
+      expect(w.state.events).toEqual([]);
+      expect(await links()).toEqual(before);
+
+      expect(await w.accounts.signIn(social)).toMatchObject({ ok: true, value: { kind: 'signed-in' } });
+    },
+  );
+
+  it('refuses inside a transaction of another Connections too', async () => {
+    const other = new Connections({
+      connections: { default: { driver: 'sqlite', database: ':memory:' } },
+      root: '/',
+      logger: new ConsoleLogger(),
+    });
+
+    try {
+      const error = await other.transaction(() => w.accounts.signIn(marked('sign-in')).catch((thrown: unknown) => thrown));
+
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toMatch(REFUSED);
+      expect(w.state.createCalls).toBe(0);
+      expect(await connections.get<any>().selectFrom('social_accounts').selectAll().execute()).toEqual([]);
+    } finally {
+      await other.destroy();
+    }
   });
 
   it('signs nobody in when the link vanished between its insert and the second check (rule 2)', async () => {

@@ -38,16 +38,20 @@ export async function claimTransaction<R>(
   return options.rerun === true && onMysql(connections) ? retryDeadlock(run) : run();
 }
 
+const SESSION_REASON =
+  'its check that the session still stands holds only in a transaction of its own, and what it stored could stay although the session had ended';
+
 /**
  * Throws when a transaction of the call chain is open, on every driver and on any connection (the accounts may live on another one than the stores). A claim holds until
  * the commit of its own transaction only: in an open one it can read an older snapshot, and the check after the commit that most callers make (not `EmailChange.request()`) would run before
- * the outer commit, so a session that ends in between would keep what was stored. For a method that claims the signed-in account and must
- * refuse before it does anything else (a password check, a throttle, a challenge, a new session key). `method` names it in the message.
+ * the outer commit, so a session that ends in between would keep what was stored. For a method whose check holds only in a
+ * transaction of its own or after its commit, and that must refuse before it does anything else (a password check, a throttle, a challenge, a new session key). `method` names it in the
+ * message; `reason` replaces the session's for a check that is about something else.
  */
-export function refuseInTransaction(method: string): void {
+export function refuseInTransaction(method: string, reason = SESSION_REASON): void {
   if (inTransaction()) {
     throw new Error(
-      `${method} must run outside a database transaction: its check that the session still stands holds only in a transaction of its own, and what it stored could stay although the session had ended. Call it before the transaction begins or after it has ended; see docs/authentication.md#inside-a-transaction-of-your-own.`,
+      `${method} must run outside a database transaction: ${reason}. Call it before the transaction begins or after it has ended; see docs/authentication.md#inside-a-transaction-of-your-own.`,
     );
   }
 }

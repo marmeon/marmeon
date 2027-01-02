@@ -597,6 +597,11 @@ account that is linked already needs no binding. A bound class that cannot be bu
    `create` receives `emailVerified`; store the address as confirmed only when it is `true`.
    The new user is signed in and the answer is `signed-in` with `created: true`.
 
+Call `signIn()` outside a database transaction. Inside one it throws on every driver, before it does anything: its check that the account
+still exists and has the address holds only after a commit of its own ([inside a transaction of your own](authentication.md#inside-a-transaction-of-your-own)).
+What must be written together with a new user belongs in `SocialUserProvider.create()` or a listener of `Registered` that is not
+[queued](events.md#queued-listeners): both run in the sign-in's transaction.
+
 With private registration (`AUTH_PRIVATE_REGISTRATION`, on by default) an address the provider did not verify is refused with
 `email-unverified` before any address is looked up. Nothing is made or linked, and the answer is the same whether or not an account has
 the address, so it tells nobody which addresses are registered. The page tells the person to verify the address at the provider, or to sign
@@ -634,7 +639,7 @@ the provider's label. Both changes need a recent confirmation of the user (`auth
 - `taken`: the provider account belongs to another user. A provider account is never moved.
 - `provider-linked`: the user has an account at this provider already.
 
-The link is written under the same claim of the account as a new passkey: a session that ended meanwhile (another device changed the password, `AccountSessions.end()` ran, a password reset) links nothing, and the answer is `signed-out`. The claim locks the account's row on its session key, and a check after the commit takes out a link that an ending wrote past. `link()` throws when it runs inside a database transaction.
+The link is written under the same claim of the account as a new passkey: a session that ended meanwhile (another device changed the password, `AccountSessions.end()` ran, a password reset) links nothing, and the answer is `signed-out`. The claim locks the account's row on its session key, and a check after the commit takes out a link that an ending wrote past. `link()` throws when it runs [inside a database transaction](authentication.md#inside-a-transaction-of-your-own).
 
 When the check after the commit throws, `link()` takes the new link out, and you get the check's error. When taking it out fails, or finds the link already gone, you get an `AggregateError`. Its `errors` hold the take-out's error first and the check's error second, and its `cause` is the check's error. The link may be on then. When the check finds that the session ended and taking the link out fails, or finds it already gone, `link()` throws that error instead of answering `signed-out`. The link may be on then too.
 
@@ -779,6 +784,10 @@ does a result that did not come from a confirmation flow. Another user's flow an
 `summary.canConfirm` tells a settings page which providers to offer. A refresh of the account that fails after the window is open is logged
 (the provider and a fixed reason) and the answer stays `ok`. No event is dispatched: the window is not a change of the account.
 
+`confirm()` may run inside a transaction of yours, and joins it. A rollback undoes the refresh of the account, not the window, which is in the
+session. On Postgres at the repeatable-read or serializable level it can throw a serialization error (`40001`). The
+result is spent then too: do not run the transaction again with it, the person confirms again.
+
 `SocialAccountsServiceProvider` claims the re-authentication name `oauth` when it registers, and holds the capability to issue proofs. A second
 registration on the same container, a registration on a request's scope and one after the auth provider has booted stop with the code `A12` ([error codes](errors.md#server-error-codes)).
 
@@ -907,16 +916,16 @@ The store compares `provider` and the provider's ID exactly, whatever the collat
 spelling (`gh-1` for `GH-1`) is not the account, and nothing is written into it. `create()` stores the user ID it is given as the column converts it. The stub migration creates the table in `utf8mb4_0900_bin` like every table Marmeon creates ([Migrations on MySQL](migrations.md#mysql)).
 The store checks its table on first use, before the first statement that writes or decides (a check at boot would block `marmeon migrate`, which creates the table). It refuses with [D6](errors.md#server-error-codes) a `social_accounts` table that is missing, is not InnoDB, lacks a column of a key (the message then names the migration), or lacks a unique index on `id` (a primary key counts; the store touches and removes a row by its id), on (`provider`, `provider_id`), which makes a provider account belong to one user, or on (`user_id`, `provider`), which makes one user link one account per provider. A unique index on fewer of those columns counts. The message gives the statement that mends it, or names the migration when the table is missing. A passed check is kept, and a refusal is made again on the next call. `removeAll()`, which a password reset calls for an account with an unconfirmed address, only deletes and is not gated. Column types, the collation (a folding one stays allowed, the store compares exactly), foreign keys and other indexes are yours.
 `link()` claims the account the way the stores of [authentication](authentication.md#mysql) do: at the `read committed` level, so the address it checks under the claim is the one that committed before it.
-Inside a transaction of your own, `find()` (which the sign-in and the confirmation use) locks the account's row (`FOR UPDATE`, since the account is usually
+Inside a transaction of your own, `find()` (which the confirmation uses) locks the account's row (`FOR UPDATE`, since the account is usually
 written next), and `tokens()` takes a share lock, so an unlink that committed after the transaction's first read is seen even at MySQL's
-repeatable-read level. A link that committed after it is not seen by `find()`, and a following `create()` answers `taken`. What your `UserProvider` and
-`SocialUserProvider` read there is the snapshot of that transaction, so call `signIn()` and `confirm()` outside one. `link()` refuses to run inside one.
+repeatable-read level. A link that committed after it is not seen by `find()`, and a following `create()` answers `taken`. What `unlink()`
+reads there from your `UserProvider` and the passkeys, to look for another way in, is the snapshot of that transaction. `signIn()` and `link()` refuse to run inside one.
 On MySQL, two parallel `create()` of an account whose row was deleted, or whose insert was rolled back, a moment ago can meet in a deadlock error, and so can
 `create()` and an unlink of the same account (when a unique violation does not name `provider_id`, `create()` reads the account under a lock). The claim of
 `link()` and a `create()` outside any transaction run again, up to three times in all, when InnoDB picks them as the victim: they write only the database. The sign-in's own
 transactions (rule 2 links by address, rule 3 registers) run once, because they run your code: `SocialUserProvider.findByEmail()` and `create()`, and the listeners of
 `Registered`. A deadlock there reaches you as an error, and the transaction is rolled back with the user it made. Treat it as an error to retry: a new sign-in finds the
-account as the other side left it, and when a parallel sign-in linked it, it signs its owner in. Inside a transaction of yours the deadlock goes to you, because InnoDB has rolled the whole transaction back. The read under a lock happens without the migration's metadata (a `managed: false` connection), and on a table whose (`user_id`, `provider`) index is the older one.
+account as the other side left it, and when a parallel sign-in linked it, it signs its owner in. A `create()` inside a transaction of yours hands the deadlock to you, because InnoDB has rolled the whole transaction back. The read under a lock happens without the migration's metadata (a `managed: false` connection), and on a table whose (`user_id`, `provider`) index is the older one.
 The claim locks the account's row, which protects against an ended session, not against the address changing: an address that becomes
 unconfirmed after that read keeps the link.
 
@@ -1009,7 +1018,7 @@ Linking and removing carry no `confirmedPassword()` on their routes, on purpose:
 without a password has none to type. `SocialAccounts` checks it on its own side. A flow that fails before the intent is known (it expired, was cancelled,
 or belonged to another user) ends on the sign-in page for a guest; a signed-in person goes back with the message, as above.
 
-`SocialAccounts.link()` throws when it runs inside a database transaction. The callback opens none; keep it that way when you change the controller.
+`SocialAccounts.signIn()` and `SocialAccounts.link()` throw when they run inside a database transaction. The callback opens none; keep it that way when you change the controller.
 
 ### `targets.ts`
 

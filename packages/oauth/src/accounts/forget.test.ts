@@ -103,6 +103,8 @@ const hooks = {
   snapshot: undefined as undefined | Account,
   /** The lookup of the app answers that the address is not verified. */
   unverified: false,
+  /** Runs after `signIn()` inside the app's transaction answered, before that transaction commits. */
+  beforeOuterCommit: undefined as undefined | (() => Promise<void>),
   /** What the app logged at `error`. */
   errors: [] as string[],
 };
@@ -177,9 +179,33 @@ class SignInByAddress extends Controller {
   }
 }
 
+class SignInByAddressInTransaction extends Controller {
+  readonly #accounts: SocialAccounts;
+  readonly #connections: Connections;
+  constructor(accounts: SocialAccounts, connections: Connections) {
+    super();
+    this.#accounts = accounts;
+    this.#connections = connections;
+  }
+
+  async handle() {
+    return this.#connections.transaction(async () => {
+      const outcome = await this.#accounts.signIn(marked('sign-in', { id: 'gh-new', email: 'user7@example.com' })).then(
+        (result) => (result.ok ? result.value.kind : result.error.kind),
+        (error: unknown) => String(error),
+      );
+
+      await hooks.beforeOuterCommit?.();
+
+      return { outcome };
+    });
+  }
+}
+
 const routes = defineRoutes((Root) => {
   Root.authorize(everyone).post('/sign-in-by-address', SignInByAddress);
   Root.authorize(everyone).post('/sign-in-with-provider', SignInWithProvider);
+  Root.authorize(everyone).post('/sign-in-by-address-in-transaction', SignInByAddressInTransaction);
 });
 
 describe.each(drivers)(
@@ -224,6 +250,7 @@ describe.each(drivers)(
       hooks.snapshot = undefined;
       hooks.errors.length = 0;
       hooks.unverified = false;
+      hooks.beforeOuterCommit = undefined;
       let database: Record<string, string> = { DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:' };
 
       if (driver !== 'sqlite') {
@@ -498,6 +525,45 @@ describe.each(drivers)(
         expect(await linked(7)).toBe(0);
         expect(dispatched(SocialAccountLinked)).toEqual([]);
       });
+
+      // Postgres only: on MySQL `forget()` waits for the lock of an uncommitted link, so a link written here would hang the test.
+      it.runIf(driver === 'pgsql')(
+        'leaves no link of an account that is deleted and forgotten before the commit of the app transaction around signIn()',
+        async () => {
+          await addUnlinked();
+          let signedIn!: () => void;
+          let release!: () => void;
+          const answered = new Promise<void>((resolve) => (signedIn = resolve));
+          const held = new Promise<void>((resolve) => (release = resolve));
+
+          hooks.beforeOuterCommit = async () => {
+            signedIn();
+            await held;
+          };
+
+          const request = signInWithProvider('/sign-in-by-address-in-transaction');
+          let first: Awaited<typeof request>;
+
+          try {
+            await answered;
+            // In the call chain of the test, so that it does not join the transaction of the request.
+            await connections().transaction(async () => {
+              await remove(7);
+              expect((await accounts().forget({ id: 7, email: 'user7@example.com' })).ok).toBe(true);
+            });
+          } finally {
+            release();
+            first = await request;
+          }
+
+          expect(await linked(7)).toBe(0);
+          // A new account takes the id over.
+          users.accounts.set(7, { id: 7, email: 'new7@example.com', key: null });
+          await sql`insert into users (id) values (7)`.execute(connections().get());
+          expect(await signInWithProvider('/sign-in-by-address')).toEqual({ outcome: 'account-exists', signedInAs: null });
+          expect(first.outcome).toMatch(/SocialAccounts\.signIn\(\) must run outside a database transaction/);
+        },
+      );
 
       it('still refuses, and logs, when the link cannot be taken out again', async () => {
         await addUnlinked();
