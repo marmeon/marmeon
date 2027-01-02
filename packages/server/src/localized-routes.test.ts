@@ -293,6 +293,85 @@ describe('Route.localized() on the server', () => {
     }
   });
 
+  const twoSpellings =
+    /\[marmeon:H9\] Route\.localized\(\) needs one spelling of each locale: \[en-US\] and \[en-us\] are one locale\./;
+
+  it.each([[['en-US', 'en-us']], [['de', 'en-US', 'en-US', 'en-us']]])(
+    'stops the start for a locale named in two spellings: %j',
+    async (supported) => {
+      const { application, create } = await kernelFor(pages, locales(supported));
+
+      try {
+        expect(create).toThrow(twoSpellings);
+      } finally {
+        await application.shutdown();
+      }
+    },
+  );
+
+  it('names the two spellings before a route that is not localized under one of them', async () => {
+    const routes = openRoutes((Route) => {
+      Route.localized().get('/about', () => 'about');
+      Route.get('/en-us/legal', () => 'legal');
+    });
+    const { application, create } = await kernelFor(routes, locales(['en-US', 'en-us']));
+
+    try {
+      expect(create).toThrow(twoSpellings);
+    } finally {
+      await application.shutdown();
+    }
+  });
+
+  it('starts with one spelling of a locale named twice: one prefix', async () => {
+    const { application, create } = await kernelFor(pages, locales(['en', 'en']));
+
+    try {
+      const kernel = create();
+      const page = await kernel.request('/en/about');
+
+      expect(page.status).toBe(200);
+      expect(await page.text()).toBe('about');
+      expect((await kernel.request('/about', { headers: { 'x-prefer': 'en' } })).headers.get('location')).toBe('/en/about');
+    } finally {
+      await application.shutdown();
+    }
+  });
+
+  it('starts with a language and one of its regions: a region is another locale', async () => {
+    const { application, create } = await kernelFor(pages, locales(['de', 'de-AT']));
+
+    try {
+      expect(create).not.toThrow();
+    } finally {
+      await application.shutdown();
+    }
+  });
+
+  it('refuses the Kelvin sign and o beside ko for what a URL cannot hold: it is no second spelling', async () => {
+    const kelvin = String.fromCodePoint(0x212a);
+    const { application, create } = await kernelFor(pages, locales(['ko', `${kelvin}o`]));
+
+    try {
+      expect(create).toThrow(/\[marmeon:H9\] Route\.localized\(\) needs locales it can write into a URL/);
+    } finally {
+      await application.shutdown();
+    }
+  });
+
+  it('starts with a locale in two spellings when no route is localized', async () => {
+    const { application, create } = await kernelFor(
+      openRoutes((Route) => void Route.get('/plain', () => 'plain')),
+      locales(['en-US', 'en-us']),
+    );
+
+    try {
+      expect((await create().request('/plain')).status).toBe(200);
+    } finally {
+      await application.shutdown();
+    }
+  });
+
   it('stops the start without locales bound', async () => {
     const { application, create } = await kernelFor(pages, null);
 
@@ -347,6 +426,15 @@ describe('Route.localized() on the server — the default locale without a prefi
       /\[marmeon:H9\] The default locale without a prefix \[fr\] is none of the supported ones/,
     );
     expect((await start(pages, withDefault('de'))).error).toBeUndefined();
+  });
+
+  it('stops the start for the locale without a prefix named in two spellings, and starts with it named twice', async () => {
+    const two = await start(pages, withDefault('en-US', ['en-US', 'en-us']));
+
+    expect(two.error?.message).toMatch(
+      /\[marmeon:H9\] Route\.localized\(\) needs one spelling of each locale: \[en-US\] and \[en-us\] are one locale\./,
+    );
+    expect((await start(pages, withDefault('en', ['en', 'en']))).error).toBeUndefined();
   });
 
   it.each(['/en/x', '/EN/x', '/De/x'])(

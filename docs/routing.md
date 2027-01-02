@@ -681,13 +681,16 @@ string stays as it came. The response carries `Cache-Control: private, no-store`
 the session and the language header decide where it leads. A route of another method has no such URL. An app can
 [serve its default locale at that address](#the-default-locale-without-a-prefix) instead.
 
-The start stops, and names both routes, when:
+The start stops, and names the routes or the locales it is about, when:
 
 - no locales are bound: `Route.localized()` needs `@marmeon/i18n`;
 - a route that is not localized starts with a locale of the app (`/de/impressum`), in any case: the URL would have two
   owners;
 - another route of the app answers the URL without the locale: a `GET /` next to a localized `/`;
 - the app supports no locale, or one that is not letters and digits joined by hyphens (`de-AT`): it cannot stand in a URL;
+- the supported locales name one locale in two spellings (`en-US` and `en-us`): a page would have two URLs in one language.
+  `@marmeon/i18n` never passes two spellings on: [`APP_LOCALES`](localization.md#configuration) refuses them with its own message,
+  and without the variable the app keeps one spelling of each locale;
 - with [the default locale without a prefix](#the-default-locale-without-a-prefix) also: that locale is none of the supported ones,
   a localized route has a locale of the app as its first fixed segment after `/:locale` (`/en/x`), another route answers the address
   of a localized route with a method they share, or a route registered after an address that starts with a parameter (`/:username`)
