@@ -117,7 +117,7 @@ const GROUPED = ['many', 'one', 'asValue'].map((read) => `groups with a query, r
 /** Each form of the {@link joinedStatement} with one row of an aggregate. */
 const ALONE = ['many', 'one', 'asValue'].map((read) => `one row of an aggregate with a query, read by ${read}`);
 /** Each form of the {@link joinedStatement} with pages of groups, by what its first order is. */
-const PAGED = ['sum', 'asValue', 'coalesce', 'compare', 'column', 'exists', 'isNull', 'and'].map(
+const PAGED = ['sum', 'asValue', 'coalesce', 'compare', 'column', 'exists', 'isNull', 'and', 'aggregate in a query'].map(
   (by) => `pages of groups by ${by}`,
 );
 /** Each form of the merged {@link joinedStatement}. */
@@ -237,13 +237,18 @@ describe.each(drivers)('random statements, on %s', (driver) => {
     expect(ALONE.filter((form) => (counts.get(form) ?? 0) < 100)).toEqual([]);
   });
 
+  // The statement without its pages too: its `having` is then the app's alone.
   it('give every page of groups once and in order', { timeout }, async () => {
+    const { compare, stop } = comparerOf(connections, driver);
     const db = databaseOf(connections) as any;
     const encrypter = testEncrypter();
     const counts = new Map<string, number>();
 
     await each(seeds(600), async (number) => {
       const { order, ...of } = joinedStatement(number, 'paged') as Select;
+      const whole = await compare({ ...of, order: [] });
+
+      if (whole) return whole;
       // The page takes its order by the names of the values, and the key last.
       const column = order.slice(0, -1).map(({ by }) => Object.keys(of.select).find((name) => of.select[name] === by)!);
       const expected = modelOf(TABLES)
@@ -277,6 +282,7 @@ describe.each(drivers)('random statements, on %s', (driver) => {
         ? undefined
         : `gives    ${got.join()}\nexpected ${expected.join()}\n${JSON.stringify(of)}`;
     });
+    stop();
 
     if (!usual) return;
     expect(PAGED.filter((form) => (counts.get(form) ?? 0) < 25)).toEqual([]);

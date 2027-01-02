@@ -1523,6 +1523,24 @@ export function joinedStatement(seed: number, of: 'joined' | 'merged' | 'grouped
         ),
       };
     };
+    /** An aggregate of a query that reads the group inside it, where the column stands for this group. */
+    const summing = new Set<Expr>();
+    const summed = (): Expr => {
+      const from = alias();
+
+      const made: Expr = {
+        is: 'asValue',
+        query: select(
+          { as: from, read: to },
+          { x: { is: pick(['sum', 'max', 'min'] as const), of: { is: 'coalesce', of: columnOf(from, number()), or: key() } } },
+          { where: [compare(columnOf(from, number()), key(), some())] },
+        ),
+      };
+
+      summing.add(made);
+
+      return made;
+    };
     // Not a query beside an aggregate in one value: MySQL 9.7 sorts groups wrongly by that.
     const value = pick<() => Expr>([
       asked,
@@ -1535,14 +1553,16 @@ export function joinedStatement(seed: number, of: 'joined' | 'merged' | 'grouped
       () => ({ is: 'and', parts: [compare(key(), int(), some()), exists()] }),
       () => ({ is: 'sum', of: columnOf(one, 'm') }),
       key,
+      summed,
     ]);
-    const selects: Select['select'] = { id: columnOf(one, 'id'), v: value(), w: value() };
+    const first = value();
+    const selects: Select['select'] = { id: columnOf(one, 'id'), v: first, w: value() };
     const direction = pick(['asc', 'desc'] as const);
 
     return select({ as: one, read: table }, selects, {
-      form: `${form} ${selects.v!.is}`,
+      form: `${form} ${summing.has(first) ? 'aggregate in a query' : first.is}`,
       group: grouped.map((name) => columnOf(one, name)),
-      ...(chance(30) ? { having: compare(chance(50) ? { is: 'count' } : asked(), int(), some()) } : {}),
+      ...(chance(30) ? { having: compare(pick<() => Expr>([() => ({ is: 'count' }), asked, summed])(), int(), some()) } : {}),
       order: [...pick([['v'], ['v', 'w']]), 'id'].map((name) => ({ by: selects[name]!, direction, nulls: 'last' as const })),
     });
   }

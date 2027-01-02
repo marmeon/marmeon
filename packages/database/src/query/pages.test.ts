@@ -469,6 +469,44 @@ describe.each(drivers)('pages, on %s', (driver) => {
     expect(data.map(({ id }: any) => id)).toEqual([1, 2]);
   });
 
+  it('compares a grouped column inside an aggregate of a query with its own group', async () => {
+    for (const text of [
+      'create table sums (id integer primary key, g integer not null, h integer not null, n integer)',
+      'insert into sums values (1, 1, 1, null), (2, 1, 5, null), (3, 2, 2, null), (4, 2, 9, 3), (5, 3, 3, 1)',
+    ])
+      await kyselySql.raw(text).execute(kysely());
+    const query = db()
+      .from({ c: 'sums' })
+      .groupBy(({ c }: any) => [c.g, c.h])
+      .select(({ c }: any, fn: any) => ({
+        id: fn.min(c.id),
+        v: db()
+          .from({ x: 'sums' })
+          .where(({ x }: any) => x.g.eq(c.g))
+          .select(({ x }: any, inner: any) => ({ s: inner.sum(coalesce(x.n, c.h)) }))
+          .asValue(),
+      }));
+    const ascending = [
+      [5, 1],
+      [1, 2],
+      [3, 5],
+      [2, 10],
+      [4, 12],
+    ];
+
+    for (const [direction, expected] of [
+      ['asc', ascending],
+      ['desc', ascending.toReversed()],
+    ] as const) {
+      const read = await pages(query, { column: 'v', key: 'id', direction, perPage: 1 });
+
+      expect(
+        read.map(({ id, v }) => [id, Number(v)]),
+        direction,
+      ).toEqual(expected);
+    }
+  });
+
   describe('by number', () => {
     it('counts what the query gives, whatever it is made of', async () => {
       const cells = () => db().from({ c: 'cells' });

@@ -1706,7 +1706,7 @@ class Rendering {
         const { text } = this.#operand(by, sorting);
 
         // An aggregate takes no other one inside it: where a grouped column in it is written as the smallest already, the
-        // value is the group's. Not one of a query inside it, which says nothing about this group.
+        // value is the group's. A grouped column of a query inside it does not count: it says nothing about this group.
         return least && scope.leasts === leasts ? smallest(text) : text;
       };
 
@@ -3227,18 +3227,18 @@ class Rendering {
    */
   #inHaving(text: string, level: number, source: Source, name: string): string {
     const scope = this.#scopes[level]!;
-    const { having, groups } = scope;
-    const inner = this.#scopes.slice(level);
+    const { having, groups, argument } = scope;
     const grouped = groups.some((by) => by.kind === 'column' && by.source === source && by.name === name);
 
-    // An aggregate takes no other one inside it.
-    if (having && grouped && !inner.some(({ argument }) => argument)) {
+    // An aggregate takes no other one inside it: one of the column's own select. Inside one of a query in it, the column
+    // without `min()` would be that of another group.
+    if (having && grouped && !argument) {
       scope.leasts++;
 
       return smallest(text);
     }
 
-    return inner.slice(1).some((scope) => scope.having) ? `(select ${text})` : text;
+    return this.#scopes.slice(level + 1).some((inner) => inner.having) ? `(select ${text})` : text;
   }
 
   /** Refuses a column that a group does not have one value of: SQLite would answer with that of any row. */

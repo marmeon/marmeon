@@ -269,6 +269,81 @@ describe.each(drivers)('groups and what is computed from many rows, on %s', (dri
     });
   });
 
+  describe('a grouped column in having() inside an aggregate', () => {
+    let own: Awaited<ReturnType<typeof freshConnections>>;
+    let summed: any;
+
+    beforeAll(async () => {
+      own = await freshConnections(driver, { managed: false });
+      for (const text of [
+        'create table sums (id integer primary key, g integer not null, h integer not null, n integer)',
+        'insert into sums values (1, 1, 1, null), (2, 1, 5, null), (3, 2, 2, null), (4, 2, 9, 3), (5, 3, 3, 1)',
+      ])
+        await kyselySql.raw(text).execute(own.connections.get() as any);
+      summed = readsOn<any>(() => own.connections.get());
+    });
+    afterAll(() => own.close());
+
+    const groups = () => summed.from({ c: 'sums' }).groupBy(({ c }: any) => [c.g, c.h]);
+    const columns = ({ c }: any) => ({ g: c.g, h: c.h });
+
+    // Each row the sum is computed from reads the group's own `h`.
+    it.each<[number, unknown]>([
+      [
+        5,
+        [
+          { g: 1, h: 5 },
+          { g: 2, h: 9 },
+        ],
+      ],
+      [10, [{ g: 2, h: 9 }]],
+    ])('of a query in it stands for its own group: more than %s', async (least, expected) => {
+      const rows = await groups()
+        .having(({ c }: any) =>
+          summed
+            .from({ x: 'sums' })
+            .where(({ x }: any) => x.g.eq(c.g))
+            .select(({ x }: any, fn: any) => ({ s: fn.sum(coalesce(x.n, c.h)) }))
+            .asValue()
+            .gt(least),
+        )
+        .orderBy(({ c }: any) => c.g)
+        .orderBy(({ c }: any) => c.h)
+        .select(columns)
+        .rows();
+
+      expect(rows).toEqual(expected);
+    });
+
+    it('of the group itself, around a query, gets no smallest value', async () => {
+      let sent = '';
+      const stopped = own.connections.onQuery((event) => void (sent = event.sql));
+      const rows = await groups()
+        .having(({ c }: any, fn: any) =>
+          fn
+            .sum(
+              summed
+                .from({ x: 'sums' })
+                .where(({ x }: any) => x.g.eq(c.g))
+                .select(({ x }: any, inner: any) => ({ m: inner.max(x.n) }))
+                .asValue(),
+            )
+            .gt(2),
+        )
+        .orderBy(({ c }: any) => c.g)
+        .orderBy(({ c }: any) => c.h)
+        .select(columns)
+        .rows();
+
+      expect(rows).toEqual([
+        { g: 2, h: 2 },
+        { g: 2, h: 9 },
+      ]);
+      stopped();
+      expect(sent.split('min(')).toHaveLength(1);
+    });
+  });
+
   describe('aggregates', () => {
     it('computes one row of a table without a group, also of no rows', async () => {
       const over = (id: number) =>
