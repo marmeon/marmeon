@@ -6,7 +6,7 @@ import type { ShowConnectedAccountsController } from '../controllers/ShowConnect
  * The accounts the person signs in with, and what they can do about them: connect another provider, remove one, and confirm it is them
  * (connecting and removing ask for that). Each action is a form, so it works without JavaScript too. Text and classes only: the look is your app's.
  */
-export default function ConnectedAccounts({ accounts, providers, confirmed, hasPassword, hasPasskey, confirmUrl }: IslandProps<ShowConnectedAccountsController>) {
+export default function ConnectedAccounts({ accounts, providers, confirmed, hasPassword, hasPasskey }: IslandProps<ShowConnectedAccountsController>) {
   const t = useTranslation('oauth');
   const day = (iso: string) => t.format.date(iso, { dateStyle: 'medium', timeZone: 'UTC' });
   const linked = new Set(accounts.map((account) => account.provider));
@@ -59,9 +59,12 @@ export default function ConnectedAccounts({ accounts, providers, confirmed, hasP
             </Form>
           ))}
           {hasPassword || hasPasskey ? (
-            <a href={confirmUrl} className="button-secondary">
-              {t('accounts.confirm_with_password')}
-            </a>
+            // A window opened meanwhile, in another tab, brings this page back, and a kept page would not load its island anew.
+            <Form route="oauth.confirm-password" preserveState={false}>
+              <button type="submit" className="button-secondary">
+                {t('accounts.confirm_with_password')}
+              </button>
+            </Form>
           ) : null}
         </div>
       )}

@@ -961,7 +961,7 @@ It writes no migration either. Run `marmeon make:social-accounts-table`, which s
 | --- | --- |
 | `index.ts` | The module: `OAuthModuleServiceProvider`, `SocialAccountsServiceProvider`, the routes, the job and the listener. |
 | `routes.ts` | The routes below. |
-| `controllers/` | `ShowSignInButtonsController` (the island), `OAuthRedirectController` (starts a sign-in), `OAuthCallbackController` (completes every flow), `ShowConnectedAccountsController`, `LinkSocialAccountController`, `UnlinkSocialAccountController`, `ConfirmWithProviderController` and `ShowConfirmButtonsController` (the connected accounts). |
+| `controllers/` | `ShowSignInButtonsController` (the island), `OAuthRedirectController` (starts a sign-in), `OAuthCallbackController` (completes every flow), `ShowConnectedAccountsController`, `LinkSocialAccountController`, `UnlinkSocialAccountController`, `ConfirmWithProviderController`, `ConfirmWithPasswordController` and `ShowConfirmButtonsController` (the connected accounts). |
 | `views/` | `SignInButtons.tsx`, `ConnectedAccounts.tsx` and `ConfirmButtons.tsx`: the islands. Text and classes only. |
 | `targets.ts` | The route names the module sends people to. |
 | `limits.ts` | The daily limit of link starts and the cap of mails derived from it. |
@@ -981,6 +981,7 @@ It writes no migration either. Run `marmeon make:social-accounts-table`, which s
 | `POST /oauth/accounts/:provider/remove` | `oauth.unlink` | Removes the account at a provider. Signed-in people only. One removal per session at a time. |
 | `GET /oauth/confirm` | `oauth.confirm-options` | The island with the buttons that confirm with a provider. Signed-in people only. |
 | `POST /oauth/confirm/:provider` | `oauth.confirm` | Starts a confirmation at a linked provider. Signed-in people only, 10 requests a minute and user. |
+| `POST /oauth/confirm-password` | `oauth.confirm-password` | Leads back to the page of the panel, by way of the confirmation page unless a confirmation still counts. Signed-in people only. |
 
 The provider in the path starts with a lower case letter and goes on with lower case letters, digits and dashes. The callback is not behind `guest()`: the same route completes the
 flows of a signed-in person, which `guest()` would turn away, and the flow is bound to whoever started it. To change a limit, define a limiter of
@@ -1002,7 +1003,9 @@ sign-in page with a general message for a guest; a signed-in person goes back wi
 
 After a link, and after a refused link or confirmation, the person goes back to the page they came from, or to `home` when there is none. The provider's request has another site as its `Referer`, so in practice
 the person lands on `home` with a message. After a successful confirmation they land on the page they asked for when they were sent to confirm (`redirect().intended()`), or on `home` when none is
-remembered. A refused form remembers its page only with [`returnToReferer`](authentication.md#back-to-a-forms-page), a refused JSON write [never](authentication.md#a-json-clients-write). A signed-in person whose flow fails before its intent is known (it was cancelled, expired, or belonged to another user) goes back to where they came from, or to `home`,
+remembered. A refused form remembers its page only with [`returnToReferer`](authentication.md#back-to-a-forms-page), a refused JSON write [never](authentication.md#a-json-clients-write). When the panel's button to the confirmation page
+asks for a confirmation, the page that holds the panel is remembered in place of a page remembered earlier. A provider's button on the panel changes nothing that is remembered. Its confirmation therefore ends on a page remembered earlier,
+or on `home`. A signed-in person whose flow fails before its intent is known (it was cancelled, expired, or belonged to another user) goes back to where they came from, or to `home`,
 with a message of its own; a guest ends on the sign-in page. The answer of a link, a removal or a confirmation is one of these:
 
 | Outcome | Message |
@@ -1070,7 +1073,7 @@ and no styles, so the look is your app's. To change the markup of a button, edit
 ### The connected accounts
 
 `oauth.accounts` lists the accounts the person has connected, with a button to remove each, a button for every provider that is not connected yet, and what confirms it is them:
-a button for each connected provider that [can confirm](#confirming-with-a-provider), and, for an account with a password or a passkey, a link to the confirmation page of your app (`confirm` in `targets.ts`), where the password or the passkey confirms. An account that has none of the three is told how to get a password: sign out and use "Forgot your password?" on the sign-in page. Place it on a settings page of your own. The island is for signed-in people, so a page that a guest can open shows nothing there.
+a button for each connected provider that [can confirm](#confirming-with-a-provider), and, for an account with a password or a passkey, a button that leads to the confirmation page of your app (`confirm` in `targets.ts`), where the password or the passkey confirms, and back to the page that holds the panel. When the browser names no page of your app in its `Referer`, a page remembered earlier is dropped and the confirmation ends where [your confirmation controller sends it](authentication.md#back-to-a-forms-page). An account that has none of the three is told how to get a password: sign out and use "Forgot your password?" on the sign-in page. Place it on a settings page of your own. The island is for signed-in people, so a page that a guest can open shows nothing there.
 
 ```tsx title="modules/settings/views/Settings.tsx"
 import { Island } from '@marmeon/react';
@@ -1079,7 +1082,7 @@ import { Island } from '@marmeon/react';
 <Island route="oauth.accounts" fallback={<p aria-busy="true">…</p>} />
 ```
 
-The buttons are forms that post to `oauth.link`, `oauth.unlink` and `oauth.confirm`, so they work without JavaScript. `oauth.confirm-options` has only the buttons
+The buttons are forms that post to `oauth.link`, `oauth.unlink`, `oauth.confirm` and `oauth.confirm-password`, so they work without JavaScript. `oauth.confirm-options` has only the buttons
 that confirm, one per connected provider that can; put it beside the password form of your confirmation page:
 
 ```tsx title="modules/auth/views/ConfirmPassword.tsx"

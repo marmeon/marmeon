@@ -84,6 +84,7 @@ describe('make:oauth', () => {
       'controllers/LinkSocialAccountController.ts',
       'controllers/UnlinkSocialAccountController.ts',
       'controllers/ConfirmWithProviderController.ts',
+      'controllers/ConfirmWithPasswordController.ts',
       'controllers/ShowConfirmButtonsController.ts',
     ]) {
       expect(added).toContain(`modules/oauth/${file}`);
@@ -112,6 +113,20 @@ describe('make:oauth', () => {
     expect(lines).toEqual(expect.arrayContaining([expect.stringContaining('modules/oauth/targets.ts')]));
     expect(lines).toEqual(expect.arrayContaining([expect.stringContaining('modules/oauth/SocialUsers.ts')]));
     expect(lines.join('\n')).not.toMatch(/Login\.tsx|Security\.tsx|settings page/);
+  });
+
+  it('writes a panel that leads to the confirmation page with a form, never with a link', async () => {
+    const root = blankApp();
+
+    expect(await new MakeOAuthCommand().handle(fakeInput(root).input)).toBe(0);
+    const view = readFileSync(join(root, 'modules/oauth/views/ConnectedAccounts.tsx'), 'utf8');
+
+    expect(view).toContain('<Form route="oauth.confirm-password"');
+    expect(view).not.toContain('<a ');
+    // Without `returnToReferer` the form's request remembers no page, and the confirmation does not come back to the panel.
+    expect(readFileSync(join(root, 'modules/oauth/routes.ts'), 'utf8')).toMatch(
+      /confirmedPassword\(\{[^}]*returnToReferer: true[^}]*\}\)\)\s*\.post\('\/oauth\/confirm-password'/,
+    );
   });
 
   it('leaves every other file of the app byte for byte as it was', async () => {

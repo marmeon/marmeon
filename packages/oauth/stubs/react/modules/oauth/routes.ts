@@ -1,7 +1,8 @@
-import { authenticate, guest, verified } from '@marmeon/auth';
+import { authenticate, confirmedPassword, guest, verified } from '@marmeon/auth';
 import { throttle } from '@marmeon/cache';
 import { defineRoutes, everyone } from '@marmeon/http';
 import { OAuthCallbackController } from './controllers/OAuthCallbackController.ts';
+import { ConfirmWithPasswordController } from './controllers/ConfirmWithPasswordController.ts';
 import { ConfirmWithProviderController } from './controllers/ConfirmWithProviderController.ts';
 import { LinkSocialAccountController } from './controllers/LinkSocialAccountController.ts';
 import { OAuthRedirectController } from './controllers/OAuthRedirectController.ts';
@@ -36,6 +37,10 @@ export default defineRoutes((Route) => {
   // Confirming with a provider: the buttons for the confirmation page of your app, and the start of the round trip.
   account.get('/oauth/confirm', ShowConfirmButtonsController).name('oauth.confirm-options');
   account.middleware(throttle('oauth.confirm')).post(`/oauth/confirm/${PROVIDER}`, ConfirmWithProviderController).name('oauth.confirm');
+
+  // Confirming with the password or a passkey: `confirmedPassword()` leads to the confirmation page and back to the page that holds the panel.
+  // A form and not a link to that page: a link would follow a page left unconfirmed earlier, which a link on another site can plant.
+  account.middleware(confirmedPassword({ confirmRoute: TARGETS.confirm, returnToReferer: true })).post('/oauth/confirm-password', ConfirmWithPasswordController).name('oauth.confirm-password');
 
   // Not behind `guest()` or `authenticate()`: the provider sends the browser back here, and this route also completes the flows of a
   // signed-in person (linking an account, confirming one), which `guest()` would turn away before the flow is spent. The flow itself is

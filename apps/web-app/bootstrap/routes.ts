@@ -11,6 +11,7 @@ import type { ConfirmPasswordController } from '../modules/auth/controllers/Conf
 import type { ConfirmRemoveLinkController } from '../modules/user-profile/controllers/ConfirmRemoveLinkController.ts';
 import type { ConfirmTwoFactorController } from '../modules/auth/controllers/ConfirmTwoFactorController.ts';
 import type { ConfirmUnsubscribeController } from '../modules/notifications/controllers/ConfirmUnsubscribeController.ts';
+import type { ConfirmWithPasswordController } from '../modules/oauth/controllers/ConfirmWithPasswordController.ts';
 import type { ConfirmWithProviderController } from '../modules/oauth/controllers/ConfirmWithProviderController.ts';
 import type { CreateBookmarkController } from '../modules/bookmarks/controllers/CreateBookmarkController.ts';
 import type { DeleteBookmarkController } from '../modules/bookmarks/controllers/DeleteBookmarkController.ts';
@@ -194,6 +195,7 @@ declare module '@marmeon/router' {
     'oauth.callback': { method: 'get'; path: '/auth/:provider{[a-z][a-z0-9-]*}/callback'; controller: typeof OAuthCallbackController };
     'oauth.confirm': { method: 'post'; path: '/oauth/confirm/:provider{[a-z][a-z0-9-]*}'; controller: typeof ConfirmWithProviderController };
     'oauth.confirm-options': { method: 'get'; path: '/oauth/confirm'; controller: typeof ShowConfirmButtonsController };
+    'oauth.confirm-password': { method: 'post'; path: '/oauth/confirm-password'; controller: typeof ConfirmWithPasswordController };
     'oauth.link': { method: 'post'; path: '/oauth/accounts/:provider{[a-z][a-z0-9-]*}'; controller: typeof LinkSocialAccountController };
     'oauth.redirect': { method: 'post'; path: '/auth/:provider{[a-z][a-z0-9-]*}/redirect'; controller: typeof OAuthRedirectController };
     'oauth.sign-in': { method: 'get'; path: '/oauth/sign-in'; controller: typeof ShowSignInButtonsController };
