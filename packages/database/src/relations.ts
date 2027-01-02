@@ -227,8 +227,14 @@ export function relationQuery(
   refuseShadowing(query, outer, relation, label, metadata.driver, metadata.serverEncoding);
   refuseOuterColumns(query, label, metadata, use === undefined);
 
-  if (use === undefined) query = { ...query, selections: selectionsOf(query, target, ref, metadata, label) };
-  else {
+  let filled = false;
+
+  if (use === undefined) {
+    const chosen = selectionsOf(query, target, ref, metadata, label);
+
+    filled = chosen.filled;
+    query = { ...query, selections: chosen.selections };
+  } else {
     // What is counted or asked for is rows, not columns: the callback's selections and order (Postgres refuses an order next to count) go.
     const { orderBy: _, ...rest } = query;
 
@@ -291,7 +297,9 @@ export function relationQuery(
   // One row: the first the callback's order gives (Postgres' JSON object refuses a subquery of several rows).
   if (one && !query.limit) query = SelectQueryNode.cloneWithLimit(query, LimitNode.create(ValueNode.createImmediate(1)));
 
-  return { query, wrap: (loaded) => FunctionNode.create(one ? ONE : MANY, [loaded, ValueNode.createImmediate(label)]) };
+  const mark = filled ? [ValueNode.createImmediate(true)] : [];
+
+  return { query, wrap: (loaded) => FunctionNode.create(one ? ONE : MANY, [loaded, ValueNode.createImmediate(label), ...mark]) };
 }
 
 /**
@@ -783,7 +791,8 @@ function isTarget(node: OperationNode): boolean {
 
 /**
  * The relation's selections: the callback's, with `selectAll()` spelled out as the columns a relation may load — and, when the
- * callback selects no column of the table itself, those columns first (the same rule as the result type).
+ * callback selects no column of the table itself, those columns first (the same rule as the result type). `filled`: it put them
+ * first, and a selection with a name follows, which may be a column of the table under the name a later plugin gives it.
  */
 function selectionsOf(
   query: SelectQueryNode,
@@ -791,7 +800,7 @@ function selectionsOf(
   ref: string,
   metadata: SchemaMetadata,
   label: string,
-): SelectionNode[] {
+): { selections: SelectionNode[]; filled: boolean } {
   const own = metadata.kinds.get(target);
   const loadable = (source: Source) =>
     (metadata.columns.get(source.table!) ?? []).map((column) =>
@@ -821,7 +830,12 @@ function selectionsOf(
   });
   const explicit = selections.some(({ selection }) => own?.has(outputName(selection) ?? '') === true);
 
-  return explicit ? selections : [...loadable({ table: target, ref }), ...selections];
+  if (explicit) return { selections, filled: false };
+
+  return {
+    selections: [...loadable({ table: target, ref }), ...selections],
+    filled: selections.some(({ selection }) => outputName(selection) !== undefined),
+  };
 }
 
 /** Refers to `from` as `to` — the relation's table under its alias — but not in a nested relation, nor where `from` is a table again. */
@@ -899,6 +913,8 @@ const RELATIONS = [MANY, ONE];
 interface Shape {
   readonly columns: Map<string, { table: string; column: string }>;
   readonly relations: Map<string, Shape>;
+  /** The keys of selections that are no plain column and no relation: their values are not converted. */
+  readonly values: readonly string[];
 }
 
 /**
@@ -914,7 +930,10 @@ export class RelationsPlugin implements KyselyPlugin {
   readonly #shapes = new WeakMap<RootOperationNode, Map<string, Shape>>();
   /** By query id, the last compile's: a plugin added after this one (`db.withPlugin()`) hands the connection another node. */
   readonly #lastShapes = new WeakMap<QueryId, Map<string, Shape>>();
-  /** For a node a later plugin handed on: its shapes under the names the statement was sent with. */
+  /**
+   * For a node a later plugin handed on: its shapes under the names the statement was sent with, or, where they cannot be told,
+   * those as written without the columns a value is named like.
+   */
   readonly #translated = new WeakMap<RootOperationNode, Map<string, Shape>>();
   /** What {@link transform} returned: checked and rewritten already (`secret()` unwrapped) — never again. */
   readonly #done = new WeakSet<RootOperationNode>();
@@ -986,18 +1005,22 @@ export class RelationsPlugin implements KyselyPlugin {
       return node;
     }
 
-    if (this.#driver === 'mysql') this.#refusePositions(node, queryId, rechecking);
-    const spelled = guardSecrets(node, this.#metadata);
-    const relations = hasPlaceholder(node, RELATIONS);
+    // A query of a handle with a renaming plugin, inside this one, reaches no `recheck()`: its names are final here.
+    const statement =
+      !rechecking && holdsFilled(node) ? (new Unfill(this.#metadata).transformNode(node, queryId) as RootOperationNode) : node;
+
+    if (this.#driver === 'mysql') this.#refusePositions(statement, queryId, rechecking);
+    const spelled = guardSecrets(statement, this.#metadata);
+    const relations = hasPlaceholder(statement, RELATIONS);
     const transformed =
-      relations || spelled.size > 0 || hasPlaceholder(node, SECRET)
+      relations || spelled.size > 0 || hasPlaceholder(statement, SECRET)
         ? new RelationTransformer(
             this.#driver,
             spelled,
-            relations && SelectQueryNode.is(node) ? shapedRelations(node) : new Set(),
+            relations && SelectQueryNode.is(statement) ? shapedRelations(statement) : new Set(),
             this.#metadata.kinds,
-          ).transformNode(node, queryId)
-        : node;
+          ).transformNode(statement, queryId)
+        : statement;
 
     this.#done.add(transformed);
     if (this.#driver === 'mysql') this.#positions.set(transformed, scanPositions(transformed).relations);
@@ -1005,8 +1028,8 @@ export class RelationsPlugin implements KyselyPlugin {
     // empty map included: a builder derived from the same one shares the query id, never what this compile loads.
     const shapes = new Map<string, Shape>();
 
-    if (relations && SelectQueryNode.is(node)) {
-      for (const { selection } of node.selections ?? []) {
+    if (relations && SelectQueryNode.is(statement)) {
+      for (const { selection } of statement.selections ?? []) {
         if (
           AliasNode.is(selection) &&
           IdentifierNode.is(selection.alias) &&
@@ -1036,7 +1059,10 @@ export class RelationsPlugin implements KyselyPlugin {
     const last = this.#lastShapes.get(queryId);
     // This plugin's own result (a sibling compiled since replaced it in `passed`), or one translated already: nothing to translate.
     const known = this.#done.has(node);
-    const transformed = this.transform(node, queryId, true);
+    // Not from this plugin's own result, which a copy would no longer be known as.
+    const unfill = new Unfill(this.#metadata);
+    const chosen = !known && holdsFilled(node) ? (unfill.transformNode(node, queryId) as RootOperationNode) : node;
+    const transformed = this.transform(chosen, queryId, true);
 
     if (last?.size && !this.#shapes.get(transformed)?.size) {
       this.#shapes.set(transformed, last);
@@ -1049,6 +1075,11 @@ export class RelationsPlugin implements KyselyPlugin {
     const translated = renames && renamedShapes(own!, renames, this.#metadata.kinds, this.#driver);
 
     if (translated) this.#translated.set(transformed, translated);
+    // Postgres' JSON has the sent names: a value sent as `is_done` would be converted as the column Marmeon had added. With no
+    // translation, no column of such a name is converted in any relation, also where it is a real one. The other drivers write
+    // the keys as the callback has them.
+    else if (this.#driver === 'pgsql' && unfill.values.size > 0)
+      this.#translated.set(transformed, withoutColumns(this.#shapes.get(transformed)!, unfill.values));
 
     return transformed;
   }
@@ -1139,11 +1170,126 @@ class RelationTransformer extends OperationNodeTransformer {
         return unknownDriver(this.#driver);
     }
 
-    const turned = json.toOperationNode();
+    let turned = json.toOperationNode() as OperationNode;
 
-    this.#turned.add(turned as OperationNode);
+    this.#turned.add(turned);
+    if (node.arguments.length > 2) {
+      turned = markFilled(turned);
+      this.#turned.add(turned);
+    }
 
     return turned as unknown as FunctionNode;
+  }
+}
+
+/**
+ * The JSON of a relation whose table columns Marmeon put in front of the callback's selections, in a mark that compiles to nothing.
+ * The mark is a part of the statement, so it stays through a plugin that copies the nodes, into a derived table too, where
+ * {@link Unfill} finds it. Its end holds one empty fragment for each selection of the relation's select as Marmeon wrote it. Taking
+ * columns back leaves that number as it is, so that a second run cannot take columns the callback named itself.
+ */
+function markFilled(json: OperationNode): RawNode {
+  const written = ((json as RawNode).parameters.at(-1) as SelectQueryNode).selections!.length;
+
+  return RawNode.create(['', '', ''], [json, RawNode.create(Array<string>(written).fill(''), [])]);
+}
+
+/** The JSON inside a mark of {@link markFilled}, of that exact form. */
+function filledJson(node: unknown): RawNode | undefined {
+  if (node === null || typeof node !== 'object' || (node as { kind?: unknown }).kind !== 'RawNode') return undefined;
+  const { sqlFragments, parameters } = node as RawNode;
+  const [json, end] = parameters;
+
+  if (sqlFragments.length !== 3 || sqlFragments.some((fragment) => fragment !== '') || parameters.length !== 2) return undefined;
+
+  const empty = RawNode.is(end!) && end.parameters.length === 0 && end.sqlFragments.every((fragment) => fragment === '');
+
+  return RawNode.is(json!) && empty ? json : undefined;
+}
+
+/** Whether a statement holds a mark of {@link markFilled}. */
+function holdsFilled(node: unknown): boolean {
+  if (node === null || typeof node !== 'object') return false;
+  if (Array.isArray(node)) return node.some(holdsFilled);
+  const kind = (node as { kind?: unknown }).kind;
+
+  // A value is the app's own object, not a part of the statement.
+  if (kind === 'ValueNode' || kind === 'PrimitiveValueListNode') return false;
+
+  return filledJson(node) !== undefined || Object.values(node).some(holdsFilled);
+}
+
+/**
+ * Takes the columns Marmeon added out of a marked relation again where a later plugin's names show that the callback selected a
+ * column of the table after all. Anything not as Marmeon built it (other table names, a schema loaded anew, a rebuilt select) stays.
+ *
+ * SECURITY: runs before the secret guard, in `transform()` and in `recheck()`, so the guard reads the statement that is sent. Only
+ * the table's columns a relation may load go, none of them a secret one.
+ */
+class Unfill extends OperationNodeTransformer {
+  readonly #metadata: SchemaMetadata;
+  /** The names, as sent, of what is no column under its own name among the selections kept where columns were taken back. */
+  readonly values = new Set<string>();
+
+  constructor(metadata: SchemaMetadata) {
+    super();
+    this.#metadata = metadata;
+  }
+
+  protected override transformRaw(node: RawNode, queryId?: QueryId): RawNode {
+    // The inner relations first.
+    const done = super.transformRaw(node, queryId);
+    const json = filledJson(done);
+    const rows = json?.parameters.at(-1);
+
+    if (!json || !rows || !SelectQueryNode.is(rows) || !rows.selections) return done;
+    const [target] = sourcesOf(rows);
+
+    if (target?.table === undefined) return done;
+    const columns = this.#metadata.columns.get(target.table);
+    const own = this.#metadata.kinds.get(target.table);
+
+    if (!columns || !own) return done;
+    const added = columns.length;
+    const isAdded = columns.every((column, index) => {
+      const selection = rows.selections![index]?.selection;
+      const found = selection && referencedColumn(selection);
+
+      return found?.ref === target.ref && found.column === column;
+    });
+    const rest = rows.selections.slice(added);
+
+    if (rows.selections.length !== (done.parameters[1] as RawNode).sqlFragments.length) return done;
+    if (!isAdded || !rest.some(({ selection }) => own.has(outputName(selection) ?? ''))) return done;
+    // SQLite and MySQL write the object's arguments out, before the select: a key, a separator, a column and a separator each.
+    const keys = json.parameters.length === 2 ? (json.parameters[0] as RawNode) : undefined;
+
+    // A plugin can change them and leave the select alone.
+    if (keys && keys.parameters.length !== 4 * rows.selections.length - 1) return done;
+    const kept: SelectQueryNode = { ...rows, selections: rest };
+
+    // A nested relation's name is among them: no column is read under it.
+    for (const { selection } of rest) {
+      if (!AliasNode.is(selection)) continue;
+      const name = outputName(selection);
+      const column = ColumnNode.is(selection.node) ? selection.node.column.name : referencedColumn(selection.node)?.column;
+
+      if (name !== undefined && column !== name) this.values.add(name);
+    }
+
+    // The written keys stay as they are: they are the names the app reads.
+    const parameters = keys
+      ? [
+          {
+            ...keys,
+            sqlFragments: [keys.sqlFragments[0]!, ...keys.sqlFragments.slice(4 * added + 1)],
+            parameters: keys.parameters.slice(4 * added),
+          },
+          kept,
+        ]
+      : [kept];
+
+    return { ...done, parameters: [{ ...json, parameters } as RawNode, done.parameters[1]!] };
   }
 }
 
@@ -1596,7 +1742,8 @@ function shapeOf(query: SelectQueryNode): Shape {
   const sources = sourcesOf(query);
   const tableOf = (ref: string | undefined) =>
     ref === undefined ? sources[0]?.table : (sources.find((source) => source.ref === ref)?.table ?? ref);
-  const shape: Shape = { columns: new Map(), relations: new Map() };
+  const values: string[] = [];
+  const shape: Shape = { columns: new Map(), relations: new Map(), values };
 
   for (const { selection } of query.selections ?? []) {
     let node: OperationNode = selection;
@@ -1617,7 +1764,7 @@ function shapeOf(query: SelectQueryNode): Shape {
       const table = tableOf(undefined);
 
       if (table) shape.columns.set(key ?? node.column.name, { table, column: node.column.name });
-    }
+    } else if (key) values.push(key);
   }
 
   return shape;
@@ -1745,13 +1892,34 @@ function renamedShapes(
       columns.set(as, kinds.get(table)?.has(own) ? { table, column: own } : source);
     }
 
+    // A value renamed to the name of a column, on Postgres `count(*) as isDone`, is not that column's.
+    for (const value of shape.values) {
+      const as = driver === 'pgsql' ? renamed(renames.names, value) : value;
+
+      if (as !== undefined) columns.delete(as);
+    }
+
     const relations = renamedShapes(shape.relations, renames, kinds, driver, true);
 
     if (key === undefined || !relations) return undefined;
-    result.set(key, { columns, relations });
+    result.set(key, { columns, relations, values: shape.values });
   }
 
   return result;
+}
+
+/** A copy of `shapes` that converts no column of one of `names`, at any depth: the maps are shared between compiles. */
+function withoutColumns(shapes: ReadonlyMap<string, Shape>, names: ReadonlySet<string>): Map<string, Shape> {
+  return new Map(
+    [...shapes].map(([key, { columns, relations, values }]) => [
+      key,
+      {
+        columns: new Map([...columns].filter(([column]) => !names.has(column))),
+        relations: withoutColumns(relations, names),
+        values,
+      },
+    ]),
+  );
 }
 
 function convertRow(row: Record<string, unknown>, shapes: Map<string, Shape>, metadata: Conversion, driver: Driver): void {

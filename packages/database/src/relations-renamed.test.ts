@@ -12,6 +12,7 @@ import {
   OperationNodeTransformer,
   OrderByItemNode,
   QueryNode,
+  RawNode,
   ReferenceNode,
   SchemableIdentifierNode,
   SelectionNode,
@@ -93,6 +94,36 @@ class Narrowing extends OperationNodeTransformer {
   }
 }
 
+/** Leaves the key `title` out of every `json_object()` of SQLite and MySQL: its key, its column and the separator behind each. */
+class WithoutTitleKey extends OperationNodeTransformer {
+  protected override transformRaw(node: RawNode): RawNode {
+    const raw = super.transformRaw(node);
+    const at = raw.parameters.findIndex((parameter) => ValueNode.is(parameter) && parameter.value === 'title');
+
+    if (at < 0) return raw;
+
+    return RawNode.create(raw.sqlFragments.toSpliced(at + 1, 4), raw.parameters.toSpliced(at, 4));
+  }
+}
+
+/** Changes every select that reads `item_rows`, the subquery of a relation included. */
+class OfItemRows extends OperationNodeTransformer {
+  readonly #change: (query: SelectQueryNode) => SelectQueryNode;
+
+  constructor(change: (query: SelectQueryNode) => SelectQueryNode) {
+    super();
+    this.#change = change;
+  }
+
+  protected override transformSelectQuery(node: SelectQueryNode): SelectQueryNode {
+    const query = super.transformSelectQuery(node);
+    const from = query.from?.froms[0];
+    const rows = from && TableNode.is(from) && from.table.identifier.name === 'item_rows';
+
+    return rows ? this.#change(query) : query;
+  }
+}
+
 /** ANDs a condition onto every `having`. */
 class Having extends OperationNodeTransformer {
   protected override transformSelectQuery(node: SelectQueryNode): SelectQueryNode {
@@ -159,6 +190,8 @@ describe.each(drivers)('relations under a plugin that renames, on %s', (driver) 
   let single: number;
   let several: number;
   let bare: number;
+  let pair: number;
+  const sent: string[] = [];
 
   // MySQL has no RETURNING: the id of the row it inserted comes with the result.
   const insert = async (table: string, values: Record<string, unknown>): Promise<number> => {
@@ -194,8 +227,13 @@ describe.each(drivers)('relations under a plugin that renames, on %s', (driver) 
     await insert('item_rows', { ...item, owner_id: bare, title: 'bare' });
     // A table the schema does not know.
     await sql`create view item_notes_view as select * from item_notes`.execute(db);
+    await sql`create view item_rows_view as select * from item_rows`.execute(db);
     // Neither in the order asked for nor in its reverse.
     for (const title of ['b', 'c', 'a']) await insert('item_rows', { ...item, owner_id: several, title });
+    // Two rows, so that their number is no boolean.
+    pair = await insert('owners', owner);
+    for (const title of ['x', 'y']) await insert('item_rows', { ...item, owner_id: pair, title });
+    connections.onQuery((query) => sent.push(query.sql));
   });
   afterAll(() => close());
 
@@ -684,5 +722,352 @@ describe.each(drivers)('relations under a plugin that renames, on %s', (driver) 
     const a = [{ title: 'one', is_done: true, unit_cost: '3.50' }];
 
     expect(rows.map(([row]) => row.a)).toEqual([a, a]);
+  });
+
+  describe.each(['cold', 'warm'])('a relation under a plugin that renames, %s', (heat) => {
+    // Cold as the first query of a process: the connection resolves the relation, after the plugin.
+    const run = async <T>(load: () => Promise<T>): Promise<T> => {
+      const fresh = heat === 'cold' ? unfresh(connections) : undefined;
+
+      try {
+        return await load();
+      } finally {
+        fresh?.();
+      }
+    };
+    const load = (callback: (q: any) => any, owner = single, one = false, target = camel()) =>
+      run(() => (ownersOf(target, owner) as any).withRelation('list', one ? { ...LIST, one } : LIST, callback).execute());
+    const done = (q: any) => q.select(['item_rows.isDone']);
+    const notes = (q: any) => q.withRelation('notes', NOTES, (n: any) => n.select(['item_notes.isOpen']));
+
+    it.each<[string, (q: any) => any, Record<string, unknown>, 'pair'?]>([
+      ['a column of two words', done, { isDone: true }],
+      ['that column, ordered by it', (q) => done(q).orderBy('item_rows.isDone'), { isDone: true }],
+      ['that column under distinct()', (q) => done(q).distinct(), { isDone: true }],
+      ['that column, grouped by it', (q) => done(q).groupBy('item_rows.isDone'), { isDone: true }],
+      ['a column under the name of another', (q) => q.select(['item_rows.title as isDone']), { isDone: 'one' }],
+      ['raw SQL under the name of a column', (q) => q.select(sql`1`.as('isDone')), { isDone: 1 }],
+      ['a count under the name of a column', (q) => q.select((eb: any) => eb.fn.countAll().as('isDone')), { isDone: 2 }, 'pair'],
+      [
+        'an aggregate under the name of its column',
+        (q) => q.select((eb: any) => eb.fn.max('item_rows.unitCost').as('unitCost')),
+        { unitCost: 3.5 },
+      ],
+      ['a column of a nested relation', (q) => notes(q.select(['item_rows.title'])), { title: 'one', notes: [{ isOpen: true }] }],
+    ])('holds %s and no column beside it, as a list and as one row', async (_name, callback, row, two) => {
+      const owner = two ? pair : single;
+
+      expect(await load(callback, owner)).toEqual([{ id: owner, list: [row] }]);
+      expect(await load(callback, owner, true)).toEqual([{ id: owner, list: row }]);
+    });
+
+    it('holds the selected column of a nested relation below a relation that selects nothing', async () => {
+      expect(await load(notes)).toEqual([{ id: single, list: [{ ...defaults(), notes: [{ isOpen: true }] }] }]);
+    });
+
+    it.each<[string, (q: any) => any, Record<string, unknown>]>([
+      ['a column under another name', (q) => q.select(['item_rows.isDone as done']), { done: true }],
+      ['a count', (q) => q.select((eb: any) => eb.fn.countAll().as('n')).groupBy('item_rows.id'), { n: 1 }],
+      [
+        'a column of a joined table',
+        (q) => q.innerJoin('itemNotes', 'itemNotes.itemRowId', 'item_rows.id').select(['itemNotes.isOpen']),
+        { isOpen: true },
+      ],
+    ])('keeps every column beside %s', async (_name, callback, added) => {
+      expect(await load(callback)).toEqual([{ id: single, list: [{ ...defaults(), ...added }] }]);
+    });
+
+    const columns = ['id', 'ownerId', 'title', 'isDone', 'doneAt', 'unitCost', 'tagList'].map((name) => `item_rows.${name}`);
+
+    it('keeps every column of a callback that names each of them and one again', async () => {
+      const rows = await load((q) => q.select([...columns, 'item_rows.isDone as isDone2']));
+
+      expect(rows).toEqual([{ id: single, list: [{ ...defaults(), isDone2: true }] }]);
+    });
+
+    it.each([
+      ['alone', ['item_rows.apiToken']],
+      ['under another name', ['item_rows.apiToken as token']],
+      ['beside another column', ['item_rows.apiToken', 'item_rows.isDone']],
+    ])('refuses a secret column %s, and sends nothing', async (_name, selected) => {
+      const before = sent.length;
+
+      await expect(load((q) => q.select(selected))).rejects.toThrow(/\[marmeon:D9\]/);
+      expect(sent.slice(before).filter((text) => text.includes('item_rows'))).toEqual([]);
+    });
+
+    it('holds the selected column with the plugin on one builder', async () => {
+      const rows = await run(() =>
+        (ownersOf(db).withPlugin(new CamelCasePlugin()) as any).withRelation('list', LIST, done).execute(),
+      );
+
+      expect(rows).toEqual([{ id: single, list: [{ isDone: true }] }]);
+    });
+
+    it('holds the selected column in transaction()', async () => {
+      const rows = await run(() =>
+        camel()
+          .transaction()
+          .execute((trx) => (ownersOf(trx) as any).withRelation('list', LIST, done).execute()),
+      );
+
+      expect(rows).toEqual([{ id: single, list: [{ isDone: true }] }]);
+    });
+
+    it('holds the selected column each time a compiled query runs', async () => {
+      const rows = await run(async () => {
+        const query = (ownersOf(camel()) as any).withRelation('list', LIST, done).compile();
+
+        return [(await camel().executeQuery(query)).rows, (await camel().executeQuery(query)).rows];
+      });
+      const expected = [{ id: single, list: [{ isDone: true }] }];
+
+      expect(rows).toEqual([expected, expected]);
+    });
+
+    it('holds the selected column beside a sibling that selects every column itself, run together', async () => {
+      const base = ownersOf(camel()) as any;
+      const narrow = () => base.withRelation('list', LIST, done).execute();
+      const wide = () => base.withRelation('list', LIST, (q: any) => q.select(columns)).execute();
+      // The columns only: under a renaming plugin the sibling compiled first gets its values as the database sent them.
+      const held = async (queries: (() => Promise<any>)[]) =>
+        (await run(() => Promise.all(queries.map((query) => query())))).map(([row]) => Object.keys(row.list[0]).sort());
+      const every = Object.keys(defaults()).sort();
+
+      expect(await held([narrow, wide])).toEqual([['isDone'], every]);
+      expect(await held([wide, narrow])).toEqual([every, ['isDone']]);
+    });
+
+    it('holds the selected columns of an ordered list and of the ordered list nested in it', async () => {
+      const rows = await load((q) =>
+        done(q)
+          .orderBy('item_rows.id')
+          .withRelation('notes', NOTES, (n: any) => n.select(['item_notes.isOpen']).orderBy('item_notes.id')),
+      );
+
+      expect(rows).toEqual([{ id: single, list: [{ isDone: true, notes: [{ isOpen: true }] }] }]);
+    });
+  });
+
+  // Warm only: cold, the plugin sees a placeholder and not the related table.
+  it('keeps the condition a later plugin adds to the related table', async () => {
+    const onlyOne = new OfItemRows((query) =>
+      QueryNode.cloneWithWhere(query, expressionBuilder<any, any>()('item_rows.title', '=', 'one').toOperationNode()),
+    );
+    const rows = await (camel().withPlugin(rewriting(onlyOne)) as any)
+      .selectFrom('owners')
+      .select('owners.id')
+      .where('owners.id', 'in', [single, bare])
+      .orderBy('owners.id')
+      .withRelation('list', LIST, (q: any) => q.select(['item_rows.isDone']))
+      .execute();
+
+    expect(rows).toEqual([
+      { id: single, list: [{ isDone: true }] },
+      { id: bare, list: [] },
+    ]);
+  });
+
+  // A statement that is not as Marmeon built it keeps the added columns. MySQL refuses a derived table with two columns of one
+  // name, which the statement then has. Warm only, as above.
+  const extra = SelectionNode.create(AliasNode.create(ValueNode.createImmediate(1), IdentifierNode.create('extra')));
+
+  it.each<[string, () => KyselyPlugin]>([
+    [
+      'reorders the selections of a relation',
+      () => rewriting(new OfItemRows((query) => ({ ...query, selections: [...query.selections!].reverse() }))),
+    ],
+    [
+      'appends a selection to a relation',
+      () => rewriting(new OfItemRows((query) => SelectQueryNode.cloneWithSelections(query, [extra]))),
+    ],
+    ['sends the table of a relation to a view of it', () => rewriting(new Redirect('item_rows', 'item_rows_view'))],
+  ])('keeps every column where a later plugin %s', async (_change, plugin) => {
+    const load = () =>
+      (ownersOf(camel().withPlugin(plugin())) as any)
+        .withRelation('list', LIST, (q: any) => q.select(['item_rows.isDone']))
+        .execute();
+
+    if (driver === 'mysql') return void (await expect(load()).rejects.toThrow("Duplicate column name 'is_done'"));
+    const [row] = await load();
+
+    // Postgres takes the keys of its JSON from the selections, so an appended one is among them.
+    expect(
+      Object.keys(row.list[0])
+        .filter((key) => key !== 'extra')
+        .sort(),
+    ).toEqual(Object.keys(defaults()).sort());
+  });
+
+  // The keys are written beside the select there, so a plugin can change them alone. Postgres has none.
+  it.runIf(driver !== 'pgsql')('keeps every column where a later plugin leaves out a key of the JSON', async () => {
+    const load = () =>
+      (ownersOf(camel().withPlugin(rewriting(new WithoutTitleKey()))) as any)
+        .withRelation('list', LIST, (q: any) => q.select(['item_rows.isDone']))
+        .execute();
+
+    if (driver === 'mysql') return void (await expect(load()).rejects.toThrow("Duplicate column name 'is_done'"));
+    const [row] = await load();
+    const { title: _, ...others } = defaults() as Record<string, unknown>;
+
+    expect(Object.keys(row.list[0]).sort()).toEqual(Object.keys(others).sort());
+  });
+
+  // No plugin of the outer handle renames the keys back: Postgres takes them from the columns, the others from the callback.
+  const held = driver === 'pgsql' ? { is_done: true } : { isDone: 1 };
+
+  // Warm only: a renamed query inside one that no later plugin reads is not checked again on the connection.
+  it.each<[string, (inner: () => any) => Promise<any[]>]>([
+    ['a derived table', (inner) => db.selectFrom(inner().as('found')).selectAll().execute()],
+    ['a common table expression', (inner) => db.with('found', inner).selectFrom('found').selectAll().execute()],
+    [
+      'a subquery of the select list',
+      (inner) =>
+        db
+          .selectFrom('owners')
+          .select(() =>
+            inner()
+              .clearSelect()
+              .withRelation('list', LIST, (q: any) => q.select(['item_rows.isDone']))
+              .as('list'),
+          )
+          .where('owners.id', '=', single)
+          .execute(),
+    ],
+  ])('holds the selected column of a renamed query in %s of one that is not renamed', async (_where, outer) => {
+    const inner = () => (ownersOf(camel()) as any).withRelation('list', LIST, (q: any) => q.select(['item_rows.isDone']));
+    const [row] = await outer(inner);
+    const list = typeof row.list === 'string' ? JSON.parse(row.list) : row.list;
+
+    expect(list).toEqual([held]);
+  });
+
+  it('keeps the condition a plugin of the inner handle adds, in a derived table of one that is not renamed', async () => {
+    const onlyOne = new OfItemRows((query) =>
+      QueryNode.cloneWithWhere(query, expressionBuilder<any, any>()('item_rows.title', '=', 'one').toOperationNode()),
+    );
+    const inner = (camel().withPlugin(rewriting(onlyOne)) as any)
+      .selectFrom('owners')
+      .select('owners.id')
+      .where('owners.id', 'in', [single, bare])
+      .withRelation('list', LIST, (q: any) => q.select(['item_rows.isDone']));
+    const rows = await db.selectFrom(inner.as('found')).selectAll().orderBy('id').execute();
+    const lists = rows.map(({ list }) => (typeof list === 'string' ? JSON.parse(list) : list));
+
+    expect(lists).toEqual([[held], []]);
+  });
+
+  const pairIds = async () =>
+    (await db.selectFrom('item_rows').select('id').where('owner_id', '=', pair).orderBy('id').execute()).map(({ id }) => id);
+  const sortedIds = (rows: any) => rows[0].list.map(({ isDone }: any) => isDone).sort((a: number, b: number) => a - b);
+  const idAsDone = (q: any) => q.select(['item_rows.id as isDone']);
+
+  it('converts no column under the name of another, in two queries of one base run together', async () => {
+    const base = ownersOf(camel(), pair) as any;
+    const aliased = () => base.withRelation('list', LIST, idAsDone).execute();
+    const other = () => base.withRelation('list', LIST, (q: any) => q.select(['item_rows.isDone'])).execute();
+    const ids = await pairIds();
+
+    for (const run of [
+      [aliased, other],
+      [other, aliased],
+    ]) {
+      const rows = await Promise.all(run.map((query) => query()));
+
+      expect(sortedIds(rows[run.indexOf(aliased)])).toEqual(ids);
+    }
+  });
+
+  it('converts no column under the name of another where the names cannot be translated', async () => {
+    const rows = await (ownersOf(camel().withPlugin(reversing), pair) as any).withRelation('list', LIST, idAsDone).execute();
+
+    expect(sortedIds(rows)).toEqual(await pairIds());
+  });
+
+  // Warm only, as above. Behind a plugin that reorders the outer selections the names cannot be translated.
+  it('converts no value under the name of a column where the names cannot be translated', async () => {
+    const target = camel().withPlugin(reversing);
+    const count = (q: any, as: string) => q.select((eb: any) => eb.fn.countAll().as(as));
+    const counted = (one: boolean) =>
+      (ownersOf(target, pair) as any)
+        .withRelation('list', one ? { ...LIST, one } : LIST, (q: any) => count(q, 'isDone'))
+        .execute();
+    const nested = await (ownersOf(target) as any)
+      .withRelation('list', LIST, (q: any) =>
+        q.select(['item_rows.title']).withRelation('notes', NOTES, (n: any) => count(n, 'isOpen')),
+      )
+      .execute();
+
+    expect(await counted(false)).toEqual([{ id: pair, list: [{ isDone: 2 }] }]);
+    expect(await counted(true)).toEqual([{ id: pair, list: { isDone: 2 } }]);
+    expect(nested).toEqual([{ id: single, list: [{ title: 'one', notes: [{ isOpen: 1 }] }] }]);
+  });
+
+  it.runIf(driver === 'pgsql')('still converts the other columns where the names cannot be translated', async () => {
+    const target = camel().withPlugin(reversing);
+    const columns = ['item_rows.isDone', 'item_rows.unitCost', 'item_rows.doneAt'];
+    const plain = (q: any) => q.select(columns);
+    const row = { isDone: true, unitCost: '3.50', doneAt: SEEN };
+    const beside = await (ownersOf(target) as any)
+      .withRelation('counted', LIST, (q: any) => q.select((eb: any) => eb.fn.countAll().as('isDone')))
+      .withRelation('plain', LIST, plain)
+      .execute();
+    const alone = await (ownersOf(target) as any).withRelation('plain', LIST, plain).execute();
+
+    const named = await (ownersOf(target) as any)
+      .withRelation('counted', LIST, (q: any) => q.select((eb: any) => eb.fn.countAll().as('isDone')))
+      .withRelation('same', LIST, (q: any) => q.select(['item_rows.unitCost as unitCost']))
+      .execute();
+
+    expect(beside).toEqual([{ id: single, counted: [{ isDone: 1 }], plain: [row] }]);
+    expect(alone).toEqual([{ id: single, plain: [row] }]);
+    // A column under its own name is no value.
+    expect(named).toEqual([{ id: single, counted: [{ isDone: 1 }], same: [{ unitCost: '3.50' }] }]);
+  });
+
+  // The cost of the fallback: which `unit_cost` is the count and which the column cannot be told.
+  it.runIf(driver === 'pgsql')('leaves a column unconverted where a value of another relation has its name', async () => {
+    const rows = await (ownersOf(camel().withPlugin(reversing)) as any)
+      .withRelation('counted', LIST, (q: any) => q.select((eb: any) => eb.fn.countAll().as('unitCost')))
+      .withRelation('plain', LIST, (q: any) => q.select(['item_rows.unitCost']))
+      .execute();
+
+    expect(rows).toEqual([{ id: single, counted: [{ unitCost: 1 }], plain: [{ unitCost: 3.5 }] }]);
+  });
+
+  // Warm only: a value inside a derived table is not converted, and cold its keys are the plugin's to name.
+  it('holds the selected column in a derived table of the same handle', async () => {
+    const [row] = await (camel() as any)
+      .selectFrom((eb: any) =>
+        eb
+          .selectFrom('owners')
+          .select('owners.id')
+          .where('owners.id', '=', single)
+          .withRelation('list', LIST, (q: any) => q.select(['item_rows.isDone']))
+          .as('found'),
+      )
+      .selectAll()
+      .execute();
+    const list = typeof row.list === 'string' ? JSON.parse(row.list) : row.list;
+
+    expect(list).toEqual([{ isDone: driver === 'pgsql' ? true : 1 }]);
+  });
+
+  // No plugin: the sibling compiled last is the node on record, so the other one is rechecked and must keep its own shapes.
+  it('converts a relation beside a sibling of another shape, run together', async () => {
+    const base = ownersOf(db) as any;
+    const labelled = () => base.withRelation('a', LIST, (q: any) => q.select(['item_rows.title as label'])).execute();
+    const other = () => base.withRelation('b', LIST, (q: any) => q.select(['item_rows.id'])).execute();
+    const expected = expect.objectContaining({ is_done: true, unit_cost: '3.50', label: 'one' });
+
+    for (const run of [
+      [labelled, other],
+      [other, labelled],
+    ]) {
+      const rows = await Promise.all(run.map((query) => query()));
+      const [found] = rows.flat().filter((row: any) => row.a);
+
+      expect(found.a).toEqual([expected]);
+    }
   });
 });

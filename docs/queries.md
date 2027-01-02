@@ -629,8 +629,10 @@ related table, and for a belongsToMany its pivot too. The same holds for `withCo
 The callback gets the related table's query. Select, filter, order and limit it like any query, and load its relations with
 `with()` again, to any depth. Its scope is the related table only: refer to the outer row through `sql` or `eb.ref()`, as in
 `` links.where(sql<boolean>`profile_links.label <> users.name`) ``. When it selects columns of that table, the relation holds those
-columns. A column under another name (`'label as title'`) does not count: it comes on top of every column but the secret ones,
-until the callback names one column of the table as it is. When it selects none, because it only orders, filters or nests, the
+columns. A column under a name that is no column's (`'label as title'`) does not count: it comes on top of every column but the
+secret ones, until the callback selects something under a column's name. What counts is the name a selection comes back under, so
+an alias that is a column's name counts too. With a plugin that renames columns, such as Kysely's `CamelCasePlugin`, that is the
+name after the renaming: `isDone` is the column `is_done`. When it selects none, because it only orders, filters or nests, the
 relation keeps every column but the secret ones. `selectAll()` means the same. A `union()` or `unionAll()` in the callback is refused, because the rows of its other select would belong to no outer row; `intersect()` and `except()` only take rows away and work, unless a union is inside one of their selects, which is refused too (a raw operand counts when its text has the word `union`, also inside a string). Raw SQL in a selection or a condition is not read, so a union it writes goes unchecked. A callback narrows, orders, limits and nests:
 
 ```ts
