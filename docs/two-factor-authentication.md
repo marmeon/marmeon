@@ -229,7 +229,7 @@ methods, so that a stale session is sent to the page that asks for the factor ag
 or on the form's page with [`returnToReferer: true`](authentication.md#back-to-a-forms-page)):
 
 ```ts
-const factors = sudo.middleware(confirmedSecondFactor({ verify: 'auth.two-factor.verify' }));
+const factors = sudo.middleware(confirmedSecondFactor({ verify: 'auth.two-factor.verify', returnToReferer: true }));
 factors.post('/settings/two-factor/disable', DisableTwoFactorController).name('auth.two-factor.disable');
 ```
 
@@ -351,7 +351,9 @@ The QR code is drawn on white, also in the dark mode, because some apps do not s
 
 The kit puts the settings pages and routes that change factors (the two-factor page, setup, new recovery codes, turning it off, and every
 passkey route but renaming) and, for the same reason, changing the e-mail address and creating an API token behind `confirmedSecondFactor()` after sudo mode: a session that has not proven a factor within 15
-minutes lands on `auth/TwoFactorVerify` first. Confirming a setup is left out. The kit does not install `twoFactor()`, but it has the routes it needs. To require the factor on a route, add the middleware
+minutes lands on `auth/TwoFactorVerify` first. Confirming a setup is left out. After the password and after the factor, a form comes back to its page
+([`returnToReferer`](authentication.md#back-to-a-forms-page)), and the user sends it again; the passkeys page sends JSON and gets
+[the refusal as JSON](authentication.md#a-json-clients-write) instead. The kit does not install `twoFactor()`, but it has the routes it needs. To require the factor on a route, add the middleware
 to it in `modules/auth/routes.ts`, on a registrar that already says who may call it, such as `confirmedAddress`:
 
 ```ts

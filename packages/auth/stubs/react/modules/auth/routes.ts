@@ -107,13 +107,17 @@ export default defineRoutes((Route) => {
   confirmedAddress.post('/settings/devices/logout', LogoutOtherDevicesController).name('auth.devices.logout').block();
   // A new address is pending until the link sent to it is clicked — the same answer for every address; a few requests a minute
   // per user (each one sends a mail somewhere). With AUTH_PRIVATE_REGISTRATION=false it changes at once, unverified.
-  confirmedAddress.middleware(confirmedPassword()).middleware(confirmedSecondFactor({ verify: 'auth.two-factor.verify' })).middleware(throttle('auth.email-change')).put('/settings/email', UpdateEmailController).name('auth.email.update');
+  confirmedAddress.middleware(confirmedPassword({ returnToReferer: true })).middleware(confirmedSecondFactor({ verify: 'auth.two-factor.verify', returnToReferer: true })).middleware(throttle('auth.email-change')).put('/settings/email', UpdateEmailController).name('auth.email.update');
   // API tokens and the second factor: as good as a session — sudo mode for all of it.
-  const sudo = confirmedAddress.middleware(confirmedPassword());
+  // A form comes back to its page after the password, and after the factor below (returnToReferer; docs/authentication.md#back-to-a-forms-page);
+  // the passkeys page sends JSON and gets the refusal as JSON.
+  // The address of the form's page stays in the session: send no form here from a page with a secret in its address, nor from one that submits it by
+  // itself on load.
+  const sudo = confirmedAddress.middleware(confirmedPassword({ returnToReferer: true }));
   // Changing the factors takes a factor proven within 15 minutes as well, where the account has one: the password alone, with a session
   // that is older than that, must not add a factor of its own or take one away. An account without a factor passes — its first one needs
   // only the password — which keeps the setup page reachable. Confirming a setup is left out, like the sudo mode.
-  const factors = sudo.middleware(confirmedSecondFactor({ verify: 'auth.two-factor.verify' }));
+  const factors = sudo.middleware(confirmedSecondFactor({ verify: 'auth.two-factor.verify', returnToReferer: true }));
   // An account owns a factor, a passkey or a token only once its address is confirmed — in every registration mode: whoever signed up with
   // somebody else's address must not attach a way in of their own before the owner got the link. Adding a factor needs it; the rest does not.
   const confirmedFactors = factors.middleware(verified());

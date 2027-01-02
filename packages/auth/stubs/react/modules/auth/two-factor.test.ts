@@ -432,6 +432,62 @@ describe('changing the factors of an account that has one', { timeout: 30_000 },
   });
 });
 
+describe('a form sent to confirm first', { timeout: 30_000 }, () => {
+  /** A signed-in browser 30 minutes after it turned the factor on: too late for the password and for the factor. Both steps give the session a new id, so `keep` takes the cookie of each answer. */
+  async function later(run: (as: () => ReturnType<typeof app.withCookie>, keep: (answer: PromiseLike<{ cookie(name: string): string | undefined }>) => Promise<void>, secret: string) => Promise<void>) {
+    const ada = await app.factory(UserFactory).create();
+    let { cookie, secret } = await enable(ada);
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 1800_000 });
+    try {
+      const as = () => app.withCookie(SESSION, cookie);
+      const keep = async (answer: PromiseLike<{ cookie(name: string): string | undefined }>) => {
+        cookie = (await answer).cookie(SESSION) ?? cookie;
+      };
+      await run(as, keep, secret);
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+
+  it.each<{ name: string; method: 'post' | 'put'; path: string; form: Record<string, string>; page: string; table: 'personal_access_tokens' | 'email_changes' }>([
+    { name: 'a new API token', method: 'post', path: '/settings/tokens', form: { current_password: 'password', name: 'CI', abilities: 'users:read' }, page: '/settings/tokens', table: 'personal_access_tokens' },
+    // The query tells the form's page from the password step's own fallback.
+    { name: 'a new address', method: 'put', path: '/settings/email', form: { current_password: 'password', email: 'new@example.com' }, page: '/settings/security?from=email', table: 'email_changes' },
+  ])('comes back to its page after the password and after the factor: $name', async ({ method, path, form, page, table }) => {
+    await later(async (as, keep, secret) => {
+      const send = () => as()[method](path, { form, headers: { referer: `http://localhost${page}` } });
+      await keep(send().assertRedirect('/confirm-password'));
+      await keep(as().post('/confirm-password', { form: { password: 'password' } }).assertRedirect(page));
+      await keep(as().get(page).assertOk());
+      await keep(send().assertRedirect('/settings/two-factor/verify'));
+      await app.assertDatabaseCount(table, 0);
+      await keep(as().post('/settings/two-factor/verify', { form: { code: twoFactorCode(secret) } }).assertRedirect(page));
+      await keep(send());
+      await app.assertDatabaseCount(table, 1);
+    });
+  });
+
+  it('comes back to the two-factor page, which asks for the factor itself', async () => {
+    await later(async (as, keep, secret) => {
+      await keep(as().post('/settings/two-factor/recovery-codes', { headers: { referer: 'http://localhost/settings/two-factor' } }).assertRedirect('/confirm-password'));
+      await keep(as().post('/confirm-password', { form: { password: 'password' } }).assertRedirect('/settings/two-factor'));
+      await keep(as().get('/settings/two-factor').assertRedirect('/settings/two-factor/verify'));
+      await keep(as().post('/settings/two-factor/verify', { form: { code: twoFactorCode(secret) } }).assertRedirect('/settings/two-factor'));
+      await as().navigating().get('/settings/two-factor').assertPage('auth/TwoFactor');
+    });
+  });
+
+  it('ends on the kit\'s own pages when the form came from another site', async () => {
+    await later(async (as, keep, secret) => {
+      const send = () => as().post('/settings/tokens', { form: { current_password: 'password', name: 'CI', abilities: 'users:read' }, headers: { referer: 'https://evil.example/settings/tokens' } });
+      await keep(send().assertRedirect('/confirm-password'));
+      await keep(as().post('/confirm-password', { form: { password: 'password' } }).assertRedirect('/settings/security'));
+      await keep(send().assertRedirect('/settings/two-factor/verify'));
+      await keep(as().post('/settings/two-factor/verify', { form: { code: twoFactorCode(secret) } }).assertRedirect('/dashboard'));
+    });
+  });
+});
+
 describe('a session that ends while the authenticator is set up', () => {
   /** The moment after the other devices are signed out, an operator ends the account's sessions. */
   function endSessionsAfterSignOut() {

@@ -237,6 +237,7 @@ it('the starter kit works: make:auth, migrate, typecheck, lint, build and its te
   expect(ran('passkeys', 'the mails about passkeys')).toBe(8);
   expect(ran('passkeys', 'marmeon auth:reset-two-factor and passkeys')).toBe(2);
   expect(ran('passkeys', 'an account with the authenticator app and a passkey')).toBe(1);
+  expect(ran('two-factor', 'a form sent to confirm first')).toBe(4);
   expect(ran('route-limits', 'the limits of the auth routes')).toBe(4);
   expect(ran('login-limits', 'the ceiling on the password sign-ins of an account')).toBe(14);
   expect(ran('remember-theft', 'the mail about a copied "keep me signed in" cookie')).toBe(6);

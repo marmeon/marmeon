@@ -144,9 +144,10 @@ export class RedirectResult {
   }
 
   /**
-   * To the page a guest asked for before the route's guard sent them to its login (the app's
-   * `authenticate()` stores it in the session as {@link INTENDED_KEY}, a package guard's under a key of its own) — or, without one, to the target set otherwise:
-   * `redirect().intended().route('dashboard')`. Only local paths are followed: never another site.
+   * To the page remembered when a middleware sent the user to a sign-in, a password confirmation or a second factor — or, without one,
+   * to the target set otherwise: `redirect().intended().route('dashboard')`. The guard that completed such a step in this request decides
+   * whose page it is, the route's guard only when none did. Only local paths are followed: never another site.
+   * See `docs/authentication.md#protecting-routes`.
    */
   intended(): this {
     this.#intended = true;
@@ -344,7 +345,7 @@ function actionOf(request: Request): string {
   return `${request.method.toUpperCase()} ${new URL(request.url).pathname}`;
 }
 
-/** Where the app's `authenticate()` keeps the page a guest wanted, for `redirect().intended()`; a package guard keeps its own, under another key. */
+/** Where the app's guard keeps the page to come back to, for `redirect().intended()`; a package guard keeps its own, under another key. */
 export const INTENDED_KEY = '_intended_url';
 
 /** The session key `redirect().intended()` reads on this request (`null`: none): the one of the guard that acts or owns the route. Bound by `@marmeon/auth`. */
