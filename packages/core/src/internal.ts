@@ -11,6 +11,7 @@ export { CSP_NONCE_PLACEHOLDER } from './csp.ts';
 export { PAGES_GLOB, PAGE_TESTS_GLOB } from './pages.ts';
 export { coreSolutions } from './core-solutions.ts';
 export { objectFromEntries } from './object-from-entries.ts';
+export { isNoNumber } from './is-no-number.ts';
 export { environmentChecks } from './environment.ts';
 export { exitAfterShutdown } from './exit-after-shutdown.ts';
 export { FirstUseCheck, type CheckAnswer } from './first-use-check.ts';

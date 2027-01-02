@@ -29,6 +29,7 @@ import {
   shownFor,
   trace,
   withCode,
+  isNoNumber,
 } from '@marmeon/core/internal';
 import { channels, type HttpRequestMessage, type PageSummary } from '@marmeon/core/diagnostics';
 import {
@@ -338,15 +339,6 @@ const shown = (value: unknown): string => {
   if (typeof value === 'string') return JSON.stringify(value);
 
   return typeof value === 'object' && value !== null ? Object.prototype.toString.call(value) : String(value);
-};
-
-/** Whether `value` converts to no number. `Number` throws for a Symbol and for an object without a primitive value. */
-const isNoNumber = (value: unknown): boolean => {
-  try {
-    return Number.isNaN(Number(value));
-  } catch {
-    return true;
-  }
 };
 
 /**

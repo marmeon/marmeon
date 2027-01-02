@@ -7,6 +7,7 @@ import {
   type RouteDefinition,
 } from '@marmeon/router';
 import { isLiveValidation } from '@marmeon/router/internal';
+import { isNoNumber } from '@marmeon/core/internal';
 import { Clock, durationToSeconds, type Duration, type Resolver } from '@marmeon/core';
 import { isIP } from 'node:net';
 import { Cache } from './cache.ts';
@@ -357,9 +358,13 @@ export class RateLimiter {
 
   /**
    * Whether `key` used up `maxAttempts` — a read, for showing a state. To let an attempt through, use `attempt()`:
-   * checking here and counting afterwards is a race.
+   * checking here and counting afterwards is a race. A `maxAttempts` that does not convert to a number, such as `NaN`, rejects with a `TypeError`.
    */
   async tooManyAttempts(key: string, maxAttempts: number): Promise<boolean> {
+    // No count is ever `>= NaN`: such a limit would never be reached.
+    if (isNoNumber(maxAttempts))
+      throw new TypeError('RateLimiter.tooManyAttempts() needs maxAttempts to be a number: `tooManyAttempts(key, 5)`.');
+
     return (await this.attempts(key)) >= maxAttempts;
   }
 
