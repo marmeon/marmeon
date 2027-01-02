@@ -566,6 +566,18 @@ describe('createHttpKernel — requests & responses', async () => {
     expect(await response.json()).toEqual({ message: 'The request body exceeds 1024 bytes.' });
   });
 
+  it('takes maxBodyBytes: null as left out: the limit of the config applies, not the larger default', async () => {
+    const kernel = createHttpKernel(application, { maxBodyBytes: null as never });
+    const response = await kernel.request('/drafts/1', {
+      method: 'PUT',
+      body: JSON.stringify({ text: 'x'.repeat(2 * 1024 ** 2) }),
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+    });
+
+    expect(response.status).toBe(413);
+    expect(await response.json()).toEqual({ message: 'The request body exceeds 1048576 bytes.' });
+  });
+
   it('refuses to boot the web group without an Encrypter — at boot, not on the first request', async () => {
     await expect(
       createApplication({ root: import.meta.dirname, discover: false, providers: [HttpServiceProvider] }, { env: {} }),

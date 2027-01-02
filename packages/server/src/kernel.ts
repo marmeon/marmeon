@@ -373,7 +373,6 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
     renderer,
     clientDir,
     debug = container.has(ServerConfig) ? container.make(ServerConfig).debug : false,
-    maxBodyBytes = container.has(ServerConfig) ? container.make(ServerConfig).maxBodyBytes : undefined,
     maxFormFields = container.has(ServerConfig) ? container.make(ServerConfig).maxFormFields : undefined,
     assetVersion = (container.has(ServerConfig) ? container.make(ServerConfig).assetVersion : undefined) ??
       renderer?.version ??
@@ -383,6 +382,9 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
     islandTimeoutMs = 10_000,
     health = container.has(ServerConfig) ? container.make(ServerConfig).health : '/up',
   } = kernelOptions;
+  // `??`, not a default: `null` from a JavaScript caller must not lift the configured limit to the built-in one.
+  const maxBodyBytes =
+    kernelOptions.maxBodyBytes ?? (container.has(ServerConfig) ? container.make(ServerConfig).maxBodyBytes : undefined);
 
   // Before anything else is set up, so a refused start leaves nothing behind.
   // A limit that is no number would answer every body with a 413: a configuration error, said at the start.
