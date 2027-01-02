@@ -465,6 +465,45 @@ describe.each(drivers)('groups and what is computed from many rows, on %s', (dri
       expect(sent.sql).not.toContain('if(true');
     });
 
+    /** Reads groups found by a list in an outer join, beside what else the `having` asks. */
+    const joined = async (before?: any) => {
+      const grouped = random
+        .from({ o: 'random_teams' })
+        .groupBy(({ o }: any) => [o.id, o.n])
+        .having(({ o }: any) => {
+          const found = exists(
+            alike(
+              notes('y')
+                .where(({ y }: any) => and(y.n.eq(1), y.m.gte(o.id)))
+                .select(({ y }: any) => ({ v: y.u })),
+            ),
+          );
+
+          return before ? and(before, found) : found;
+        })
+        .select(({ o }: any) => ({ id: o.id }));
+      const rows = await random
+        .from({ a: 'random_teams' })
+        .leftJoin({ s: grouped }, ({ a, s }: any) => s.id.eq(a.id))
+        .orderBy(({ a }: any) => a.id)
+        .select(({ s }: any) => ({ s: s.id }))
+        .rows();
+
+      expect(rows.map(({ s }: any) => s)).toEqual([1, 2, 3, null, null]);
+    };
+
+    it.runIf(driver === 'mysql')('leaves no second comparison bare, where one before the list is', async () => {
+      const first = exists(
+        notes('w')
+          .where(({ w }: any) => w.n.eq(1))
+          .select(({ w }: any) => ({ id: w.id })),
+      );
+
+      await joined(first);
+      expect(sent.sql).toContain('where `w`.`n` = ?');
+      expect(sent.sql).toContain('if(rand() < 0, null, `y`.`n` = ?)');
+    });
+
     describe.runIf(driver === 'mysql')('the plan', () => {
       const run = async (statement: CompiledQuery) => (await (own.connections.get() as any).executeQuery(statement)).rows;
       const plan = () => run(CompiledQuery.raw(`explain format=traditional ${sent.sql}`, [...sent.parameters]));
@@ -489,37 +528,10 @@ describe.each(drivers)('groups and what is computed from many rows, on %s', (dri
         ]);
       });
 
-      /** The plan of the tables `x` and `y` where an outer join reads groups found by a list, beside what else the `having` asks. */
-      const joined = async (before?: any) => {
-        const grouped = random
-          .from({ o: 'random_teams' })
-          .groupBy(({ o }: any) => [o.id, o.n])
-          .having(({ o }: any) => {
-            const found = exists(
-              alike(
-                notes('y')
-                  .where(({ y }: any) => and(y.n.eq(1), y.m.gte(o.id)))
-                  .select(({ y }: any) => ({ v: y.u })),
-              ),
-            );
-
-            return before ? and(before, found) : found;
-          })
-          .select(({ o }: any) => ({ id: o.id }));
-        const rows = await random
-          .from({ a: 'random_teams' })
-          .leftJoin({ s: grouped }, ({ a, s }: any) => s.id.eq(a.id))
-          .orderBy(({ a }: any) => a.id)
-          .select(({ s }: any) => ({ s: s.id }))
-          .rows();
-
-        expect(rows.map(({ s }: any) => s)).toEqual([1, 2, 3, null, null]);
-
-        return (await plan()).filter(({ table }: any) => table === 'x' || table === 'y');
-      };
-
       it('keeps the one comparison bare that an index serves, in a having() an outer join reads', async () => {
-        expect(await joined()).toEqual([
+        await joined();
+
+        expect((await plan()).filter(({ table }: any) => table === 'x' || table === 'y')).toEqual([
           expect.objectContaining({ table: 'x', type: 'ref', key: 'random_notes_u' }),
           expect.objectContaining({ table: 'y', type: 'ref', key: 'random_notes_n' }),
         ]);
@@ -556,16 +568,6 @@ describe.each(drivers)('groups and what is computed from many rows, on %s', (dri
 
         expect(sent.sql).toContain('where `z`.`m` = ?');
         expect(sent.sql).toContain('if(rand() < 0, null, `y`.`n` = ?)');
-      });
-
-      it('leaves no second comparison bare, where one before the list is', async () => {
-        const first = exists(
-          notes('w')
-            .where(({ w }: any) => w.n.eq(1))
-            .select(({ w }: any) => ({ id: w.id })),
-        );
-
-        expect((await joined(first)).filter(({ table }: any) => table === 'y')).toEqual([expect.objectContaining({ key: null })]);
       });
     });
   });
