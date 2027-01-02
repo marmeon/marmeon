@@ -587,9 +587,9 @@ recipient's own webhook address in a column marked `.secret()`, which `selectAll
 
 The log masks the values of keys that look like secrets, such as `password`, `token`, `cookie` or `authorization`, in nested
 objects too, and the names packages add to the app's `Redactor`, such as the session cookie's. A `URL` in the context, and the
-message and stack of an error under any key, are masked as text. Every other string, the message included, is written as it is,
-so never put a secret into one. The [logging](logging.md#keeping-secrets-out-of-the-log) page lists the rules, and
-the app's `Redactor` for text you must log.
+message and stack of an error under any key, are masked as text. The `detail`, `where` and `internalQuery` of a Postgres error are
+replaced, because they quote values. Every other string, the message included, is written as it is, so never put a secret into one.
+The [logging](logging.md#keeping-secrets-out-of-the-log) page lists the rules, and the app's `Redactor` for text you must log.
 
 The devtools' recordings, the development error page and traces go further: the same `Redactor` also masks every string there.
 The devtools exist in development only and refuse other hosts. The [logging](logging.md#what-the-framework-shows-elsewhere) page
