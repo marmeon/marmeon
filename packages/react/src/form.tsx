@@ -322,9 +322,13 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
   // since that save has no place there: it also stays unsaved while it differs from its defaults or stands elsewhere than at its
   // first edit. `touched` holds the controls edited since the save, or since the mount before the first one, with the place and
   // what the control started with at the first edit (later, React has moved the default of a controlled input along); `start` is
-  // undefined where that is unknown. It outlives a submit, unlike `edited`: a failed one saved nothing.
+  // undefined where that is unknown, and `beside` has the controls that were there then. It outlives a submit, unlike `edited`:
+  // a failed one saved nothing.
   const touched = useRef(
-    new Map<Element, { readonly first: Place | undefined; readonly start: readonly string[] | undefined }>(),
+    new Map<
+      Element,
+      { readonly first: Place; readonly start: readonly string[] | undefined; readonly beside: ReadonlyMap<Element, Place> }
+    >(),
   );
   // What each `<select>` showed when the form first saw it, for a client render of a controlled one, which marks no option.
   const selects = useRef(new WeakMap<Element, SelectRecord>());
@@ -352,7 +356,7 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
     if (touched.current.size > 0) {
       const places = placesOf(form);
 
-      for (const [control, { first, start: begun }] of touched.current) {
+      for (const [control, { first, start: begun, beside }] of touched.current) {
         const place = places.get(control);
 
         if (!baseline.current) {
@@ -365,16 +369,14 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
             continue;
           }
 
-          // Gone: the app's state may hold the edit, in a control mounted anew. Then what this one added still stands under its
-          // name, or what it took away is still missing there.
+          // Gone: the app's state may hold the edit, in a control mounted anew (one that was there before is no such control). Then
+          // what this one added still stands under its name, or what it took away is still missing there.
+          if (![...places].some(([other, at]) => at.name === name && !beside.has(other))) continue;
           const shown = shownOf(control);
           const stands = (value: string) => now.some(([n, v]) => n === name && v === value);
           const added = shown.some((value) => !begun?.includes(value) && stands(value));
           const removed =
-            begun !== undefined &&
-            shown.length < begun.length &&
-            [...places.values()].some((other) => other.name === name) &&
-            begun.some((value) => !shown.includes(value) && !stands(value));
+            begun !== undefined && shown.length < begun.length && begun.some((value) => !shown.includes(value) && !stands(value));
 
           if (added || removed) moved.add(name);
           continue;
@@ -765,7 +767,8 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
     const form = element.current;
 
     if (!form || touched.current.has(control)) return;
-    const first = placesOf(form).get(control);
+    const beside = placesOf(form);
+    const first = beside.get(control);
 
     // Not a control of this form: React events bubble out of a portaled dialog too.
     if (!first) return;
@@ -776,6 +779,7 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
 
     touched.current.set(control, {
       first,
+      beside,
       start: unknown
         ? undefined
         : (recordedStart(record, control) ?? defaultFormEntries({ elements: [control] }).map(([, value]) => value)),

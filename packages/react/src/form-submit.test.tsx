@@ -3529,6 +3529,24 @@ describe('a <Form> before its first save', () => {
     expectClean();
   });
 
+  it('is clean when an edited text is removed beside another that shows the same', async () => {
+    await open('uncontrolled-tags');
+    await edit('field', 'y');
+    await act(async () => $('field').remove());
+    await measureAgain();
+    expectClean();
+  });
+
+  it('is clean when an unchecked box is removed beside others of its name', async () => {
+    await open('mixed-tags');
+    const box = container.querySelector('input[value="b2"]') as HTMLInputElement;
+
+    await act(async () => box.click());
+    await act(async () => box.remove());
+    await measureAgain();
+    expectClean();
+  });
+
   it('is clean when an unchecked box is then removed', async () => {
     await open('checkbox', { start: 'on' });
     await click('field');
