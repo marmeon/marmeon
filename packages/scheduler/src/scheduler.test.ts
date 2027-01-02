@@ -2358,6 +2358,37 @@ describe('events', () => {
     await app.shutdown();
   });
 
+  it('gives the error reporters the display name of a task: the argument after a flag is masked', async () => {
+    reported.length = 0;
+    const { scheduler, app, clock } = await boot(
+      defineSchedule((s) => void s.command('fixture:token', ['--token', 'failt0kenvalue']).everyMinute()),
+      { providers: [ReportingProvider], modules: tokenModules },
+    );
+
+    const [result] = await Promise.all((await scheduler.tick(clock.now())).runs.map((run) => run.done));
+
+    await app.container.make(ErrorReports).flush();
+    expect(reported).toHaveLength(1);
+    expect(reported[0]!.context).toEqual({ task: 'fixture:token --token [redacted]' });
+    expect(JSON.stringify(reported)).not.toContain('t0kenvalue');
+    expect(result!.task).toBe('fixture:token --token failt0kenvalue');
+    await app.shutdown();
+  });
+
+  it('masks a command word that reads like a sensitive name in what the reporters get', async () => {
+    reported.length = 0;
+    // The command declares no option, so the run fails on the unknown flag.
+    const { scheduler, app, clock } = await boot(
+      defineSchedule((s) => void s.command('auth:prune-tokens', ['--hours=24']).everyMinute()),
+      { providers: [ReportingProvider], modules: tokenModules },
+    );
+
+    await Promise.all((await scheduler.tick(clock.now())).runs.map((run) => run.done));
+    await app.container.make(ErrorReports).flush();
+    expect(reported.map((report) => report.context)).toEqual([{ task: 'auth:[redacted] --hours=24' }]);
+    await app.shutdown();
+  });
+
   /** Runs a failing task in an app whose error reporter writes through the logger `rootOf` makes; what the `log` channel carries. */
   const failThrough = async (rootOf: (app: Application) => Logger) => {
     const { scheduler, app, clock } = await boot(defineSchedule((s) => void s.call(FailingTask).everyMinute().name('failing')));

@@ -289,7 +289,7 @@ A reporter never sees the error itself. It gets an `ErrorReport` with the **mask
   | --- | --- | --- |
   | `request` | A request ends in a server error, or work of a request that runs after its response fails (see below) | `method`, `route` (the route's name, empty when it has none), `path` (without its query, the segments of sensitive route parameters masked); `phase` for work after the response: `deferred`, `after-response` or `terminate` |
   | `job` | A job has failed for good: its last attempt, or an attempt that cannot be repeated (`job.fail()`, a payload that cannot run). Attempts that run again are only logged. | `job` (its name), `jobId`, `queue`, `connection`, `attempt`. Never the payload. A job's error with a non-empty `issues` array, such as a payload that no longer matches its schema, is reported by the names of its fields, not the values its issues quote, also as the `cause` of another error; on `errors`, `error` or `suppressed` it is dropped; for an encrypted job whose schema throws, by the class of the error |
-  | `schedule` | A scheduled task throws | `task` (its name) |
+  | `schedule` | A scheduled task throws | `task` (its [display name](scheduling.md#names), masked as text once more) |
   | `command` | A `marmeon` command ends with an error | `command` (its name). Never the arguments: they can carry secrets |
 
 Every process that boots the app builds its reporters: each `marmeon` command and each worker too. A timer or a socket that the constructor opens needs `unref()` or a stop in `flush()`, or the process never ends; a heavy connection is better opened lazily, on the first `report()`.
