@@ -10,6 +10,7 @@
 import type { DeferredResult, FlashKey, FlashMessage, ValidationErrors } from '../page.ts';
 import {
   ENTRY_HEADER,
+  ERROR_HEADER,
   LOCATION_HEADER,
   MAX_LAYER_DEPTH,
   protocolHeaders,
@@ -60,6 +61,7 @@ import type { DevtoolsGlobal } from './features/devtools.ts';
 import type { LayerStack } from './features/layers.ts';
 import type { DeclaredRevalidation } from './features/revalidate-on-back.ts';
 import { FLASH, HELD, INBOX, takeFlash, type FlashListener } from './flash.ts';
+import { conflictOf } from './forms.ts';
 import {
   entry,
   HistoryWriter,
@@ -1498,8 +1500,8 @@ export class Navigator {
 
   /**
    * The page object of a response — or undefined when there is none to show: a full page load took over
-   * (409, a response to a read that is not a page) — or would, and `leave` kept the page — or the visit failed: a 5xx (when `failed`) or a write's answer that is
-   * no page, reported as an `exception`.
+   * (409, a response to a read that is not a page) — or would, and `leave` kept the page — or the visit failed: a 5xx or the
+   * server's error page for a write (both when `failed`), or a write's answer that is no page, reported as an `exception`.
    */
   async #read(
     response: Response,
@@ -1586,7 +1588,28 @@ export class Navigator {
       return undefined;
     }
 
-    return this.#collect((await response.json()) as PageObject);
+    const page = this.#collect((await response.json()) as PageObject);
+
+    // Errors and a conflict answer the input, whoever rendered the page; any other marked page says the write failed.
+    if (
+      failed &&
+      visit.method !== 'get' &&
+      response.headers.get(ERROR_HEADER) === '1' &&
+      !validationErrors(page) &&
+      !conflictOf(page)
+    ) {
+      this.#events.emit('exception', callbacks.onException, {
+        type: 'server',
+        visit,
+        status: response.status,
+        page: pageInfo(page),
+        html: undefined,
+      });
+
+      return undefined;
+    }
+
+    return page;
   }
 
   /**

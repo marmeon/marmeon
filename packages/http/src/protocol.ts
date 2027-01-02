@@ -341,6 +341,12 @@ export const ENTRY_HEADER = 'x-marmeon-entry';
 export const CONFLICT_HEADER = 'x-marmeon-conflict';
 
 /**
+ * `1` on the page the exception handler answered a write with (any method but GET and HEAD, status 400 or more): a client
+ * keeps the page on screen. Never on an app's own `this.view(…)` with such a status, nor on the page a redirect led to.
+ */
+export const ERROR_HEADER = 'x-marmeon-error';
+
+/**
  * With a 409: where the client loads fully — after a deployment (asset version)
  * and after signing in or out (`ClientHistory`), so no page kept in memory outlives either.
  */

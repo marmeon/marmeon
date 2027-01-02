@@ -143,8 +143,8 @@ export type SubmitAnswer =
  * Sends a form as a visit, with a submit id of its own (see {@link submitHeaders}), and says what the answer means. Its own `guard`
  * is not asked, and neither are those of `options.ignoreGuards`; the rest still ask. The order is fixed: a page with errors is
  * `invalid`, also beside a conflict; a conflict is never `saved`. Undefined when the visit ended on no page (cancelled, stopped by
- * a guard or a `confirm`, a 5xx or an answer that is no page, or the browser took over): nothing is known, the form stays as it is.
- * An error page below 500 is a page: without errors or a conflict it counts as `saved`.
+ * a guard or a `confirm`, a 5xx, the server's error page for the write, an answer that is no page, or the browser took over):
+ * nothing is known, the form stays as it is.
  *
  * @internal The framework's.
  */

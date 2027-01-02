@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LAYER_BACKDROP } from '../page-support.ts';
 import {
+  ERROR_HEADER,
   LAYER_CLOSE_HEADER,
   LOCATION_HEADER,
   MAX_LAYER_DEPTH,
@@ -17,6 +18,7 @@ import { layers, type LayerStack } from './features/layers.ts';
 import { prefetch } from './features/prefetch.ts';
 import { loadLayers, loadPrefetch } from './lazy.ts';
 import { actionHost } from './action-host.ts';
+import { guard } from './features/guard.ts';
 import { defineFeature } from './feature.ts';
 
 /** A layer's page object, as the server answers `this.view(…).layer({ base })`. */
@@ -123,6 +125,34 @@ describe.each(PATHS)('layers on the %s path', (path) => {
       app.navigator.on('flash', (flash) => order.push(`flash ${flash.id}`));
       await app.navigator.visit('/users/1/edit', { layer: true, onSuccess: () => order.push('success') });
       expect(order).toEqual(['flash m', 'success']);
+    });
+
+    it('a write the server refused leaves the layer open over its base — nobody is asked after the answer', async () => {
+      const win = new FakeWindow(`${ORIGIN}/users/1`);
+
+      win.handler = () => pageResponse(layer('/users/1/edit'));
+      const asked: string[] = [];
+      const app = boot(win, page('/users/1', {}, 'users/Show'), {
+        confirm: (request) => (asked.push(request.message), false),
+      });
+
+      await app.navigator.visit('/users/1/edit', { layer: true });
+      app.navigator.use(guard).add({ message: 'Unsaved on the base.' });
+      const base = app.navigator.page;
+
+      win.handler = () =>
+        new Response(JSON.stringify(page('/users/1/edit', {}, 'system/errors/Error')), {
+          status: 403,
+          headers: { [PAGE_HEADER]: PROTOCOL_VERSION, [ERROR_HEADER]: '1' },
+        });
+      const exceptions: string[] = [];
+
+      app.navigator.on('exception', (exception) => exceptions.push(exception.type));
+      await expect(app.layers()[0]!.visit('/users/1/edit', { method: 'post' })).resolves.toBeUndefined();
+      expect(exceptions).toEqual(['server']);
+      expect(app.navigator.page).toBe(base);
+      expect(app.layers().map((open) => open.page.component)).toEqual(['users/Edit']);
+      expect(asked).toEqual([]);
     });
 
     it('a layer request answered with a page (signed out: the login) shows that page — no layer', async () => {

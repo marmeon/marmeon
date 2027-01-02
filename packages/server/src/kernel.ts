@@ -77,7 +77,7 @@ import {
   withDefaultPolicy,
   type PropOrigins,
 } from '@marmeon/http/internal';
-import { sitePath, UPLOAD_HEADER } from '@marmeon/http/protocol';
+import { ERROR_HEADER, sitePath, UPLOAD_HEADER } from '@marmeon/http/protocol';
 import {
   CookieJar,
   editableResponse,
@@ -814,6 +814,17 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
     return result;
   };
 
+  /** {@link ERROR_HEADER} on a page that answers a failed write, so the client keeps the page it has; on a copy of a kept `Response`. */
+  const markErrorPage = (answer: Response, failed: Request): Response => {
+    if (failed.method === 'GET' || failed.method === 'HEAD' || answer.status < 400 || !speaksProtocol(answer.headers))
+      return answer;
+    const marked = editableResponse(answer);
+
+    marked.headers.set(ERROR_HEADER, '1');
+
+    return marked;
+  };
+
   /** The answer to a failed request, marked as made for it: a middleware that keeps it cannot hand it to another request. */
   const renderError = async (error: unknown, failed: Request, scope?: Container): Promise<Response> => {
     const answer = await renderFailure(error, failed, scope);
@@ -840,9 +851,11 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
       return fresh;
     }
 
-    markResponse(answer, failed, answer.body !== null || !handlerOwn.has(answer));
+    const marked = markErrorPage(answer, failed);
 
-    return answer;
+    markResponse(marked, failed, answer.body !== null || !handlerOwn.has(answer));
+
+    return marked;
   };
 
   /** A copy of the request that asks for JSON: what the exception handler answers with a 422 instead of a redirect back to the form. */
