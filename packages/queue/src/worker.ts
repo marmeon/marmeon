@@ -1,3 +1,4 @@
+import { types } from 'node:util';
 import type { Cache } from '@marmeon/cache';
 import {
   durationToSeconds,
@@ -3328,6 +3329,8 @@ export function shownError(job: string, encrypted: boolean, error: unknown): unk
 
 /** The errors whose stand-in a plain job made: it keeps their own text, so it answers no question of an encrypted one. */
 const plainMarks = new WeakSet<object>();
+/** The errors a plain job found quoting a left-out one: an encrypted job, whose search may not meet that one, leaves them out. */
+const quotingErrors = new WeakSet<object>();
 
 /** What already stands for `error`, for an `encrypted` job or a plain one. */
 function markOf(error: unknown, encrypted: boolean): unknown {
@@ -3366,6 +3369,9 @@ export function showLike(made: object, source: unknown, standOf: (shown: unknown
   const shown = shownFor(source);
 
   if (shown !== undefined) mark(made, standOf(shown) as object, !plainMarks.has(source as object));
+
+  // What holds `source` is found by the search; what only quotes it is not.
+  if (quotingErrors.has(source as object) && (made as Error).cause !== source) quotingErrors.add(made);
 }
 
 /** How far {@link shownError} looks into the errors an error holds; for an encrypted job, what lies beyond is left out. */
@@ -3373,11 +3379,15 @@ const WALK_LEVELS = 10;
 const WALK_OBJECTS = 1000;
 const MAY_QUOTE = 'it may quote an error that is left out';
 /**
- * How many characters are compared with left-out messages, for the error itself and then for the errors inside it: every
+ * How many characters are compared with left-out messages, once for the error itself and once for the errors inside it: every
  * message is looked for in every text, and both lists grow with what a job throws.
  */
-const ROOT_BUDGET = 100_000_000;
-const HELD_BUDGET = 20_000_000;
+const TEXT_BUDGET = 100_000_000;
+/**
+ * How much of a left-out message is looked for: a text with its start counts as quoting it. V8's search takes time that
+ * grows with both lengths for a long pattern; up to 250 characters it stays linear in the text.
+ */
+const COMPARED_LENGTH = 250;
 
 /**
  * An error without what an encrypted job must not show. For an `encrypted` job that is every value its schema issues quote: an
@@ -3385,7 +3395,7 @@ const HELD_BUDGET = 20_000_000;
  * `suppressed`), or by its job and class when that cannot be read. For a plain job it is only what an encrypted one failed
  * with, which is shown by the stand-in registered for it. With nothing of the kind (and, for an encrypted job, nothing beyond the
  * limits), the error itself is returned. Otherwise the result is a new chain along `cause`, and a message, stack, name, `code`
- * or string cause in it that quotes a left-out message whole is dropped. {@link originalOf} knows what it stands for. The errors
+ * or string cause in it that quotes a left-out message (of a long one, its start) is dropped. {@link originalOf} knows what it stands for. The errors
  * of the app are never changed. `keep` registers each stand-in of an error held inside, also of one that quotes a left-out one.
  */
 function withoutValues(job: string, error: unknown, encrypted: boolean, keep = false): unknown {
@@ -3397,18 +3407,20 @@ function withoutValues(job: string, error: unknown, encrypted: boolean, keep = f
   /** What stands for an object that is left out, made only where the new chain meets it: a stack for each would add up. */
   const withheld = new Map<unknown, () => Error>();
   const seen = new Set<unknown>();
+  /** What the left-out errors hold, and the walk did not meet. */
+  const inside = new Set<unknown>();
   /** The messages of the errors left out: another error may quote one. */
   const quoted = new Set<string>();
   /** A message that may be quoted cannot be read or is not looked for, so no text can be checked. */
   let unchecked = false;
   let found = false;
 
-  let budget = ROOT_BUDGET;
+  let budget = TEXT_BUDGET;
   let compared: string[] | undefined;
   /** Asked once the search is over. With the budget used up, a text counts as quoting. */
   const quotes = (text: string): boolean => {
     if (unchecked) return true;
-    compared ??= [...quoted];
+    compared ??= [...quoted].map((message) => message.slice(0, COMPARED_LENGTH));
     // 50: what a look into even an empty text costs.
     budget -= compared.length * (text.length + 50);
 
@@ -3436,7 +3448,6 @@ function withoutValues(job: string, error: unknown, encrypted: boolean, keep = f
 
   /** What a left-out error holds is never shown, but another text may quote it. Searched last, so it hides nothing from the walk above. */
   const collectInside = (left: (readonly [object, number])[]): void => {
-    const inside = new Set<unknown>();
     const queue: (readonly [unknown, number])[] = [];
     const open = (node: object, level: number): void => {
       try {
@@ -3463,7 +3474,7 @@ function withoutValues(job: string, error: unknown, encrypted: boolean, keep = f
 
         const invalid = Array.isArray(issues) && issues.length > 0;
 
-        if (isThrown(node, Error) || invalid) collect(node);
+        if (isThrown(node, Error) || types.isNativeError(node) || invalid) collect(node);
 
         if (invalid && !isRefusal(node))
           withheld.set(node, () => schemaMismatch(job, issues, isThrown(node, JobResultError) ? 'result' : 'data'));
@@ -3525,6 +3536,12 @@ function withoutValues(job: string, error: unknown, encrypted: boolean, keep = f
           continue;
         }
 
+        if (quotingErrors.has(node)) {
+          // What it quotes may be out of reach here: its own texts are left out (see `rebuild`), what it holds is walked.
+          found = true;
+          collect(node);
+        }
+
         why = 'its causes cannot be read';
         for (const held of heldBy(node)) queue.push([held, level + 1]);
       } catch {
@@ -3559,13 +3576,13 @@ function withoutValues(job: string, error: unknown, encrypted: boolean, keep = f
     else if (typeof cause === 'object' || typeof cause === 'function') next = withheld.get(cause)?.();
     else if (typeof cause !== 'string' || !quotes(cause)) next = cause;
 
-    return copyOf(job, node, next, quotes);
+    return copyOf(job, node, next, encrypted && quotingErrors.has(node) ? () => true : quotes);
   };
 
   /** Whether a text of an error that may be shown quotes a left-out one: also a string field of its own, which a CLI prints. */
   const quotesItself = (node: object): boolean => {
     try {
-      const own = Object.values(Object.getOwnPropertyDescriptors(node)).map((field): unknown => field.value);
+      const own = Object.keys(node).map((key) => (node as Record<string, unknown>)[key]);
 
       return [...Object.values(fieldsOf(node)), ...own].some((text) => typeof text === 'string' && quotes(text));
     } catch {
@@ -3582,9 +3599,15 @@ function withoutValues(job: string, error: unknown, encrypted: boolean, keep = f
 
     // Without a find no text is read, so a clean failure builds no stack.
     if (found)
-      for (const node of seen)
-        if (!withheld.has(node) && isThrown(node, Error) && ((encrypted && plainMarks.has(node)) || quotesItself(node)))
-          makers.set(node, () => rebuild(node, new Set()));
+      for (const node of [...seen, ...inside]) {
+        if (withheld.has(node) || !(isThrown(node, Error) || types.isNativeError(node))) continue;
+        const marked = encrypted && plainMarks.has(node);
+
+        if (!marked && !quotesItself(node)) continue;
+        makers.set(node, () => rebuild(node, new Set()));
+
+        if (!encrypted) quotingErrors.add(node);
+      }
 
     for (const [node, make] of makers) {
       if (node === error || markOf(node, encrypted) !== undefined) continue;
@@ -3607,7 +3630,7 @@ function withoutValues(job: string, error: unknown, encrypted: boolean, keep = f
     const reduced = found ? standIn(rebuild(error as object, new Set())) : error;
 
     if (keep) {
-      budget = HELD_BUDGET;
+      budget = TEXT_BUDGET;
       register();
     }
 

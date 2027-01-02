@@ -227,8 +227,9 @@ they hold. It does not look into other properties of an error. A bare array of i
 property counts.
 
 An error around such an error keeps its name, its own `code` and `status`, and its text, but none of its other properties. Its text
-is left out when it quotes the whole message of the error with the issues, or of an error that one holds. The queue does not find a part of that text that your
-code copies into another error.
+is left out when it quotes the message of the error with the issues, or of an error that one holds. Of a message longer than
+250 characters, its first 250 are enough. The queue does not find another part of it that your code copies into another error.
+In a very large error, a text inside may be left out although it quotes nothing.
 
 The queue looks 10 levels and 1000 objects far. An error that holds more is treated like one around an error with issues. When
 something beyond the limits is no error, or is an error that holds others, the queue cannot check any text against it. Every error
@@ -261,7 +262,7 @@ failed batch member names the fields.
 Such a job can let the error of an encrypted `sync` job through, as it is or as the `cause` of its own error. Then its log
 lines, `failed_jobs`, the error reporters, the channels, the spans and the devtools show the encrypted job's error reduced. Your
 error around it is shown as a copy with its name, text, own `code` and `status`, and `cause`. Its text is left out when it quotes
-the whole message of that error. The queue finds that error within the limits above. When it lies beyond them, or
+the message of that error. The queue finds that error within the limits above. When it lies beyond them, or
 behind a property that cannot be read, your log lines, `failed_jobs`, channels and spans show your error as it is.
 
 The field names can include the keys of a record. A key stays when it looks like a field name: it starts with a letter, `_`

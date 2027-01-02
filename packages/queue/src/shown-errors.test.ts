@@ -29,7 +29,7 @@ import {
   type JobContext,
   type JobPayload,
 } from './index.ts';
-import { keepShown, shownError } from './worker.ts';
+import { keepShown, shownError, showLike, timeoutError } from './worker.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 const KEY = 'base64:J1THMmM0weaSNoc1xHnSWExHWTxE/5A9NwgE4YJajvY=';
@@ -1601,6 +1601,8 @@ describe('what keepShown registers', () => {
       const stand = shownFor(mid) as Error & { code?: unknown; status?: unknown; detail?: unknown };
 
       expect(stand).toBeDefined();
+      // What does not quote stays.
+      if (field === 'code') expect(stand.message).toBe('import failed');
       expect([text(stand), stand.cause, stand.code, stand.status, stand.detail].map(String).join()).not.toContain(SECRET);
     },
   );
@@ -1643,6 +1645,160 @@ describe('what keepShown registers', () => {
     keepShown('test.other-plain', false, new Error('outer', { cause: marked }));
     expect(plain).toBeDefined();
     expect(shownFor(held)).toBe(plain);
+  });
+
+  const invalid = (message: string, key = 'token') =>
+    Object.assign(new Error(message), { issues: [{ message, path: [{ key }] }] });
+
+  /** An error with issues that an encrypted job failed with. */
+  const kept = (): TokenError => {
+    const token = new TokenError();
+
+    keepShown('test.encrypted', true, token);
+
+    return token;
+  };
+
+  it('counts a long message as quoted where its start appears, without searching for all of it', () => {
+    // Searching a text for all of this message takes seconds: the run matches long, everywhere.
+    const message = `${'a'.repeat(20_000)}b${'a'.repeat(20_000)}`;
+    const error = new Error('a'.repeat(440_000), { cause: invalid(message) });
+
+    expect((shownError('test.encrypted', true, error) as Error).message).toContain('it may quote an error');
+    const start = new Error(`row ${message.slice(0, 250)}`, { cause: invalid(message) });
+
+    expect((shownError('test.encrypted', true, start) as Error).message).toContain('it may quote an error');
+  });
+
+  it("does not answer an encrypted job with an error that a plain job's registration found quoting", () => {
+    const token = kept();
+    const quoting = new Error(`mid ${token.message}`);
+
+    keepShown('test.plain', false, new AggregateError([token, quoting], 'group'));
+    expect(shownFor(quoting)).toBeDefined();
+    const asked = text(shownError('test.other', true, quoting));
+
+    expect(asked).toContain('it may quote an error');
+    expect(asked).not.toContain(SECRET);
+    const late = text(shownError('test.other', true, timeoutError('test.other timed out', quoting)));
+
+    expect(late).toContain('test.other timed out');
+    expect(late).toContain('it may quote an error');
+    expect(late).not.toContain(SECRET);
+
+    // An error around it that quotes its message.
+    const around = new Error(`around: ${quoting.message}`, { cause: quoting });
+
+    expect(text(shownError('test.other', true, around))).not.toContain(SECRET);
+
+    // What is made of it and quotes it, without holding it.
+    const made = new Error(`failed: ${quoting.message}`);
+
+    showLike(made, quoting, (shown) => shown);
+    expect(text(shownError('test.other', true, made))).not.toContain(SECRET);
+  });
+
+  it('leaves out every text of such an error, also where it quotes in its code alone', () => {
+    const token = kept();
+    const quoting = Object.assign(new Error('import failed'), { code: token.message });
+
+    keepShown('test.plain', false, new AggregateError([token, quoting], 'group'));
+    // The plain job's stand-in drops what quotes, and no more.
+    expect((shownFor(quoting) as Error).message).toBe('import failed');
+    const asked = shownError('test.other', true, quoting) as Error & { code?: unknown };
+
+    expect([text(asked), asked.code].map(String).join()).not.toContain(SECRET);
+  });
+
+  it('names the fields of such an error that has issues of its own', () => {
+    const token = kept();
+    const quoting = invalid(`${token.message} ${OWN}`, 'own');
+
+    keepShown('test.plain', false, new AggregateError([token, quoting], 'group'));
+    expect(text(shownError('test.other', true, quoting))).toContain('fields: own');
+  });
+
+  it("keeps the text of a plain job's error that only holds one with issues", () => {
+    const holding = new Error('plain failed', { cause: kept() });
+
+    keepShown('test.plain', false, holding);
+    const asked = shownError('test.other', true, holding) as Error;
+
+    expect(asked.message).toBe('plain failed');
+    expect(text(asked)).not.toContain(SECRET);
+    const made = new Error('made');
+
+    // The stand-in that `showLike` takes over from a plain job's is marked as such.
+    showLike(made, holding, (shown) => shown);
+    expect(shownFor(made)).toBeDefined();
+    expect(shownError('test.other', true, made)).toBe(made);
+  });
+
+  it('gives a stand-in to an error without issues that a left-out error holds', () => {
+    const row = new Error(`row ${SECRET}`);
+    const token = Object.assign(new TokenError(), { cause: row });
+
+    keepShown('test.encrypted', true, new Error('outer', { cause: token }));
+    expect(shownFor(row)).toBeDefined();
+    expect(text(shownError('test.other', true, row))).not.toContain(SECRET);
+  });
+
+  it('leaves out a text that quotes an error of another realm which a left-out error holds', () => {
+    const row = runInNewContext(`new Error('row ' + secret)`, { secret: SECRET }) as Error;
+    const token = Object.assign(new TokenError(), { cause: row });
+
+    keepShown('test.encrypted', true, new Error(`outer: ${row.message}`, { cause: token }));
+    expect(shownFor(row)).toBeDefined();
+    const outer = new Error(`outer: ${row.message}`, { cause: token });
+
+    expect(text(shownError('test.encrypted', true, outer))).not.toContain(SECRET);
+  });
+
+  it.each([
+    ['quotes', (message: string) => message],
+    [
+      'throws',
+      () => {
+        throw new Error('no');
+      },
+    ],
+  ])('gives a stand-in to an error in between whose enumerable getter %s', (_name, get) => {
+    const token = new TokenError();
+    const mid = Object.defineProperty(new Error('import failed', { cause: token }), 'detail', {
+      enumerable: true,
+      get: () => get(token.message),
+    });
+
+    keepShown('test.encrypted', true, new Error('outer', { cause: mid }));
+    expect(shownFor(mid)).toBeDefined();
+  });
+
+  it('gives a stand-in to an error in between whose code cannot be read', () => {
+    const mid = Object.defineProperty(new Error('import failed', { cause: new TokenError() }), 'code', {
+      get: () => {
+        throw new Error('no');
+      },
+    });
+
+    keepShown('test.encrypted', true, new Error('outer', { cause: mid }));
+    expect(shownFor(mid)).toBeDefined();
+  });
+
+  it('gives a stand-in to an error of another realm in between that quotes', () => {
+    const token = new TokenError();
+    const mid = runInNewContext(`new Error('mid ' + message)`, { message: token.message }) as Error;
+
+    keepShown('test.encrypted', true, new Error('outer', { cause: Object.assign(mid, { cause: token }) }));
+    expect(shownFor(mid)).toBeDefined();
+    expect(text(shownError('test.other', true, mid))).not.toContain(SECRET);
+  });
+
+  it('keeps the texts of hundreds of errors beside dozens with issues', () => {
+    const failed = Array.from({ length: 50 }, (_, index) => invalid(`bad row ${index}`));
+    const others = rows(500);
+
+    keepShown('test.encrypted', true, new AggregateError([...failed, ...others], 'import failed'));
+    expect(shownFor(others.at(-1))).toBeUndefined();
   });
 
   it('stops comparing texts after a bounded amount of work, and then leaves them out', () => {
