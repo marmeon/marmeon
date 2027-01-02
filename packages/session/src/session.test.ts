@@ -10,6 +10,7 @@ import { Session } from './session.ts';
 import { sessionKey, SessionStore, type SessionPayload } from './store.ts';
 import { FileSessionStore } from './stores/file.ts';
 import { MemorySessionStore } from './stores/memory.ts';
+import { usedHeap } from './test-helpers/used-heap.ts';
 import { wrapped } from './test-helpers/wrapped-store.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 
@@ -682,6 +683,155 @@ describe('Session', () => {
     island.shownErrors().title!.push('Injected.');
     expect(page.old()).toEqual({ title: 'typed' });
     expect(page.shownErrors()).toEqual({ title: ['Required.'] });
+  });
+
+  it('hands an island a copy that takes no more room than the page’s', async () => {
+    const store = new MemorySessionStore();
+    const input = JSON.parse(`{"rows":[${Array(2000).fill('{"1000":0}').join(',')}]}`) as Record<string, unknown>;
+    const { id } = await request(store, undefined, (session) => {
+      session.flashInput(input);
+      session.queueSentBack({
+        id: 'r',
+        key: '_sent_back',
+        data: { errors: { a: ['x'] }, input, action: 'POST /x' },
+        document: 'tab-a',
+        form: 's1',
+      });
+    });
+    const page = new Session(store, config, plainSessionCodec);
+
+    await page.start(id);
+    page.expectSentBack('tab-a', 's1');
+    const island = new Session(store, config, plainSessionCodec);
+    const shown = page.old();
+
+    // Objects without a prototype, which no store hands out: the page's own data.
+    page.put(
+      'bare',
+      Array.from({ length: 2000 }, () => Object.assign(Object.create(null) as object, { '1000': 0 })),
+    );
+    const before = usedHeap();
+
+    island.adopt(page);
+    expect(usedHeap() - before).toBeLessThan(8 * 1024 * 1024);
+    expect(island.old()).toEqual(shown);
+    expect((island.old() as { rows: unknown[] }).rows).toHaveLength(2000);
+  });
+
+  it('copies a Date, a Map, a nested object and a list with a hole for an island, and no function', async () => {
+    const store = new MemorySessionStore();
+    const page = await request(store, undefined);
+    const values = {
+      date: new Date(0),
+      map: new Map([['a', { b: 1 }]]),
+      nested: { '1000': { a: 1 } },
+      list: Object.assign([1], { 2: { c: 2 } }),
+    };
+
+    page.put('values', values);
+    const island = new Session(store, config, plainSessionCodec);
+
+    island.adopt(page);
+    const copy = island.get('values') as typeof values;
+
+    expect(copy).toStrictEqual(values);
+    for (const key of ['date', 'map', 'nested', 'list'] as const) expect(copy[key], key).not.toBe(values[key]);
+    expect(copy.map.get('a')).not.toBe(values.map.get('a'));
+    expect(copy.nested['1000']).not.toBe(values.nested['1000']);
+    expect(copy.list[2]).not.toBe(values.list[2]);
+    expect(1 in copy.list).toBe(false);
+
+    page.put('run', () => 1);
+    expect(() => new Session(store, config, plainSessionCodec).adopt(page)).toThrow(
+      expect.objectContaining({ name: 'DataCloneError' }),
+    );
+  });
+
+  it('copies session data of any depth for an island, with its cycles and shared objects', async () => {
+    const store = new MemorySessionStore();
+    const page = await request(store, undefined);
+    let deep: unknown = 0;
+
+    // Far deeper than a recursive walk gets: data a store holds must not break the pages that read it.
+    for (let level = 0; level < 100_000; level++) deep = level % 2 === 0 ? { '1': deep } : [deep];
+
+    const shared = { a: 1 };
+    const cycle: { self?: unknown } = {};
+
+    cycle.self = cycle;
+    page.put('deep', deep);
+    page.put('values', { first: shared, second: shared, cycle });
+    const island = new Session(store, config, plainSessionCodec);
+
+    island.adopt(page);
+    let level: unknown = island.get('deep');
+    let levels = 0;
+
+    for (; typeof level === 'object' && level !== null; levels++) level = Object.values(level)[0];
+
+    expect(levels).toBe(100_000);
+    const values = island.get('values') as { first: object; second: object; cycle: { self: unknown } };
+
+    expect(values.first).toBe(values.second);
+    expect(values.first).not.toBe(shared);
+    expect(values.cycle.self).toBe(values.cycle);
+    expect(values.cycle).not.toBe(cycle);
+  });
+
+  it('keeps an object shared by two instances shared in an island’s copy', async () => {
+    const page = await request(new MemorySessionStore(), undefined);
+
+    class Line {
+      readonly order: { id: number };
+
+      constructor(order: { id: number }) {
+        this.order = order;
+      }
+    }
+
+    const order = { id: 1 };
+
+    page.put('lines', [new Line(order), new Line(order)]);
+    const island = new Session(new MemorySessionStore(), config, plainSessionCodec);
+
+    island.adopt(page);
+    const [first, second] = island.get('lines') as Line[];
+
+    expect(first!.order).toBe(second!.order);
+    expect(first!.order).not.toBe(order);
+  });
+
+  it('copies a subclass of Array as a plain list, without running its constructor', async () => {
+    const page = await request(new MemorySessionStore(), undefined);
+
+    class Rows extends Array<number> {
+      constructor(options: { size: number }) {
+        super();
+        // Throws for the number a copy by `slice()` would pass.
+        if ('size' in options) this.push(options.size);
+      }
+    }
+
+    page.put('rows', new Rows({ size: 3 }));
+    const island = new Session(new MemorySessionStore(), config, plainSessionCodec);
+
+    island.adopt(page);
+    const copy = island.get('rows') as number[];
+
+    expect(Object.getPrototypeOf(copy)).toBe(Array.prototype);
+    expect(copy).toEqual([3]);
+  });
+
+  it('keeps the sign of a zero in an island’s copy', async () => {
+    const page = await request(new MemorySessionStore(), undefined);
+
+    page.put('zeros', { a: -0, b: 0, c: -0 });
+    const island = new Session(new MemorySessionStore(), config, plainSessionCodec);
+
+    island.adopt(page);
+    const { a, b, c } = island.get('zeros') as { a: number; b: number; c: number };
+
+    expect([a, b, c].map((zero) => Object.is(zero, -0))).toEqual([true, false, true]);
   });
 
   it('forgets the record this request took when the session is flushed or invalidated: old() and the errors are empty, and reflash() brings nothing back', async () => {

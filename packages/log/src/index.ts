@@ -16,6 +16,7 @@ import {
   consoleLogsGoToStderr,
   entryFields,
   messageBase,
+  objectFromEntries,
   redactedFrameworkFields,
   redactedLogPart,
   UNREADABLE_PART,
@@ -194,7 +195,7 @@ function terminalSafe(value: unknown, key?: string): unknown {
 
   if (Array.isArray(value)) return value.map((item) => terminalSafe(item));
   if (value !== null && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype) {
-    return Object.fromEntries(Object.entries(value).map(([name, entry]) => [name, terminalSafe(entry, name)]));
+    return objectFromEntries(Object.entries(value).map(([name, entry]) => [name, terminalSafe(entry, name)]));
   }
 
   return value;

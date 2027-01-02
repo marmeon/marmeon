@@ -1,5 +1,6 @@
 import { types } from 'node:util';
 import { withCode } from './error-codes.ts';
+import { objectFromEntries } from './object-from-entries.ts';
 import { messageOf, thrownName } from './thrown-name.ts';
 
 /**
@@ -615,12 +616,14 @@ export class Redactor {
       budget,
     );
     const written = new Map<string, unknown>();
-    const out: Record<string, unknown> = {};
 
     for (const { key, value, hidden } of chosen.items)
       written.set(key, hidden ? REDACTED : this.#logValue(value, depth, budget, key));
 
-    for (const { key } of entries) if (written.has(key)) out[key] = written.get(key);
+    const kept = entries.map(({ key }) => key).filter((key) => written.has(key));
+    const out = objectFor(kept);
+
+    for (const key of kept) out[key] = written.get(key);
     if (chosen.more) out[CUT] = CUT;
 
     return out;
@@ -680,7 +683,7 @@ export class Redactor {
       if (value instanceof Map) {
         if (budget.left === 0) return CUT;
         // Read whole: whether a field is hidden depends on the others (a Postgres error's `routine`).
-        const fields = Object.fromEntries(value);
+        const fields = objectFromEntries(value);
 
         // Entries whose keys become the same text (`[object Object]`) were read too, each time something refers to the map.
         budget.left = Math.max(0, budget.left - (value.size - Object.keys(fields).length));
@@ -841,12 +844,13 @@ export class Redactor {
     if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) return `[${value.byteLength} bytes]`;
     if (value instanceof Error)
       return { name: value.name, message: this.text(value.message), ...(value.stack ? { stack: this.text(value.stack) } : {}) };
-    if (value instanceof Map) return this.value(Object.fromEntries(value), depth);
+    if (value instanceof Map) return this.value(objectFromEntries(value), depth);
     if (value instanceof Set || Array.isArray(value))
       return [...(value as Iterable<unknown>)].slice(0, 1000).map((item) => this.value(item, depth + 1));
-    const out: Record<string, unknown> = {};
+    const entries = Object.entries(value);
+    const out = objectFor(entries.map(([key]) => key));
 
-    for (const [key, entry] of Object.entries(value))
+    for (const [key, entry] of entries)
       out[key] = this.isSensitive(key) || quotesRow(value, key, entry) ? REDACTED : this.value(entry, depth + 1);
 
     return out;
@@ -978,6 +982,14 @@ export class Redactor {
   }
 }
 
+/**
+ * An object to assign `keys` to, without the room below a numeric key that assigning them to `{}` reserves. Assigned, not
+ * defined: a `__proto__` becomes the prototype, not a key.
+ */
+function objectFor(keys: readonly string[]): Record<string, unknown> {
+  return objectFromEntries(keys.filter((key) => key !== '__proto__').map((key) => [key, undefined]));
+}
+
 /** Left out of a copy: `JSON.stringify` would run it there a second time, and it writes no function anyway. */
 function isOwnToJSON(key: string, value: unknown): boolean {
   return key === 'toJSON' && typeof value === 'function';
@@ -1032,7 +1044,7 @@ function shorten(value: unknown, limit: number, depth = 0): unknown {
     return value.length > 100 ? [...items, `… [cut: ${value.length - 100} more items]`] : items;
   }
 
-  return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, shorten(entry, limit, depth + 1)]));
+  return objectFromEntries(Object.entries(value).map(([key, entry]) => [key, shorten(entry, limit, depth + 1)]));
 }
 
 /** `text` cut at {@link MAX_ENTRY_BYTES} (UTF-16 units — close enough to bytes for a limit), saying how much was left out. */

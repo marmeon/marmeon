@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from 'node:timers/promises';
 import { createApplication, defineModule } from '@marmeon/core';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { HttpServiceProvider, RedirectResult, ValidationError } from '@marmeon/http';
@@ -7,6 +8,7 @@ import { SessionServiceProvider } from './provider.ts';
 import { SessionStore } from './store.ts';
 import { MemorySessionStore } from './stores/memory.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
+import { usedHeap } from './test-helpers/used-heap.ts';
 import { wrapped } from './test-helpers/wrapped-store.ts';
 
 const MAX = 64 * 1024;
@@ -37,6 +39,12 @@ const fieldRoutes = openRoutes((Route) => {
     throw new ValidationError({ name: ['Required.'] }, FIELDS);
   });
   Route.post('/back', () => new RedirectResult('/form').withInput(FIELDS));
+});
+
+const rowRoutes = openRoutes((Route) => {
+  Route.post('/rows', async (ctx: { input(): Promise<Record<string, unknown>> }) => {
+    throw new ValidationError({ name: ['Required.'] }, await ctx.input());
+  });
 });
 
 describe('a form and the names an app added to the redactor', () => {
@@ -137,5 +145,60 @@ describe('a failed form and the session store', () => {
     expect(payload.split('z'.repeat(60_000))).toHaveLength(3);
     expect(payload.split('x'.repeat(30_000))).toHaveLength(3);
     expect(payload.length).toBeLessThan(4 * MAX + 1024);
+  });
+});
+
+describe('a refused form of many rows with a numeric key', () => {
+  const ROWS = 2000;
+
+  it.each([
+    ['a form body', 'application/x-www-form-urlencoded', Array.from({ length: ROWS }, (_, i) => `rows[${i}][1000]=0`).join('&')],
+    ['a JSON body', 'application/json', `{"rows":[${Array(ROWS).fill('{"1000":"0"}').join(',')}]}`],
+  ])('takes memory in proportion to what is kept: %s', async (_name, type, body) => {
+    const memory = new MemorySessionStore();
+    const written: string[] = [];
+    let before = 0;
+    let grown = 0;
+    const store = wrapped(memory, {
+      // Both copies of the session are live here.
+      write: (key, data, options) => {
+        grown = usedHeap() - before;
+        written.push(data);
+
+        return memory.write(key, data, options);
+      },
+    });
+    const application = await createApplication(
+      {
+        root: import.meta.dirname,
+        discover: false,
+        providers: [EncryptionServiceProvider, HttpServiceProvider, SessionServiceProvider],
+        modules: [defineModule({ name: 'forms', routes: rowRoutes })],
+      },
+      {
+        env: { APP_KEY: generateKey(), SESSION_DRIVER: 'memory', LOG_LEVEL: 'silent' },
+        override: (container) => void container.instance(SessionStore, store),
+      },
+    );
+    const kernel = createHttpKernel(application);
+    const post = (content: string) =>
+      kernel.request('/rows', {
+        method: 'POST',
+        headers: { 'sec-fetch-site': 'same-origin', accept: 'text/html', 'content-type': type },
+        body: content,
+      });
+
+    await post(type === 'application/json' ? '{}' : 'a=1');
+    // What a request holds is free only after a turn of the event loop.
+    await sleep(0);
+    written.length = 0;
+    before = usedHeap();
+    const response = await post(body);
+
+    expect(response.status).toBe(303);
+    expect(written).toHaveLength(1);
+    // The plain flash data and the record of the form sent back.
+    expect(written[0]!.split('{"1000":"0"}')).toHaveLength(2 * ROWS + 1);
+    expect(grown).toBeLessThan(8 * 1024 * 1024);
   });
 });
