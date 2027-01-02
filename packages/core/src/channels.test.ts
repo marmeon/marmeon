@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { subscribe as subscribeRaw, unsubscribe as unsubscribeRaw } from 'node:diagnostics_channel';
-import { describe, expect, expectTypeOf, it } from 'vitest';
+import { describe, expect, expectTypeOf, it, onTestFinished } from 'vitest';
 import { createApplication, type Application } from './application.ts';
 import {
   channels,
@@ -16,6 +16,7 @@ import { EventDispatcher, EventRegistry, listen } from './events.ts';
 import { EventFake } from './events-fake.ts';
 import { Logger } from './logger.ts';
 import { runWithJob, runWithRequest } from './request-context.ts';
+import { collectUnhandledRejections, settle } from './test-helpers/failing-logger.ts';
 
 const boot = () => createApplication({ root: import.meta.dirname, discover: false }, { env: {} });
 
@@ -554,5 +555,467 @@ describe('trace(): what the message says of a failure', () => {
     } finally {
       off();
     }
+  });
+});
+
+describe('an async handler or wrapper never touches the operation', () => {
+  /** Collects the process warnings until the test ends. */
+  function collectWarnings(): string[] {
+    const warnings: string[] = [];
+    const onWarning = (warning: Error) => void warnings.push(warning.message);
+
+    process.on('warning', onWarning);
+    onTestFinished(() => void process.off('warning', onWarning));
+
+    return warnings;
+  }
+
+  /** A warning is emitted and a rejection nobody handled is reported only a turn later. */
+  async function reported(): Promise<void> {
+    await settle();
+    await settle();
+  }
+
+  const rendering = (app: Application) => ({ ...messageBase(app), component: 'Home', complete: false });
+  const mail = (app: Application) => ({ ...messageBase(app), mailable: 'WelcomeMail', mode: 'send' as const });
+  const ofWrappers = (warnings: string[]) => warnings.filter((warning) => warning.startsWith('A wrapper of'));
+
+  /** An app with a subscriber on `mail.send` (a wrapper only runs then) and the wrappers given, in that order. */
+  async function wrapped(...wrappers: Parameters<typeof channels.around<'mail.send'>>[2][]): Promise<Application> {
+    const app = await boot();
+
+    onTestFinished(channels.subscribe(app, 'mail.send', {}));
+    for (const around of wrappers) onTestFinished(channels.around(app, 'mail.send', around));
+
+    return app;
+  }
+
+  const send = <T>(app: Application, operation: () => Promise<T>) => trace(channels.tracing('mail.send'), mail(app), operation);
+
+  it('an async subscriber of a traced operation that rejects is one process warning', async () => {
+    const app = await boot();
+    const warnings = collectWarnings();
+    const unhandled = collectUnhandledRejections();
+
+    onTestFinished(
+      channels.subscribe(app, 'render.ssr', {
+        start: async () => {
+          throw new Error('the recorder is full');
+        },
+      }),
+    );
+
+    expect(await trace(channels.tracing('render.ssr'), rendering(app), async () => 'html')).toBe('html');
+    await reported();
+
+    expect(unhandled).toEqual([]);
+    expect(
+      warnings.filter((warning) => warning.startsWith('A subscriber of marmeon:render.ssr failed: Error: the recorder is full')),
+    ).toHaveLength(1);
+  });
+
+  it('an async handler of a plain channel that rejects is one process warning', async () => {
+    const app = await boot();
+    const warnings = collectWarnings();
+    const unhandled = collectUnhandledRejections();
+
+    onTestFinished(
+      channels.subscribe(app, 'log', async () => {
+        throw new Error('the shipper is down');
+      }),
+    );
+    app.container.make(Logger).warn('slow');
+    await reported();
+
+    expect(unhandled).toEqual([]);
+    expect(
+      warnings.filter((warning) => warning.startsWith('A subscriber of marmeon:log failed: Error: the shipper is down')),
+    ).toHaveLength(1);
+  });
+
+  it.each(UNREADABLE)('an async subscriber that rejects with what cannot be read is a warning: $what', async ({ make, said }) => {
+    const app = await boot();
+    const warnings = collectWarnings();
+    const unhandled = collectUnhandledRejections();
+
+    onTestFinished(
+      channels.subscribe(app, 'render.ssr', {
+        start: async () => {
+          throw make();
+        },
+      }),
+    );
+
+    expect(await trace(channels.tracing('render.ssr'), rendering(app), async () => 'html')).toBe('html');
+    await reported();
+
+    expect(unhandled.length).toBe(0);
+    expect(warnings).toContain(`A subscriber of marmeon:render.ssr failed: ${said}`);
+  });
+
+  it.each(['before', 'after'] as const)('an async wrapper that rejects %s run() is a warning, nothing else', async (when) => {
+    const warnings = collectWarnings();
+    const unhandled = collectUnhandledRejections();
+    const app = await wrapped(async (_message, run) => {
+      if (when === 'after') void run();
+
+      throw new Error('the tracer is broken');
+    });
+    let runs = 0;
+
+    expect(await send(app, async () => ++runs)).toBe(1);
+    await reported();
+
+    expect(runs).toBe(1);
+    expect(unhandled).toEqual([]);
+    expect(
+      warnings.filter((warning) => warning.startsWith('A wrapper of marmeon:mail.send failed: Error: the tracer is broken')),
+    ).toHaveLength(1);
+  });
+
+  it('an async wrapper that rejects while the operation is pending: each keeps its own error', async () => {
+    const warnings = collectWarnings();
+    const unhandled = collectUnhandledRejections();
+    const app = await wrapped(async (_message, run) => {
+      void run();
+
+      throw new Error('the tracer is broken');
+    });
+    const operation = Promise.withResolvers<string>();
+    const failure = new Error('smtp is down');
+    const caught = send(app, () => operation.promise).catch((error: unknown) => error);
+
+    await reported();
+    operation.reject(failure);
+
+    expect(await caught).toBe(failure);
+    await reported();
+    expect(unhandled).toEqual([]);
+    expect(ofWrappers(warnings)).toEqual([expect.stringContaining('failed: Error: the tracer is broken')]);
+  });
+
+  it.each([
+    { what: 'an Error', wrappers: 1, error: new Error('smtp is down') as unknown },
+    { what: 'an Error', wrappers: 2, error: new Error('smtp is down') as unknown },
+    { what: 'a string', wrappers: 1, error: 'smtp is down' as unknown },
+    { what: 'a string', wrappers: 2, error: 'smtp is down' as unknown },
+    { what: 'NaN', wrappers: 1, error: Number.NaN as unknown },
+  ])(
+    'an async wrapper that awaits run() passes $what of the operation on without failing ($wrappers wrappers)',
+    async ({ wrappers, error }) => {
+      const warnings = collectWarnings();
+      const unhandled = collectUnhandledRejections();
+      const around = async (_message: unknown, run: () => unknown) => {
+        await run();
+      };
+      const app = await wrapped(...Array.from({ length: wrappers }, () => around.bind(null)));
+
+      await expect(send(app, () => Promise.reject(error))).rejects.toBe(error);
+      await reported();
+
+      expect(unhandled).toEqual([]);
+      expect(ofWrappers(warnings)).toEqual([]);
+    },
+  );
+
+  it('an async wrapper that throws its own error for the one of the operation is a warning', async () => {
+    const warnings = collectWarnings();
+    const unhandled = collectUnhandledRejections();
+    const app = await wrapped(async (_message, run) => {
+      try {
+        await run();
+      } catch {
+        throw new Error('the tracer is broken');
+      }
+    });
+    const failure = new Error('smtp is down');
+
+    await expect(send(app, () => Promise.reject(failure))).rejects.toBe(failure);
+    await reported();
+
+    expect(unhandled).toEqual([]);
+    expect(ofWrappers(warnings)).toEqual([expect.stringContaining('failed: Error: the tracer is broken')]);
+  });
+
+  describe.each(['after an await', 'from a timer'] as const)('run() called late, %s', (when) => {
+    /** A wrapper that calls `run` only after it returned; `late` resolves with what that call gave. */
+    function latecomer() {
+      const late = Promise.withResolvers<{ readonly result: unknown } | { readonly thrown: unknown }>();
+      const call = (run: () => unknown) => {
+        try {
+          late.resolve({ result: run() });
+        } catch (thrown) {
+          late.resolve({ thrown });
+        }
+      };
+      const around = (_message: unknown, run: () => unknown): void => {
+        if (when === 'from a timer') setImmediate(call, run);
+        else void Promise.resolve().then(() => call(run));
+      };
+
+      return { around, late: late.promise };
+    }
+
+    it('does not run the operation again and gives its result', async () => {
+      collectWarnings();
+      const { around, late } = latecomer();
+      const app = await wrapped(around);
+      let runs = 0;
+
+      expect(await send(app, async () => ++runs)).toBe(1);
+      const outcome = await late;
+
+      expect(runs).toBe(1);
+      expect(await (outcome as { result: unknown }).result).toBe(1);
+    });
+
+    it('leaves nothing unhandled when the operation rejects', async () => {
+      collectWarnings();
+      const unhandled = collectUnhandledRejections();
+      const { around, late } = latecomer();
+      const app = await wrapped(around);
+      let runs = 0;
+
+      await expect(
+        send(app, async () => {
+          runs++;
+
+          throw new Error('smtp is down');
+        }),
+      ).rejects.toThrow('smtp is down');
+      await late;
+      await reported();
+
+      expect(runs).toBe(1);
+      expect(unhandled).toEqual([]);
+    });
+
+    it('does not throw or run again when the operation threw synchronously', async () => {
+      collectWarnings();
+      const unhandled = collectUnhandledRejections();
+      const { around, late } = latecomer();
+      const app = await wrapped(around);
+      const failure = new Error('smtp is down');
+      let runs = 0;
+
+      await expect(
+        send(app, () => {
+          runs++;
+
+          throw failure;
+        }),
+      ).rejects.toBe(failure);
+      const outcome = await late;
+
+      await reported();
+
+      expect(runs).toBe(1);
+      await expect((outcome as { result: unknown }).result).rejects.toBe(failure);
+      expect(unhandled).toEqual([]);
+    });
+  });
+
+  it.each([
+    { what: 'a wrapper that passes it through', around: (_message: unknown, run: () => unknown) => void run(), warned: [] },
+    {
+      what: 'an async wrapper',
+      around: async (_message: unknown, run: () => unknown) => {
+        await run();
+      },
+      warned: [],
+    },
+    {
+      what: 'a wrapper that catches it',
+      around: (_message: unknown, run: () => unknown) => {
+        try {
+          run();
+        } catch {
+          // Swallowed: the operation still fails.
+        }
+      },
+      warned: [],
+    },
+    {
+      what: 'a wrapper that catches it and throws its own error',
+      around: (_message: unknown, run: () => unknown) => {
+        try {
+          run();
+        } catch {
+          throw new Error('the tracer is broken');
+        }
+      },
+      warned: [expect.stringContaining('failed: Error: the tracer is broken')],
+    },
+  ])('an operation that throws synchronously fails with its own error in $what', async ({ around, warned }) => {
+    const warnings = collectWarnings();
+    const unhandled = collectUnhandledRejections();
+    const app = await wrapped(around);
+    const failure = new Error('smtp is down');
+
+    await expect(
+      send(app, () => {
+        throw failure;
+      }),
+    ).rejects.toBe(failure);
+    await reported();
+
+    expect(unhandled).toEqual([]);
+    expect(ofWrappers(warnings)).toEqual(warned);
+  });
+
+  it('does not wait for a handler or wrapper whose promise never settles', async () => {
+    const never = () => new Promise<void>(() => {});
+    const app = await wrapped((_message, run) => {
+      void run();
+
+      return never();
+    });
+
+    onTestFinished(channels.subscribe(app, 'mail.send', { start: never, end: never }));
+
+    expect(await send(app, async () => 'sent')).toBe('sent');
+  });
+
+  it('does not start the work of a promise subclass again that a handler returns', async () => {
+    const warnings = collectWarnings();
+    const unhandled = collectUnhandledRejections();
+    let started = 0;
+
+    class Job extends Promise<void> {
+      constructor(executor: ConstructorParameters<typeof Promise<void>>[0]) {
+        super(executor);
+        started++;
+      }
+    }
+    const app = await wrapped();
+
+    onTestFinished(
+      channels.subscribe(app, 'mail.send', {
+        start: () => new Job((_resolve, reject) => reject(new Error('the queue is full'))),
+      }),
+    );
+
+    expect(await send(app, async () => 'sent')).toBe('sent');
+    await reported();
+
+    expect(started).toBe(1);
+    expect(unhandled).toEqual([]);
+    expect(warnings).toEqual([expect.stringContaining('failed: Error: the queue is full')]);
+  });
+
+  it.each(['a handler', 'a wrapper'] as const)(
+    'hears of the rejection of a subclass with a constructor of its own shape, returned by %s',
+    async (observer) => {
+      const warnings = collectWarnings();
+      const unhandled = collectUnhandledRejections();
+
+      class Request extends Promise<void> {
+        // Takes no executor, so `then` cannot derive from it.
+        constructor() {
+          super((_resolve, reject) => reject(new Error('the endpoint is down')));
+        }
+      }
+      let returned: Request | undefined;
+      const request = () => (returned = new Request());
+      const app = await wrapped(
+        ...(observer === 'a wrapper'
+          ? [
+              (_message: unknown, run: () => unknown) => {
+                void run();
+
+                return request() as unknown as void;
+              },
+            ]
+          : []),
+      );
+
+      if (observer === 'a handler') onTestFinished(channels.subscribe(app, 'mail.send', { start: request }));
+
+      expect(await send(app, async () => 'sent')).toBe('sent');
+      await reported();
+
+      expect(unhandled).toEqual([]);
+      expect(warnings).toEqual([expect.stringContaining('failed: Error: the endpoint is down')]);
+      expect(Object.hasOwn(returned!, 'constructor')).toBe(false);
+    },
+  );
+
+  it('hears of the rejection of a frozen promise a handler returns', async () => {
+    const warnings = collectWarnings();
+    const unhandled = collectUnhandledRejections();
+    const app = await wrapped();
+
+    onTestFinished(
+      channels.subscribe(app, 'mail.send', { start: () => Object.freeze(Promise.reject(new Error('the recorder is full'))) }),
+    );
+
+    expect(await send(app, async () => 'sent')).toBe('sent');
+    await reported();
+
+    expect(unhandled).toEqual([]);
+    expect(warnings).toEqual([expect.stringContaining('failed: Error: the recorder is full')]);
+  });
+
+  it('leaves a returned promise its own `constructor`', async () => {
+    const warnings = collectWarnings();
+    const own = { value: class Own {}, configurable: true, enumerable: false, writable: false };
+    const returned = Promise.reject(new Error('the recorder is full'));
+
+    Object.defineProperty(returned, 'constructor', own);
+    const app = await wrapped();
+
+    onTestFinished(channels.subscribe(app, 'mail.send', { start: () => returned }));
+
+    expect(await send(app, async () => 'sent')).toBe('sent');
+    await reported();
+
+    expect(warnings).toEqual([expect.stringContaining('failed: Error: the recorder is full')]);
+    expect(Object.getOwnPropertyDescriptor(returned, 'constructor')).toEqual(own);
+  });
+
+  it('keeps the operation when a returned promise cannot be derived from at all', async () => {
+    const app = await wrapped((_message, run) => {
+      void run();
+      // Never settles: nothing can take its rejection.
+      const sealed = new Promise<void>(() => {});
+
+      Object.defineProperty(sealed, 'constructor', { get: boom });
+
+      return sealed as unknown as void;
+    });
+
+    expect(await send(app, async () => 'sent')).toBe('sent');
+  });
+
+  it('never calls a returned thenable, and says nothing about a returned revoked proxy', async () => {
+    const warnings = collectWarnings();
+    let calls = 0;
+    // oxlint-disable-next-line unicorn/no-thenable -- a lazy thenable, such as a query builder, is the case
+    const thenable = () => ({ then: () => void calls++ });
+    const revoked = () => {
+      const { proxy, revoke } = Proxy.revocable({}, {});
+
+      revoke();
+
+      return proxy;
+    };
+
+    for (const returned of [thenable, revoked]) {
+      // Not async: an async function would resolve the value itself.
+      const app = await wrapped((_message, run) => {
+        void run();
+
+        return returned() as unknown as void;
+      });
+
+      onTestFinished(channels.subscribe(app, 'mail.send', { start: () => returned() as unknown as void }));
+
+      expect(await send(app, async () => 'sent')).toBe('sent');
+    }
+
+    await reported();
+
+    expect(calls).toBe(0);
+    expect(warnings.filter((warning) => warning.includes('marmeon:mail.send'))).toEqual([]);
   });
 });
