@@ -1094,4 +1094,17 @@ describe('uncontrolled forms — what a native form holds', () => {
     );
     expect([text.value, box.checked, other.checked, token.value]).toEqual(['Ada L.', false, true, '']);
   });
+
+  it('leaves disabled options out of the defaults: a single select starts on its first enabled one', () => {
+    const option = (value: string, more: object = {}) => ({ value, defaultSelected: false, disabled: false, ...more });
+    const select = (name: string, options: object[]) => ({ name, type: 'select-one', options });
+    const form = {
+      elements: [
+        select('placeholder', [option('', { disabled: true, defaultSelected: true }), option('a')]),
+        select('unmarked', [option('', { disabled: true }), option('a', { parentElement: { disabled: true } }), option('b')]),
+      ],
+    };
+
+    expect(defaultFormEntries(form)).toEqual([['unmarked', 'b']]);
+  });
 });

@@ -147,7 +147,10 @@ export interface FormRenderState<F, C = unknown> {
   validating(name?: FieldName<F>): boolean;
   /** Sends it — what pressing its submit button does. */
   submit(): void;
-  /** Back to where it started: the markup's values (the DOM's reset), no errors — not the input it was sent back with. */
+  /**
+   * Back to where it started: the markup's values (the DOM's reset), no errors — not the input it was sent back with. Your state
+   * stays as it is: reset a controlled field's state too. See `docs/forms.md#forms-without-state`.
+   */
   reset(): void;
   clearErrors(...names: FieldName<F>[]): void;
 }
@@ -201,7 +204,8 @@ export type FormProps<N extends string> = {
   formName?: string;
   /**
    * After it succeeded, back to the markup's values (a create form: empty again) — never to the input it was sent back with.
-   * That clears what the user typed while the request ran, too: disable the fields while `processing` to prevent it.
+   * That clears what the user typed while the request ran, too: disable the fields while `processing` to prevent it. Your state
+   * stays as it is: reset a controlled field's state too. See `docs/forms.md#forms-without-state`.
    */
   resetOnSuccess?: boolean;
   /**
@@ -323,17 +327,23 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
     new Map<Element, { readonly first: Place | undefined; readonly start: readonly string[] | undefined }>(),
   );
   // What each `<select>` showed when the form first saw it, for a client render of a controlled one, which marks no option.
-  // Undefined where the markup's default holds.
-  const selects = useRef(new WeakMap<Element, readonly string[] | undefined>());
+  const selects = useRef(new WeakMap<Element, SelectRecord>());
   const savedPlaces = useRef<ReadonlyMap<Element, Place>>(new Map());
   const sentPlaces = useRef<ReadonlyMap<Element, Place>>(new Map());
   const unsavedNames = useCallback((form: HTMLFormElement): string[] => {
     // Control by control, in document order: what an edited one or a `<select>` started with, else the default.
     const markup = Array.from(form.elements).flatMap((control): [string, string][] => {
       const { name, disabled } = control as HTMLInputElement;
-      const begun = touched.current.get(control)?.start ?? selects.current.get(control);
+      const begun =
+        name && !disabled
+          ? (touched.current.get(control)?.start ?? recordedStart(selects.current.get(control), control))
+          : undefined;
 
-      return begun && !disabled ? begun.map((value) => [name, value]) : defaultFormEntries({ elements: [control] });
+      if (!begun) return defaultFormEntries({ elements: [control] });
+      // A page may have re-sorted the options of a multiple select: its values go in the order the options have now.
+      const order = control.matches('select') ? Array.from((control as HTMLSelectElement).options, (option) => option.value) : [];
+
+      return begun.toSorted((a, b) => order.indexOf(a) - order.indexOf(b)).map((value) => [name, value]);
     });
     const start = baseline.current ?? markup;
     const now = formEntries(form);
@@ -347,13 +357,26 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
 
         if (!baseline.current) {
           const name = nameOf(control);
-          // An unknown start asks. So does a control that is gone while a value it did not start with still stands under its
-          // name: the app's state holds the edit, in a control mounted anew.
-          const unsaved = place
-            ? !begun
-            : shownOf(control).some((value) => !begun?.includes(value) && now.some(([n, v]) => n === name && v === value));
 
-          if (name && unsaved) moved.add(name);
+          if (!name) continue;
+          // An unknown start asks.
+          if (place) {
+            if (!begun) moved.add(name);
+            continue;
+          }
+
+          // Gone: the app's state may hold the edit, in a control mounted anew. Then what this one added still stands under its
+          // name, or what it took away is still missing there.
+          const shown = shownOf(control);
+          const stands = (value: string) => now.some(([n, v]) => n === name && v === value);
+          const added = shown.some((value) => !begun?.includes(value) && stands(value));
+          const removed =
+            begun !== undefined &&
+            shown.length < begun.length &&
+            [...places.values()].some((other) => other.name === name) &&
+            begun.some((value) => !shown.includes(value) && !stands(value));
+
+          if (added || removed) moved.add(name);
           continue;
         }
 
@@ -404,12 +427,37 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
     () => true,
   );
 
+  const recordSelects = () => {
+    for (const control of element.current?.elements ?? []) {
+      // An edited one shows the edit, not its start.
+      if (!control.matches('select') || touched.current.has(control)) continue;
+      const select = control as HTMLSelectElement;
+      const record = selects.current.get(select);
+
+      if (select.options.length === 0 || (record && !record.values)) continue;
+      const offered = Array.from(select.options, (option) => option.value);
+
+      // A single select that showed nothing had no option to start on.
+      if (record?.values && (record.values.length > 0 || select.multiple) && record.values.every((v) => offered.includes(v))) {
+        // Code chose another option: the record stays, and no longer says what a later edit starts from.
+        if (String(record.values.toSorted()) !== String(selectedOf(select).toSorted()))
+          selects.current.set(select, { ...record, moved: true });
+        continue;
+      }
+
+      // New, or its options were replaced, such as a placeholder while they load.
+      selects.current.set(select, {
+        values: hydrating || select.querySelector('option[selected]') ? undefined : selectedOf(select),
+      });
+    }
+  };
+  const retakeSelects = () => {
+    selects.current = new WeakMap();
+    recordSelects();
+  };
+
   // Before remembered input is restored: that is input of the user, not a start.
-  useLayoutEffect(() => {
-    for (const control of element.current?.elements ?? [])
-      if (control.matches('select') && !selects.current.has(control) && (control as HTMLSelectElement).options.length > 0)
-        selects.current.set(control, hydrating || control.querySelector('option[selected]') ? undefined : shownOf(control));
-  });
+  useLayoutEffect(recordSelects);
 
   useLayoutEffect(() => {
     const form = element.current;
@@ -513,6 +561,8 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
 
     savedPlaces.current = places;
     for (const control of touched.current.keys()) if (!edited.current.has(control)) touched.current.delete(control);
+    // Reset after the success: what the selects show now is where they start.
+    if (!sent) retakeSelects();
 
     saved.current = undefined;
     baseline.current = sent && [
@@ -541,6 +591,7 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
     resetFrom.current = undefined;
     for (const control of touched.current.keys())
       if (JSON.stringify(shownOf(control)) !== before.get(control)) touched.current.delete(control);
+    retakeSelects();
     measure();
   });
 
@@ -688,15 +739,21 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
   const touch = (control: Element) => {
     const form = element.current;
 
-    if (!form || !nameOf(control) || touched.current.has(control)) return;
-    // A `<select>` without a marked option that appeared without a render of the form: its first option is not its start.
-    const unknown = !selects.current.has(control) && control.matches('select') && !control.querySelector('option[selected]');
+    if (!form || touched.current.has(control)) return;
+    const first = placesOf(form).get(control);
+
+    // Not a control of this form: React events bubble out of a portaled dialog too.
+    if (!first) return;
+    const record = selects.current.get(control);
+    // Unknown after code chose another option, and for a `<select>` without a marked option that appeared without a render of
+    // the form: its first option is not its start.
+    const unknown = record ? record.moved : control.matches('select') && !control.querySelector('option[selected]');
 
     touched.current.set(control, {
-      first: placesOf(form).get(control),
-      start:
-        selects.current.get(control) ??
-        (unknown ? undefined : defaultFormEntries({ elements: [control] }).map(([, value]) => value)),
+      first,
+      start: unknown
+        ? undefined
+        : (recordedStart(record, control) ?? defaultFormEntries({ elements: [control] }).map(([, value]) => value)),
     });
   };
 
@@ -776,10 +833,10 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
       action={target.url}
       method={native}
       onSubmit={onSubmit}
-      // Before a field's own `onInput`, which may render at once and move the field's default.
+      // Before the app's handlers, which may render at once and move the field's default.
       onInputCapture={(event) => {
-        attributes.onInputCapture?.(event);
         touch(event.target as Element);
+        attributes.onInputCapture?.(event);
       }}
       onInput={(event) => {
         attributes.onInput?.(event);
@@ -819,19 +876,42 @@ function nameOf(control: Element & { readonly name?: unknown }): string | null {
 
 /** The values a control shows. */
 function shownOf(control: Element): string[] {
-  const { type, checked, value, selectedOptions } = control as Element & {
-    readonly type: string;
-    readonly checked: boolean;
-    readonly value: string;
-    readonly selectedOptions?: ArrayLike<HTMLOptionElement>;
-  };
-
-  if (selectedOptions)
-    return Array.from(selectedOptions)
-      .filter((option) => !option.disabled)
+  if (control.matches('select'))
+    return Array.from((control as HTMLSelectElement).options)
+      .filter((option) => option.selected && !isDisabledOption(option))
       .map((option) => option.value);
+  const { type, checked, value } = control as HTMLInputElement;
 
   return (type === 'checkbox' || type === 'radio') && !checked ? [] : [value];
+}
+
+/** A disabled option is not submitted. */
+function isDisabledOption(option: HTMLOptionElement): boolean {
+  return option.disabled || (option.parentElement?.matches('optgroup[disabled]') ?? false);
+}
+
+/**
+ * What a `<select>` showed when the form first saw it. `values` is undefined where the markup's default holds; `moved` says
+ * that code has chosen another option since.
+ */
+interface SelectRecord {
+  readonly values: readonly string[] | undefined;
+  readonly moved?: boolean;
+}
+
+/** The selected options, disabled ones too: a placeholder is what the `<select>` shows. */
+function selectedOf(select: HTMLSelectElement): string[] {
+  return Array.from(select.options)
+    .filter((option) => option.selected)
+    .map((option) => option.value);
+}
+
+/** The values a recorded `<select>` started with, as it would have submitted them. */
+function recordedStart(record: SelectRecord | undefined, control: Element): string[] | undefined {
+  return record?.values?.filter(
+    (value) =>
+      !Array.from((control as HTMLSelectElement).options).some((option) => option.value === value && isDisabledOption(option)),
+  );
 }
 
 /** Where a control stands: its name, and its turn among those of that name (0 where the values tell them apart). */
