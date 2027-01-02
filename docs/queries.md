@@ -189,12 +189,74 @@ on this page.
 
 MySQL has neither `RETURNING` nor `ON CONFLICT`: on a MySQL connection the builder's `returning()`, `onConflict()`, merge and the operator `#` are refused with
 [D29](errors.md#server-error-codes) before the statement is sent, see [Writing on MySQL](#writing-on-mysql). Pages by cursor and row locks on MySQL are in [Pages and row locks on MySQL](#pages-and-row-locks-on-mysql).
+Some queries give wrong rows on MySQL without an error: see [Queries MySQL answers wrongly](#queries-mysql-answers-wrongly).
 
 > [!WARNING]
 > Secret columns, such as the password hash, are left out of every `selectAll()` and `returningAll()` of the query builder, and
 > a select list that names one is refused unless it uses `secret()`; other uses of a secret column are the query's own. For a table the migrations created, those two name the columns the migrations know, so a
 > column that raw SQL or a newer migration added is not in the result until the query names it. Raw SQL is not checked: `` sql`select * from users` `` returns the hash. The
 > [migrations](migrations.md#secret-columns) page explains secret columns.
+
+### Queries MySQL answers wrongly
+
+Some query forms make MySQL return wrong rows without an error. Marmeon sends a query you write with `db.selectFrom()` or in `sql` as
+you wrote it, so write these forms another way, above all where a condition decides who may see a row. We measured them on MySQL
+8.4.13 and 9.7.4.
+
+| Server | Query | Write instead |
+| --- | --- | --- |
+| 9.7 | A `leftJoin()`, one row of the first table picked by a unique key, and an `or()` or `not()` that asks a column of the joined table | `eb.fn.coalesce(column, eb.val(null))` for the joined column. In an `or()` also `exists()` in its place |
+| 9.7 | A condition on a derived table, a common table expression or a view that holds a `leftJoin()` and a `distinct()`, `groupBy()`, `union()` or `unionAll()` | `eb.fn.coalesce(column, eb.val(null))`, or the condition inside that query. Inside, the first row of this table applies |
+| 9.7 | A `leftJoin()` whose `on` can never hold, such as `1 = 0`, and an `or()` that asks the joined table | The query without that join |
+| 8.4, 9.7 | A common table expression with `distinct()`, `limit()`, `groupBy()`, `union()` or `unionAll()` that is read twice: one reader compares a column, another sorts by it with a `limit()`, groups by it or takes its distinct values | One common table expression for each reader |
+| 8.4 | A subquery in `from` inside a select list, such as Kysely's `jsonArrayFrom()`, that holds a window function, selects a column of the row around it and reads that column again in a query of its own | `coalesce(column)` for the selected column (only MySQL takes it with one argument), or a [relation](#relations-on-mysql) |
+| 8.4, 9.7 | A `groupBy()` without an aggregate and with a relation or a subquery in the select list that reads the row, beside a window function, or over a join inside a subquery such as `jsonArrayFrom()` | The same query with `count(*)` in its select list |
+
+The first form is easy to write in an access check. This one asks whether a user owns a post or the post it answers, with `exists()`
+instead of the joined `parent.user_id`:
+
+```ts
+const post = await db
+  .selectFrom('posts')
+  .select('posts.id')
+  .where('posts.id', '=', postId)
+  .where((eb) =>
+    eb.or([
+      eb('posts.user_id', '=', userId),
+      eb.exists(
+        eb
+          .selectFrom('posts as parent')
+          .select('parent.id')
+          .whereRef('parent.id', '=', 'posts.parent_id')
+          .where('parent.user_id', '=', userId),
+      ),
+    ]),
+  )
+  .executeTakeFirst();
+```
+
+Do not put `exists()` under a `not()` in place of a joined column: where no row joins, the column is null and the `not()` gives no row, but
+`not(exists(…))` gives one. `eb.fn.coalesce(column, eb.val(null))` keeps the meaning, because it is null where the column is. MySQL
+cannot use an index of that column for the condition then, so keep it to the forms above.
+
+When two readers need the same rows, give each its own expression. This query lists the three best scores, and only when somebody has
+exactly the score asked for:
+
+```ts
+const scores = () => db.selectFrom('scores').select(['player_id', 'points']).distinct();
+
+const best = await db
+  .with('ranked', scores)
+  .with('wanted', scores)
+  .selectFrom('ranked')
+  .select(['ranked.player_id', 'ranked.points'])
+  .where((eb) => eb.exists(eb.selectFrom('wanted').select('wanted.player_id').where('wanted.points', '=', points)))
+  .orderBy('ranked.points', 'desc')
+  .limit(3)
+  .execute();
+```
+
+This list is what we found. It is not complete, and a later MySQL release can change it.
 
 ## Repositories
 
@@ -745,6 +807,11 @@ Three rules keep such a callback right:
 - Filter by it in `where()`, not in `having()`. Marmeon leaves a column that `having()` names as you wrote it, and MySQL can then use the value of
   the previous row, both in the filter and in the other selections.
 - Name your own column with its table too when an outer table has one of the same name. Without the table, Marmeon can take it for the outer one.
+
+In a relation that loads a list and has an `orderBy()`, filter in `where()` whenever there is no `groupBy()`. MySQL accepts a `having()` there,
+but it can test a row with the values of the previous one, even when the condition names only the relation's own columns.
+
+Marmeon sends a derived table or a lateral join inside a callback as you wrote it: [Queries MySQL answers wrongly](#queries-mysql-answers-wrongly) applies to it.
 
 ### Relations and secret columns
 
