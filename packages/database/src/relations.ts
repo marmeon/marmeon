@@ -914,6 +914,8 @@ export class RelationsPlugin implements KyselyPlugin {
   readonly #shapes = new WeakMap<RootOperationNode, Map<string, Shape>>();
   /** By query id, the last compile's: a plugin added after this one (`db.withPlugin()`) hands the connection another node. */
   readonly #lastShapes = new WeakMap<QueryId, Map<string, Shape>>();
+  /** For a node a later plugin handed on: its shapes under the names the statement was sent with. */
+  readonly #translated = new WeakMap<RootOperationNode, Map<string, Shape>>();
   /** What {@link transform} returned: checked and rewritten already (`secret()` unwrapped) — never again. */
   readonly #done = new WeakSet<RootOperationNode>();
   /** By query id, the node this plugin handed on while compiling, checked or not (the metadata was not fresh): the last Marmeon's own plugins produced. */
@@ -1024,16 +1026,27 @@ export class RelationsPlugin implements KyselyPlugin {
 
   /**
    * {@link transform} for a node a plugin added after this one handed on: its relations were turned into JSON already, so the shapes
-   * of the compile it came from stay the ones its rows are converted by.
+   * of the compile it came from stay the ones its rows are converted by. Their names are the ones before that plugin; the rows and the
+   * schema have the ones after it, so {@link renamesOf} translates them where it can.
    */
   recheck(node: RootOperationNode, queryId: QueryId): RootOperationNode {
-    const shapes = this.#lastShapes.get(queryId);
+    const passed = this.#passed.get(queryId);
+    const own = passed && this.#shapes.get(passed);
+    // Read before `transform()`, which replaces it.
+    const last = this.#lastShapes.get(queryId);
     const transformed = this.transform(node, queryId, true);
 
-    if (shapes?.size && !this.#shapes.get(transformed)?.size) {
-      this.#shapes.set(transformed, shapes);
-      this.#lastShapes.set(queryId, shapes);
+    if (last?.size && !this.#shapes.get(transformed)?.size) {
+      this.#shapes.set(transformed, last);
+      this.#lastShapes.set(queryId, last);
     }
+
+    // Beside the shapes as written, which stay the record of the id. From `own`, the shapes of the node compared: `last` may be another
+    // compile's.
+    const renames = own?.size ? renamesOf(passed, node) : undefined;
+    const translated = renames && renamedShapes(own!, renames, this.#metadata.kinds, this.#driver);
+
+    if (translated) this.#translated.set(transformed, translated);
 
     return transformed;
   }
@@ -1044,7 +1057,7 @@ export class RelationsPlugin implements KyselyPlugin {
 
   /** @internal — converts the nested values of `result`, the rows of `query` as it ran (called by the connection). */
   convert(query: CompiledQuery, result: QueryResult<unknown>): void {
-    const shapes = this.#shapes.get(query.query) ?? this.#lastShapes.get(query.queryId);
+    const shapes = this.#translated.get(query.query) ?? this.#shapes.get(query.query) ?? this.#lastShapes.get(query.queryId);
 
     if (!shapes?.size || result.rows.length === 0) return;
     // Loaded by the driver on the connection this query ran on (a lookup here could deadlock inside a transaction).
@@ -1606,6 +1619,137 @@ function shapeOf(query: SelectQueryNode): Shape {
   }
 
   return shape;
+}
+
+/** What a plugin added after this one made of each name: `undefined` where one name became two different ones. */
+interface Renames {
+  readonly tables: Map<string, string | undefined>;
+  /** Columns and aliases. */
+  readonly names: Map<string, string | undefined>;
+}
+
+/**
+ * The properties of a statement no shape takes a name from. A plugin may change them: a condition it adds nests the others anew, so
+ * their names would pair wrongly.
+ */
+const UNNAMING: ReadonlySet<string> = new Set([
+  'where',
+  'having',
+  'on',
+  'orderBy',
+  'groupBy',
+  'distinctOn',
+  'limit',
+  'offset',
+  'fetch',
+  'top',
+  'over',
+  'with',
+  'schema',
+  'frontModifiers',
+  'endModifiers',
+  'explain',
+]);
+
+/**
+ * The names `after` has where `before` has others, or `undefined` where the two differ in more than names (outside {@link UNNAMING}):
+ * all or nothing, since builders derived from one base share their query id, so the node this plugin passed on may be a sibling's. A
+ * sibling that differs only in names is not told apart. Behind a plugin that adds or reorders selections, the values of a renamed
+ * relation stay as the database sent them.
+ */
+function renamesOf(before: unknown, after: unknown): Renames | undefined {
+  const found: Renames = { tables: new Map(), names: new Map() };
+
+  return sameButNames(before, after, found, 'names') ? found : undefined;
+}
+
+/** A text the compiler writes into the SQL, as the keys of the JSON object that Kysely's SQLite and MySQL helpers build are. */
+function isWrittenText(node: ValueNode): boolean {
+  return node.immediate === true && typeof node.value === 'string';
+}
+
+/** The walk of {@link renamesOf}: whether `after` is `before` with nothing but names changed, which it collects in `found`. */
+function sameButNames(before: unknown, after: unknown, found: Renames, role: keyof Renames): boolean {
+  if (before === null || typeof before !== 'object' || after === null || typeof after !== 'object') return before === after;
+
+  if (Array.isArray(before)) {
+    return (
+      Array.isArray(after) &&
+      before.length === after.length &&
+      before.every((item, index) => sameButNames(item, after[index], found, role))
+    );
+  }
+
+  const { kind } = before as { kind?: string };
+
+  if (kind !== (after as { kind?: string }).kind) return false;
+  if (kind === 'PrimitiveValueListNode') return true;
+
+  // Any other value is the app's own object, not a part of the statement.
+  if (kind === 'ValueNode') {
+    const [one, other] = [before as ValueNode, after as ValueNode];
+
+    return isWrittenText(one) || isWrittenText(other)
+      ? isWrittenText(one) && isWrittenText(other) && one.value === other.value
+      : true;
+  }
+
+  if (kind === 'IdentifierNode') {
+    const from = (before as IdentifierNode).name;
+    const to = (after as IdentifierNode).name;
+    const map = found[role];
+
+    map.set(from, map.has(from) && map.get(from) !== to ? undefined : to);
+
+    return true;
+  }
+
+  // Its schema is no name a shape uses.
+  const inner = kind === 'SchemableIdentifierNode' ? 'tables' : 'names';
+
+  return [...new Set([...Object.keys(before), ...Object.keys(after)])].every(
+    (key) =>
+      UNNAMING.has(key) ||
+      sameButNames((before as Record<string, unknown>)[key], (after as Record<string, unknown>)[key], found, inner),
+  );
+}
+
+/**
+ * `shapes` under the names the statement was sent with, or `undefined` where one of their names has two. A relation's key at the top
+ * level is a column name of the result on every driver; a nested key, and a column's, only on Postgres, whose JSON takes the column
+ * names (SQLite and MySQL have them as literals).
+ */
+function renamedShapes(
+  shapes: ReadonlyMap<string, Shape>,
+  renames: Renames,
+  kinds: Kinds,
+  driver: Driver,
+  nested = false,
+): Map<string, Shape> | undefined {
+  const renamed = (map: Renames['names'], name: string) => (map.has(name) ? map.get(name) : name);
+  const result = new Map<string, Shape>();
+
+  for (const [name, shape] of shapes) {
+    const key = !nested || driver === 'pgsql' ? renamed(renames.names, name) : name;
+    const columns: Shape['columns'] = new Map();
+
+    for (const [column, source] of shape.columns) {
+      const as = driver === 'pgsql' ? renamed(renames.names, column) : column;
+      const table = renamed(renames.tables, source.table);
+      const own = renamed(renames.names, source.column);
+
+      if (as === undefined || table === undefined || own === undefined) return undefined;
+      // A pair the schema does not know, table or column, stays as written.
+      columns.set(as, kinds.get(table)?.has(own) ? { table, column: own } : source);
+    }
+
+    const relations = renamedShapes(shape.relations, renames, kinds, driver, true);
+
+    if (key === undefined || !relations) return undefined;
+    result.set(key, { columns, relations });
+  }
+
+  return result;
 }
 
 function convertRow(row: Record<string, unknown>, shapes: Map<string, Shape>, metadata: Conversion, driver: Driver): void {
