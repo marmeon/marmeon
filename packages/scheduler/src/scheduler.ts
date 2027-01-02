@@ -886,7 +886,7 @@ export class Scheduler {
           if (this.#container.has(ErrorReports)) {
             this.#container.make(ErrorReports).report(error, {
               source: 'schedule',
-              context: { task: task.name },
+              context: { task: name },
               log: {
                 message: `Failed: ${name}`,
                 bindings: { channel: 'schedule', task: name },

@@ -109,7 +109,7 @@ of every [report](observability.md#the-channels) keep the name itself, and `curr
 display name: give each a name of its own with `.name()`. A name you set with `.name()` is masked as text, so
 `auth:nightly` shows as `auth:[redacted]`.
 
-Error reporters get the name masked as text, so `--token abc` stays readable there.
+Error reporters get the display name too, masked as text once more, so `auth:prune-tokens` reaches them as `auth:[redacted]`.
 
 The app does not start when two tasks have one name, when a task has no frequency, or when a cron expression or a time zone is
 invalid.
@@ -268,8 +268,9 @@ A command's arguments are masked one by one, with the names the redactor knows a
 
 - `--password=…` and `PASSWORD=…` are masked to the end of the argument.
 - The argument after a sensitive flag is masked, as in `--token abc`, even when it starts with `-`.
-- The command name is shown as it is. An error's text and the `Failed:` message are masked as text once more, so a command
-  word like `auth:prune-tokens` shows there as `auth:[redacted]`, while the `task` field has the display name.
+- The command name is shown as it is. An error's text, the `Failed:` message and the name an error reporter gets are masked as
+  text once more, so a command word like `auth:prune-tokens` shows there as `auth:[redacted]`, while the `task` field of the
+  log has the display name.
 - The joined line is masked as text on top, so a URL's password and a token by its shape are hidden too.
 
 The cost: after a sensitive flag that takes no value, the next argument is masked too, also after `--no-password`. Some things
@@ -298,7 +299,7 @@ the scheduler refuses to start, because it keeps its locks and its last tick the
 
 Every run is a unit of work of its own, like a request or a job: outside any transaction, in a container scope of its own, with
 `task` in its log entries. Runs never wait for each other. A run that fails is logged and handed to the app's
-[error reporters](errors.md#reporting) (`source` `schedule`, with the task's name), and the others go on.
+[error reporters](errors.md#reporting) (`source` `schedule`, with the task's [display name](#names)), and the others go on.
 
 ## Configuration
 
