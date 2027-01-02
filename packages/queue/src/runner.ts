@@ -35,7 +35,7 @@ import {
 } from './locks.ts';
 import { MAX_DELAY_SECONDS, PRIORITY_LIMIT, QueueError, QueueSetupError, timeoutOf, type JobRegistry } from './registry.ts';
 import { JobResultError, writeResult } from './results.ts';
-import { shownError } from './worker.ts';
+import { keepShown, shownError } from './worker.ts';
 
 /** Encrypts and decrypts encrypted payloads (`static encrypted`) — the app's `Encrypter`. */
 export interface PayloadCipher {
@@ -531,7 +531,7 @@ export class JobRunner {
    * Traced on the `queue.job` channel while something listens.
    */
   run(prepared: Extract<Prepared, { kind: 'ready' }>, attempt: RunAttempt): Promise<Attempted> {
-    if (!attempts.hasSubscribers || !this.#container.has(Application)) return this.#run(prepared, attempt);
+    if (!attempts.hasSubscribers || !this.#container.has(Application)) return this.#kept(prepared, attempt);
     const { record } = prepared;
     const message: QueueJobMessage = {
       ...messageBase(this.#container.make(Application)),
@@ -550,7 +550,7 @@ export class JobRunner {
     return trace(
       attempts,
       message,
-      () => this.#run(prepared, attempt),
+      () => this.#kept(prepared, attempt),
       (ended, { requested, resultError }) => {
         if (resultError) {
           // A result that cannot be kept fails the job like a throw does.
@@ -736,6 +736,30 @@ export class JobRunner {
         },
       ),
     );
+  }
+
+  /**
+   * {@link #run}, with the stand-in of what the job failed with registered before anyone outside the job gets hold of it: a wrapper of
+   * `queue.job` gets it first, then listeners and subscribers, where no job says what may be shown. Never throws an error of its own.
+   */
+  async #kept(prepared: Extract<Prepared, { kind: 'ready' }>, attempt: RunAttempt): Promise<Attempted> {
+    const { record, job } = prepared;
+    // Both ways through `run()` come here, and the stand-in exists before the promise settles.
+    // `isEncryptedJob(job)` is defensive: a plain record for an encrypted class is poisoned before a job is prepared.
+    const keep = (error: unknown) => keepShown(record.job, record.encrypted === true || isEncryptedJob(job), error);
+
+    try {
+      const attempted = await this.#run(prepared, attempt);
+
+      // A wrapper reads the reason in what the run resolves with.
+      if (attempted.requested?.kind === 'fail') keep(attempted.requested.reason);
+
+      return attempted;
+    } catch (error) {
+      keep(error);
+      // The same object: `trace` and the wrappers tell the job's error by it.
+      throw error;
+    }
   }
 
   async #run(prepared: Extract<Prepared, { kind: 'ready' }>, attempt: RunAttempt): Promise<Attempted> {
