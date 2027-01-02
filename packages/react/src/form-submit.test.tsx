@@ -947,6 +947,9 @@ const TagsLayout = ({ children }: LayoutProps) => (
   </>
 );
 
+/** As a browser shows a list box without a marked option; happy-dom picks the first one. */
+const showNothing = (select: HTMLSelectElement | null) => void (select && (select.selectedIndex = -1));
+
 /** One field of a kind, controlled unless the kind says otherwise, beside an uncontrolled `note`. */
 function Kinds({
   kind,
@@ -989,7 +992,44 @@ function Kinds({
       )}
     </select>
   );
+  /** `a` is replaced by `x` from version 2 on. */
+  const replaced = version === '2' ? [<option key="x" value="x" />, ...options.slice(1)] : options;
+  const optionsLater = (value: string[], before?: ReactNode) => (
+    <select multiple name="picks[]" value={value} onChange={() => {}} data-testid="field">
+      {version === '2' ? options : before}
+    </select>
+  );
   const fields: Record<string, ReactNode> = {
+    replaced: (
+      <select name="field" value={text} onChange={set} data-testid="field">
+        {replaced}
+      </select>
+    ),
+    'uncontrolled-replaced': (
+      <select name="field" data-testid="field">
+        {replaced}
+      </select>
+    ),
+    'list-box': (
+      <select name="field" size={4} ref={showNothing} data-testid="field">
+        {options}
+      </select>
+    ),
+    'late-multiple': optionsLater(picks),
+    'loading-multiple': optionsLater(
+      picks,
+      <option value="" disabled>
+        Loading
+      </option>,
+    ),
+    optgroup: (
+      <select name="field" value={text} onChange={set} data-testid="field">
+        <optgroup label="none" disabled>
+          <option value="">Choose</option>
+        </optgroup>
+        {options}
+      </select>
+    ),
     loading: loading(false),
     'disabled-loading': loading(true),
     placeholder: (
@@ -1146,6 +1186,7 @@ function LateSelect() {
   return (
     <>
       <button type="button" data-testid="show" onClick={() => setThere(!there)} />
+      <button type="button" data-testid="own" onClick={() => setText('a')} />
       {there && (
         <select name="field" value={text} onChange={(event) => setText(event.target.value)} data-testid="field">
           <option value="a">a</option>
@@ -1158,10 +1199,15 @@ function LateSelect() {
 
 function Late() {
   return (
-    <Form route="profile.update" guard data-testid="form" {...callbacks}>
-      <input name="note" defaultValue="n" data-testid="note" />
-      <LateSelect />
-      <button type="submit" data-testid="save" />
+    <Form route="profile.update" guard data-testid="form" onFocusCapture={() => log.push('focus')} {...callbacks}>
+      {(form) => (
+        <>
+          <input name="note" defaultValue="n" data-testid="note" />
+          <LateSelect />
+          <button type="button" data-testid="reset" onClick={() => form.reset()} />
+          <button type="submit" data-testid="save" />
+        </>
+      )}
     </Form>
   );
 }
@@ -3296,6 +3342,227 @@ describe('a <Form> before its first save', () => {
     await click('show');
     await edit('field', 'b');
     await edit('field', 'a');
+    expectUnsaved();
+  });
+
+  const focus = () => act(async () => $('field').focus());
+  /** A poll after `leaveAndReturn` or on a fresh page. */
+  const pollAgain = async (kind: string, version: string) => {
+    const before = server.length;
+
+    await click('poll');
+    await until(() => expect(server).toHaveLength(before + 1));
+    await act(async () => server[before]!.answer(json(page('Kinds', { kind, version }))));
+    await until(() => expect(value('version')).toBe(version));
+  };
+
+  it('keeps a choice restored by Back unsaved once the options it started among change', async () => {
+    await open('uncontrolled-replaced', { remember: true, version: '1' });
+    await edit('field', 'b');
+    await leaveAndReturn();
+    await pollAgain('uncontrolled-replaced', '2');
+    await measureAgain();
+    expect(value('field')).toBe('b');
+    expectUnsaved();
+  });
+
+  it('keeps a choice in a list box unsaved after Back restored it', async () => {
+    await open('list-box', { remember: true });
+    await edit('field', 'b');
+    await leaveAndReturn();
+    await measureAgain();
+    expect(value('field')).toBe('b');
+    expectUnsaved();
+  });
+
+  it('is clean when a choice restored by Back is taken back', async () => {
+    await open('uncontrolled-select', { remember: true });
+    await edit('field', 'b');
+    await leaveAndReturn();
+    await edit('field', 'a');
+    expectClean();
+  });
+
+  it('starts a select that Back did not change over when its options change', async () => {
+    await open('uncontrolled-replaced', { remember: true, version: '1' });
+    await edit('note', 'm');
+    await leaveAndReturn();
+    await edit('note', 'n');
+    await pollAgain('uncontrolled-replaced', '2');
+    await measureAgain();
+    // `a` is gone, and the next option took its place.
+    expect(value('field')).toBe('b');
+    expectClean();
+  });
+
+  it('keeps a value code set in a select unsaved when the option it started on goes away', async () => {
+    await open('replaced', { version: '1', start: 'a' });
+    await click('code');
+    await measureAgain();
+    await pollAgain('replaced', '2');
+    await measureAgain();
+    expect(value('field')).toBe('c');
+    expectUnsaved();
+  });
+
+  it.each(['late-multiple', 'loading-multiple'])(
+    'is clean when the options of a controlled multiple select arrive later (%s)',
+    async (kind) => {
+      stubSelectEntries();
+
+      try {
+        await open(kind, { version: '1' });
+        await measureAgain();
+        expectClean();
+        await pollAgain(kind, '2');
+        await measureAgain();
+        expectClean();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
+  it('knows the start of a late select from its focus', async () => {
+    await mount(page('Late'));
+    await click('show');
+    await focus();
+    await edit('field', 'a');
+    expectUnsaved();
+    await edit('field', 'b');
+    expectClean();
+    expect(log).toContain('focus');
+  });
+
+  it("keeps a select unsaved that a component's own state changed, once focused and edited", async () => {
+    await mount(page('Late'));
+    await click('show');
+    await focus();
+    await act(async () => ($('field') as HTMLElement).blur());
+    await click('own');
+    await focus();
+    await edit('field', 'b');
+    await measureAgain();
+    expectUnsaved();
+  });
+
+  it('keeps a late select of unknown start unsaved after reset(), also when focused after the edit', async () => {
+    await mount(page('Late'));
+    await click('show');
+    await edit('field', 'a');
+    await focus();
+    await click('reset');
+    await measureAgain();
+    expect(value('field')).toBe('a');
+    expectUnsaved();
+  });
+
+  it('is clean after reset() when a select code changed shows what it started on again', async () => {
+    await open('rendered-select');
+    await click('code');
+    await edit('field', 'b');
+    expectUnsaved();
+    await click('reset');
+    expect(value('field')).toBe('b');
+    await measureAgain();
+    expectClean();
+  });
+
+  it('is clean after reset() when an unchecked box was mounted anew', async () => {
+    await open('checkbox', { start: 'on' });
+    await click('field');
+    await click('remount');
+    await click('reset');
+    await measureAgain();
+    expectClean();
+  });
+
+  it('keeps an edit unsaved after reset() when its field was mounted anew and still shows it', async () => {
+    await open('text');
+    await edit('field', 'a');
+    await click('remount');
+    await click('reset');
+    await measureAgain();
+    expectUnsaved();
+  });
+
+  it('is clean when an edited text is removed beside another of its name', async () => {
+    await open('uncontrolled-tags');
+    await edit('field', 'z');
+    await act(async () => $('field').remove());
+    await measureAgain();
+    expectClean();
+  });
+
+  it('is clean when an unchecked box is then removed', async () => {
+    await open('checkbox', { start: 'on' });
+    await click('field');
+    await click('toggle');
+    await measureAgain();
+    expectClean();
+  });
+
+  it('is clean when a box is replaced by one that shows its start again', async () => {
+    await open('mixed-tags', { start: 'x' });
+    const box = container.querySelector('input[value="b2"]') as HTMLInputElement;
+
+    await act(async () => box.click());
+    const fresh = box.cloneNode() as HTMLInputElement;
+
+    fresh.checked = true;
+    await act(async () => box.replaceWith(fresh));
+    await measureAgain();
+    expectClean();
+  });
+
+  it('keeps a value that code picks in an empty multiple select unsaved', async () => {
+    stubSelectEntries();
+
+    try {
+      await open('multiple');
+      ($('field') as HTMLSelectElement).options[1]!.selected = true;
+      await measureAgain();
+      expectUnsaved();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('is clean while a select shows a placeholder in a disabled optgroup', async () => {
+    // As a browser does: an option of a disabled group is not submitted.
+    vi.stubGlobal(
+      'FormData',
+      class extends FormData {
+        constructor(form?: HTMLFormElement, submitter?: HTMLElement | null) {
+          super(form, submitter);
+          for (const select of form?.querySelectorAll<HTMLSelectElement>('select[name]') ?? []) {
+            this.delete(select.name);
+            for (const option of Array.from(select.options))
+              if (option.selected && !option.closest('optgroup[disabled]')) this.append(select.name, option.value);
+          }
+        }
+      },
+    );
+
+    try {
+      await open('optgroup', { start: '' });
+      await measureAgain();
+      expectClean();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('keeps typed text unsaved after reset() when a poll made it the default', async () => {
+    await open('uncontrolled', { version: '1' });
+    await edit('field', 'a');
+    await click('poll');
+    await until(() => expect(server).toHaveLength(1));
+    await act(async () => server[0]!.answer(json(page('Kinds', { kind: 'uncontrolled', version: '2', start: 'a' }))));
+    await until(() => expect(value('version')).toBe('2'));
+    await click('reset');
+    await measureAgain();
+    expect(value('field')).toBe('a');
     expectUnsaved();
   });
 

@@ -433,12 +433,12 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
       if (!control.matches('select') || touched.current.has(control)) continue;
       const select = control as HTMLSelectElement;
       const record = selects.current.get(select);
+      const options = Array.from(select.options);
 
-      if (select.options.length === 0 || (record && !record.values)) continue;
-      const offered = Array.from(select.options, (option) => option.value);
-
-      // A single select that showed nothing had no option to start on.
-      if (record?.values && (record.values.length > 0 || select.multiple) && record.values.every((v) => offered.includes(v))) {
+      // Once code has chosen another option, only a reset takes it anew. Nothing is recorded before there is a choice, such as
+      // behind a disabled "Loading" option.
+      if ((record && (!record.values || record.moved)) || options.every(isDisabledOption)) continue;
+      if (record?.values?.every((value) => options.some((option) => option.value === value))) {
         // Code chose another option: the record stays, and no longer says what a later edit starts from.
         if (String(record.values.toSorted()) !== String(selectedOf(select).toSorted()))
           selects.current.set(select, { ...record, moved: true });
@@ -465,7 +465,17 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
     if (!form || !remember || !store?.has(rememberKey)) return;
     const kept = store.get(rememberKey) as KeptEntries;
 
+    // Restored input is an edit: a `<select>` keeps the start it had before.
+    const restored = Array.from(form.elements)
+      .filter((control) => control.matches('select') && kept.names.includes((control as HTMLSelectElement).name))
+      .map((select) => {
+        touch(select);
+
+        return [select, JSON.stringify(shownOf(select))] as const;
+      });
+
     restoreFormEntries(form, kept.entries, kept.names);
+    for (const [select, shown] of restored) if (JSON.stringify(shownOf(select)) === shown) touched.current.delete(select);
     setErrors(errorRecord(Object.entries(kept.errors)));
     measure();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once, when the form mounts in its entry: `remember` and `measure` are read then, not followed
@@ -582,15 +592,26 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
     element.current?.reset();
   };
 
-  // An edit is over only if the control shows something else now, by the reset or by the app resetting its state. Text the
-  // state puts back is still unsaved.
+  // An edit is over if the control shows something else now, by the reset or by the app resetting its state, or a `<select>`
+  // shows its start. Text the state puts back is still unsaved. A control that is gone and showed less than it started with
+  // cannot change any more.
   useLayoutEffect(() => {
     const before = resetFrom.current;
 
     if (!before) return;
     resetFrom.current = undefined;
-    for (const control of touched.current.keys())
-      if (JSON.stringify(shownOf(control)) !== before.get(control)) touched.current.delete(control);
+    for (const [control, { start }] of touched.current) {
+      const shown = shownOf(control);
+      const now = JSON.stringify(shown);
+
+      if (
+        now !== before.get(control) ||
+        now === JSON.stringify(recordedStart(selects.current.get(control), control)) ||
+        (!control.isConnected && shown.length < (start?.length ?? 0))
+      )
+        touched.current.delete(control);
+    }
+
     retakeSelects();
     measure();
   });
@@ -833,6 +854,11 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
       action={target.url}
       method={native}
       onSubmit={onSubmit}
+      // Focus comes before a choice: a `<select>` a component added or changed by its own state is noticed here.
+      onFocusCapture={(event) => {
+        recordSelects();
+        attributes.onFocusCapture?.(event);
+      }}
       // Before the app's handlers, which may render at once and move the field's default.
       onInputCapture={(event) => {
         touch(event.target as Element);
