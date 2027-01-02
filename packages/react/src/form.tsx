@@ -223,7 +223,7 @@ export type FormProps<N extends string> = {
   onError?: (errors: Record<string, string>) => void;
   onFinish?: () => void;
 } & ParamsProp<N> &
-  Omit<FormHTMLAttributes<HTMLFormElement>, 'action' | 'method' | 'children' | 'onSubmit'>;
+  Omit<FormHTMLAttributes<HTMLFormElement>, 'action' | 'method' | 'children' | 'onSubmit' | 'onError'>;
 
 const noSubscription = () => () => {};
 /**
