@@ -734,6 +734,18 @@ collapse as they do elsewhere. No extra statement runs. What MySQL cannot do is 
 
 A binary column inside a relation comes as `\x` and hex, the text Postgres writes into JSON, not as bytes.
 
+A relation's callback can select a column of the row around it, such as `users.id as owner` in the posts of a user. When another selection of
+the callback, or a query in its `orderBy()`, reads the same column, Marmeon writes the selected one as `coalesce(users.id)`. Without that, MySQL 8.4
+can give the reader the value of the previous user. The selected value stays the same, except for a `bit`, and for a `binary` that Marmeon does not
+decode: its `base64:type…` text carries another number.
+
+Three rules keep such a callback right:
+
+- Select the outer column with its table (`users.id`), and read it by that name, not by its alias.
+- Filter by it in `where()`, not in `having()`. Marmeon leaves a column that `having()` names as you wrote it, and MySQL can then use the value of
+  the previous row, both in the filter and in the other selections.
+- Name your own column with its table too when an outer table has one of the same name. Without the table, Marmeon can take it for the outer one.
+
 ### Relations and secret columns
 
 A relation's own columns and its `selectAll()` never include a secret column. Naming one in a relation's select list is
